@@ -1,0 +1,307 @@
+//! Negacyclic NTT over `Z_q[X] / (X^N + 1)`.
+//!
+//! Uses Harvey's Cooley-Tukey forward / Gentleman-Sande inverse butterflies with
+//! precomputed bit-reversed powers of `ψ` (primitive `2N`-th root of unity mod q).
+//!
+//! 핵심 invariants:
+//! - `ψ^N ≡ -1 (mod q)` — verify when building tables.
+//! - 결과 array 는 bit-reversed order (실제 사용은 pointwise mul + INTT 후 정상화).
+//! - INTT 의 final `1/N` 스칼라 곱은 normalize 단계.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::mod_arith::Modulus;
+
+extern crate alloc;
+
+/// 미리 계산된 NTT 테이블 (한 prime q + 한 N 에 대해).
+#[derive(Clone, Debug)]
+pub struct NttTables {
+    /// N — 다항식 차수 (power of 2).
+    pub n: usize,
+    /// q — 소수, `q ≡ 1 (mod 2N)` 필수.
+    pub modulus: Modulus,
+    /// `psi_powers[i] = ψ^(bit_reverse(i, log2 N))` for i ∈ [0, N).
+    pub psi_powers: Vec<u64>,
+    /// `psi_inv_powers[i] = ψ^{-1 * bit_reverse(i, log2 N)}` for i ∈ [0, N).
+    pub psi_inv_powers: Vec<u64>,
+    /// `N^{-1} mod q` (INTT 후 final 스케일).
+    pub n_inv: u64,
+}
+
+impl NttTables {
+    /// Build tables for `(n, q, psi)`. ψ 는 primitive 2N-th root 검증.
+    pub fn build(n: usize, q: u64, psi: u64) -> Self {
+        assert!(n.is_power_of_two(), "N must be power of 2");
+        assert!(n >= 2, "N must be ≥ 2");
+        let m = Modulus::new(q);
+        // ψ^N ≡ -1 (mod q) 검증.
+        assert_eq!(
+            m.pow(psi, n as u64),
+            q - 1,
+            "ψ^N must equal -1 mod q (i.e. ψ is primitive 2N-th root)"
+        );
+        let log_n = n.trailing_zeros() as usize;
+        let psi_inv = m.inv(psi);
+
+        let mut psi_powers = vec![0u64; n];
+        let mut psi_inv_powers = vec![0u64; n];
+        for i in 0..n {
+            let br = bit_reverse(i as u32, log_n) as u64;
+            psi_powers[i] = m.pow(psi, br);
+            psi_inv_powers[i] = m.pow(psi_inv, br);
+        }
+
+        let n_inv = m.inv(n as u64);
+        Self { n, modulus: m, psi_powers, psi_inv_powers, n_inv }
+    }
+}
+
+/// Forward NTT (Cooley-Tukey, in-place, output in bit-reversed order).
+pub fn ntt_forward(a: &mut [u64], tab: &NttTables) {
+    assert_eq!(a.len(), tab.n);
+    let q = tab.modulus.q;
+    let m = &tab.modulus;
+
+    let mut t = tab.n / 2;
+    let mut len = 1;
+    while t >= 1 {
+        let mut k = 0;
+        for i in 0..len {
+            let zeta = tab.psi_powers[len + i];
+            for j in k..(k + t) {
+                let u = a[j];
+                let v = m.mul(a[j + t], zeta);
+                a[j] = (u + v) % q;          // safe: u, v < q
+                a[j + t] = (u + q - v) % q;  // u - v mod q
+            }
+            k += 2 * t;
+        }
+        len *= 2;
+        t /= 2;
+    }
+}
+
+/// Inverse NTT (Gentleman-Sande, in-place, output in natural order + final n_inv 곱).
+pub fn ntt_inverse(a: &mut [u64], tab: &NttTables) {
+    assert_eq!(a.len(), tab.n);
+    let q = tab.modulus.q;
+    let m = &tab.modulus;
+
+    let mut t = 1;
+    let mut len = tab.n / 2;
+    while len >= 1 {
+        let mut k = 0;
+        for i in 0..len {
+            let zeta = tab.psi_inv_powers[len + i];
+            for j in k..(k + t) {
+                let u = a[j];
+                let v = a[j + t];
+                a[j] = (u + v) % q;
+                a[j + t] = m.mul((u + q - v) % q, zeta);
+            }
+            k += 2 * t;
+        }
+        t *= 2;
+        len /= 2;
+    }
+
+    // Final 1/N normalization.
+    for c in a.iter_mut() {
+        *c = m.mul(*c, tab.n_inv);
+    }
+}
+
+/// `bit_reverse(x, log_n)` — log_n 비트 reversal.
+#[inline]
+fn bit_reverse(mut x: u32, log_n: usize) -> u32 {
+    let mut r = 0u32;
+    for _ in 0..log_n {
+        r = (r << 1) | (x & 1);
+        x >>= 1;
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::poly::Poly;
+    use crate::primes::{TOY_N4_PSI, TOY_N4_Q};
+
+    fn toy_tables() -> NttTables {
+        NttTables::build(4, TOY_N4_Q, TOY_N4_PSI)
+    }
+
+    #[test]
+    fn build_verifies_primitive_2n_root() {
+        let tab = toy_tables();
+        assert_eq!(tab.n, 4);
+        assert_eq!(tab.modulus.q, TOY_N4_Q);
+        assert_eq!(tab.psi_powers.len(), 4);
+    }
+
+    #[test]
+    #[should_panic]
+    fn build_rejects_non_primitive_root() {
+        // ψ = 1 is not a primitive 2N-th root.
+        let _ = NttTables::build(4, TOY_N4_Q, 1);
+    }
+
+    #[test]
+    fn forward_then_inverse_round_trip() {
+        let tab = toy_tables();
+        let original = vec![1u64, 2, 3, 4];
+        let mut a = original.clone();
+        ntt_forward(&mut a, &tab);
+        ntt_inverse(&mut a, &tab);
+        assert_eq!(a, original, "NTT round-trip must restore input");
+    }
+
+    #[test]
+    fn round_trip_random_seeds() {
+        let tab = toy_tables();
+        let mut seed = 0x12345678u64;
+        for _ in 0..100 {
+            let mut original = vec![0u64; 4];
+            for c in original.iter_mut() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *c = (seed >> 17) % TOY_N4_Q;
+            }
+            let mut a = original.clone();
+            ntt_forward(&mut a, &tab);
+            ntt_inverse(&mut a, &tab);
+            assert_eq!(a, original);
+        }
+    }
+
+    #[test]
+    fn ntt_mul_matches_schoolbook_toy() {
+        let tab = toy_tables();
+        let m = Modulus::new(TOY_N4_Q);
+        // 여러 ad-hoc pair 에 대해 cross-check.
+        let cases: &[(Vec<u64>, Vec<u64>)] = &[
+            (vec![1, 2, 3, 4], vec![5, 6, 7, 8]),
+            (vec![1, 1, 0, 0], vec![1, TOY_N4_Q - 1, 0, 0]), // (1+X)(1-X)
+            (vec![0, 1, 0, 0], vec![0, 0, 0, 1]),             // X * X³ = -1
+            (vec![0, 0, 1, 0], vec![0, 0, 1, 0]),             // X² * X² = -1
+            (vec![7680, 7680, 7680, 7680], vec![1, 1, 1, 1]),
+        ];
+
+        for (a_coeffs, b_coeffs) in cases {
+            let expected = Poly::from_coeffs(a_coeffs.clone())
+                .mul_schoolbook(&Poly::from_coeffs(b_coeffs.clone()), &m);
+
+            let mut a = a_coeffs.clone();
+            let mut b = b_coeffs.clone();
+            ntt_forward(&mut a, &tab);
+            ntt_forward(&mut b, &tab);
+            // Pointwise.
+            for i in 0..4 {
+                a[i] = m.mul(a[i], b[i]);
+            }
+            ntt_inverse(&mut a, &tab);
+
+            assert_eq!(
+                a, expected.coeffs,
+                "NTT mul != schoolbook for {:?} * {:?}",
+                a_coeffs, b_coeffs
+            );
+        }
+    }
+
+    #[test]
+    fn ntt_mul_matches_schoolbook_random_seeds() {
+        let tab = toy_tables();
+        let m = Modulus::new(TOY_N4_Q);
+        let mut seed = 0xDEAD_BEEF_CAFEu64;
+        for _ in 0..200 {
+            let mut a_coeffs = vec![0u64; 4];
+            let mut b_coeffs = vec![0u64; 4];
+            for c in a_coeffs.iter_mut() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *c = (seed >> 17) % TOY_N4_Q;
+            }
+            for c in b_coeffs.iter_mut() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                *c = (seed >> 17) % TOY_N4_Q;
+            }
+
+            let expected = Poly::from_coeffs(a_coeffs.clone())
+                .mul_schoolbook(&Poly::from_coeffs(b_coeffs.clone()), &m);
+
+            let mut a = a_coeffs.clone();
+            let mut b = b_coeffs.clone();
+            ntt_forward(&mut a, &tab);
+            ntt_forward(&mut b, &tab);
+            for i in 0..4 {
+                a[i] = m.mul(a[i], b[i]);
+            }
+            ntt_inverse(&mut a, &tab);
+
+            assert_eq!(a, expected.coeffs);
+        }
+    }
+
+    // === Larger N — SEAL-style prime q ≡ 1 (mod 2N) for N=1024 ===
+
+    fn find_primitive_2n_root(n: usize, q: u64) -> u64 {
+        // Naive search: try small candidates, check ψ^N ≡ -1.
+        let m = Modulus::new(q);
+        for candidate in 2u64..q {
+            if m.pow(candidate, n as u64) == q - 1 {
+                return candidate;
+            }
+        }
+        panic!("no primitive 2n-th root found");
+    }
+
+    #[test]
+    fn larger_n_round_trip() {
+        // n=8, q=17 (17 ≡ 1 mod 16, smallest 8-NTT-friendly prime).
+        let n = 8;
+        let q = 17u64;
+        let psi = find_primitive_2n_root(n, q);
+        let tab = NttTables::build(n, q, psi);
+        let original = vec![1u64, 2, 3, 4, 5, 6, 7, 8];
+        let mut a = original.clone();
+        ntt_forward(&mut a, &tab);
+        ntt_inverse(&mut a, &tab);
+        assert_eq!(a, original);
+    }
+
+    #[test]
+    fn larger_n_mul_matches_schoolbook() {
+        let n = 8;
+        let q = 17u64;
+        let psi = find_primitive_2n_root(n, q);
+        let tab = NttTables::build(n, q, psi);
+        let m = Modulus::new(q);
+
+        let a_coeffs = vec![1u64, 2, 3, 4, 5, 6, 7, 8];
+        let b_coeffs = vec![8u64, 7, 6, 5, 4, 3, 2, 1];
+        let expected = Poly::from_coeffs(a_coeffs.clone())
+            .mul_schoolbook(&Poly::from_coeffs(b_coeffs.clone()), &m);
+
+        let mut a = a_coeffs.clone();
+        let mut b = b_coeffs.clone();
+        ntt_forward(&mut a, &tab);
+        ntt_forward(&mut b, &tab);
+        for i in 0..n {
+            a[i] = m.mul(a[i], b[i]);
+        }
+        ntt_inverse(&mut a, &tab);
+        assert_eq!(a, expected.coeffs);
+    }
+
+    #[test]
+    fn bit_reverse_basics() {
+        assert_eq!(bit_reverse(0, 2), 0);
+        assert_eq!(bit_reverse(1, 2), 2);
+        assert_eq!(bit_reverse(2, 2), 1);
+        assert_eq!(bit_reverse(3, 2), 3);
+        assert_eq!(bit_reverse(0b101, 3), 0b101);
+        assert_eq!(bit_reverse(0b001, 3), 0b100);
+    }
+}

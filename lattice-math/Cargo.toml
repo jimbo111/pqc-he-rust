@@ -1,0 +1,21 @@
+[package]
+name = "lattice-math"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Lattice 산술 foundation — R_q polynomial, negacyclic NTT, RNS, CT samplers"
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+zeroize = { workspace = true }
+subtle = { workspace = true }
+crypto-bigint = { workspace = true }
+rand_core = { workspace = true }
+
+[dev-dependencies]
+rand_chacha = { workspace = true }
