@@ -1,0 +1,376 @@
+//! FIPS 205 §10 — top-level SLH-DSA API (internal — without ctx prefix).
+//!
+//! - [`slh_keygen_internal`] (Algorithm 18)
+//! - [`slh_sign_internal`] (Algorithm 19)
+//! - [`slh_verify_internal`] (Algorithm 20)
+//!
+//! External wrappers (`slh_keygen`, `slh_sign`, `slh_verify`) 는 prepended context byte 와
+//! random `addrnd` 생성 책임 — ACVP 검증 대상이 아니므로 [Phase 8+ 후속] 으로 분리.
+//!
+//! SK 구조: `SK.seed || SK.prf || PK.seed || PK.root` (4N bytes)
+//! PK 구조: `PK.seed || PK.root` (2N bytes)
+//! Sig 구조: `R || SIG_FORS || SIG_HT` (sig_bytes())
+
+use alloc::vec::Vec;
+use subtle::ConstantTimeEq;
+
+use crate::adrs::{Adrs, AdrsType};
+use crate::fors::{fors_pk_from_sig, fors_sign};
+use crate::hash::{h_msg_out_bytes, HashFns};
+use crate::ht::{ht_sign, ht_verify};
+use crate::params::SlhParam;
+use crate::xmss::xmss_node;
+
+/// FIPS 205 Algorithm 18 — `slh_keygen_internal`.
+///
+/// Input: 3 seed values (`sk_seed`, `sk_prf`, `pk_seed`), 각 `N` bytes.
+/// Output: `(sk, pk)`.
+pub fn slh_keygen_internal<H, P>(
+    sk_seed: &[u8],
+    sk_prf: &[u8],
+    pk_seed: &[u8],
+) -> (Vec<u8>, Vec<u8>)
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    debug_assert_eq!(sk_seed.len(), P::N);
+    debug_assert_eq!(sk_prf.len(), P::N);
+    debug_assert_eq!(pk_seed.len(), P::N);
+
+    // PK.root = xmss_node 의 top-layer single tree root.
+    let mut adrs = Adrs::new();
+    adrs.set_layer_address((P::D - 1) as u32);
+    adrs.set_tree_address(0);
+    let pk_root = xmss_node::<H, P>(sk_seed, 0, P::HP as u32, pk_seed, &adrs);
+
+    // SK = SK.seed || SK.prf || PK.seed || PK.root
+    let mut sk = Vec::with_capacity(P::SK_BYTES);
+    sk.extend_from_slice(sk_seed);
+    sk.extend_from_slice(sk_prf);
+    sk.extend_from_slice(pk_seed);
+    sk.extend_from_slice(&pk_root);
+
+    // PK = PK.seed || PK.root
+    let mut pk = Vec::with_capacity(P::PK_BYTES);
+    pk.extend_from_slice(pk_seed);
+    pk.extend_from_slice(&pk_root);
+
+    (sk, pk)
+}
+
+/// FIPS 205 Algorithm 19 — `slh_sign_internal`.
+///
+/// `addrnd` = optional message randomizer (N bytes). `None` → deterministic mode 사용 = `PK.seed`.
+pub fn slh_sign_internal<H, P>(
+    msg: &[u8],
+    sk_seed: &[u8],
+    sk_prf: &[u8],
+    pk_seed: &[u8],
+    pk_root: &[u8],
+    addrnd: Option<&[u8]>,
+) -> Vec<u8>
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let opt_rand: &[u8] = addrnd.unwrap_or(pk_seed);
+
+    // R = PRF_msg(SK.prf, opt_rand, M)
+    let r = H::prf_msg(sk_prf, opt_rand, msg);
+
+    // digest = H_msg(R, PK.seed, PK.root, M, m_bytes)
+    let m_bytes = h_msg_out_bytes(P::K, P::A, P::H, P::D);
+    let digest = H::h_msg(&r, pk_seed, pk_root, msg, m_bytes);
+
+    // Split digest → md, idx_tree, idx_leaf
+    let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
+
+    // FORS sign — ADRS at (layer=0, tree_address=idx_tree, type=FORS_TREE, keypair_address=idx_leaf)
+    let mut adrs = Adrs::new();
+    adrs.set_layer_address(0);
+    adrs.set_tree_address(idx_tree);
+    adrs.set_type_and_clear(AdrsType::ForsTree);
+    adrs.set_keypair_address(idx_leaf);
+
+    let sig_fors = fors_sign::<H, P>(md, sk_seed, pk_seed, &adrs);
+    let pk_fors = fors_pk_from_sig::<H, P>(&sig_fors, md, pk_seed, &adrs);
+
+    // HT sign on PK_FORS
+    let sig_ht = ht_sign::<H, P>(&pk_fors, sk_seed, pk_seed, idx_tree, idx_leaf);
+
+    let mut sig = Vec::with_capacity(P::sig_bytes());
+    sig.extend_from_slice(&r);
+    sig.extend_from_slice(&sig_fors);
+    sig.extend_from_slice(&sig_ht);
+    debug_assert_eq!(sig.len(), P::sig_bytes());
+    sig
+}
+
+/// FIPS 205 Algorithm 20 — `slh_verify_internal`.
+pub fn slh_verify_internal<H, P>(msg: &[u8], sig: &[u8], pk_seed: &[u8], pk_root: &[u8]) -> bool
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    if sig.len() != P::sig_bytes() {
+        return false;
+    }
+
+    let r = &sig[..P::N];
+    let fors_sig_len = P::K * (P::A + 1) * P::N;
+    let sig_fors = &sig[P::N..P::N + fors_sig_len];
+    let sig_ht = &sig[P::N + fors_sig_len..];
+
+    // digest = H_msg(R, PK.seed, PK.root, M, m_bytes)
+    let m_bytes = h_msg_out_bytes(P::K, P::A, P::H, P::D);
+    let digest = H::h_msg(r, pk_seed, pk_root, msg, m_bytes);
+    let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
+
+    // FORS pk recovery
+    let mut adrs = Adrs::new();
+    adrs.set_layer_address(0);
+    adrs.set_tree_address(idx_tree);
+    adrs.set_type_and_clear(AdrsType::ForsTree);
+    adrs.set_keypair_address(idx_leaf);
+    let pk_fors = fors_pk_from_sig::<H, P>(sig_fors, md, pk_seed, &adrs);
+
+    // HT verify with PK.root
+    ht_verify::<H, P>(&pk_fors, sig_ht, pk_seed, idx_tree, idx_leaf, pk_root)
+}
+
+/// FIPS 205 §10.2 — H_msg digest 의 split.
+///
+/// Returns `(md, idx_tree, idx_leaf)`. `md` 는 FORS 입력, 인덱스는 HT 의 시작 위치.
+fn split_digest<P: SlhParam>(digest: &[u8]) -> (&[u8], u64, u32) {
+    let md_bytes = (P::K * P::A + 7) / 8;
+    let tree_bits = P::H - P::H / P::D;
+    let tree_bytes = (tree_bits + 7) / 8;
+    let leaf_bits = P::H / P::D;
+    let leaf_bytes = (leaf_bits + 7) / 8;
+
+    let md = &digest[..md_bytes];
+    let tmp_tree = &digest[md_bytes..md_bytes + tree_bytes];
+    let tmp_leaf = &digest[md_bytes + tree_bytes..md_bytes + tree_bytes + leaf_bytes];
+
+    let raw_tree = to_u64_be(tmp_tree);
+    let raw_leaf = to_u64_be(tmp_leaf);
+
+    // Mask to keep only bit-count many low bits — `1u64 << 64` overflow 회피.
+    let tree_mask: u64 = if tree_bits == 64 { u64::MAX } else { (1u64 << tree_bits) - 1 };
+    let leaf_mask: u64 = if leaf_bits == 64 { u64::MAX } else { (1u64 << leaf_bits) - 1 };
+
+    let idx_tree = raw_tree & tree_mask;
+    let idx_leaf = (raw_leaf & leaf_mask) as u32;
+
+    (md, idx_tree, idx_leaf)
+}
+
+/// Up to 8-byte big-endian byte slice → u64 (zero-pad on left if shorter).
+fn to_u64_be(bytes: &[u8]) -> u64 {
+    let mut buf = [0u8; 8];
+    let n = bytes.len().min(8);
+    buf[8 - n..].copy_from_slice(&bytes[..n]);
+    u64::from_be_bytes(buf)
+}
+
+/// PK byte-exact 비교 (constant-time).
+pub fn pk_eq(a: &[u8], b: &[u8]) -> bool {
+    a.ct_eq(b).into()
+}
+
+// ===========================================================================
+// FIPS 205 §10.2 — external (pure) API with context prefix.
+//
+// M' = 0x00 || toByte(|ctx|, 1) || ctx || M
+//
+// Algorithm 22 slh_sign / Algorithm 24 slh_verify wrappers.
+// ===========================================================================
+
+/// FIPS 205 Algorithm 22 — `slh_sign` ("pure" mode). `ctx` length ≤ 255 bytes.
+///
+/// Output `None` if `ctx.len() > 255`. `addrnd` semantics same as [`slh_sign_internal`].
+pub fn slh_sign<H, P>(
+    msg: &[u8],
+    ctx: &[u8],
+    sk_seed: &[u8],
+    sk_prf: &[u8],
+    pk_seed: &[u8],
+    pk_root: &[u8],
+    addrnd: Option<&[u8]>,
+) -> Option<Vec<u8>>
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    if ctx.len() > 255 {
+        return None;
+    }
+    let mut m_prime = Vec::with_capacity(2 + ctx.len() + msg.len());
+    m_prime.push(0x00);
+    m_prime.push(ctx.len() as u8);
+    m_prime.extend_from_slice(ctx);
+    m_prime.extend_from_slice(msg);
+    Some(slh_sign_internal::<H, P>(
+        &m_prime, sk_seed, sk_prf, pk_seed, pk_root, addrnd,
+    ))
+}
+
+/// FIPS 205 Algorithm 24 — `slh_verify` ("pure" mode).
+pub fn slh_verify<H, P>(msg: &[u8], ctx: &[u8], sig: &[u8], pk_seed: &[u8], pk_root: &[u8]) -> bool
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    if ctx.len() > 255 {
+        return false;
+    }
+    let mut m_prime = Vec::with_capacity(2 + ctx.len() + msg.len());
+    m_prime.push(0x00);
+    m_prime.push(ctx.len() as u8);
+    m_prime.extend_from_slice(ctx);
+    m_prime.extend_from_slice(msg);
+    slh_verify_internal::<H, P>(&m_prime, sig, pk_seed, pk_root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::shake::ShakeHash;
+    use crate::params::SlhDsaShake128f;
+
+    fn hex_to_bytes(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    // ===========================================================================
+    // 🎯 ACVP KAT GATE — NIST ACVP-Server tcId 31 (SLH-DSA-SHAKE-128f keyGen)
+    //
+    // 이 test 가 PASS 하면 hash + ADRS + WOTS+ + XMSS + ADRS encoding + endianness 모두
+    // FIPS 205 와 일치한다는 강한 증거 — pk_root 는 hypertree 전체 traversal 결과.
+    //
+    // FAIL 시 검토 순서:
+    // 1. WOTS+ ADRS type 이 WotsPrf=6 / WotsHash=0 / WotsPk=1 모두 올바른가
+    // 2. XMSS tree_height / tree_index 가 correct
+    // 3. base_w big-endian + LEN2=3 checksum digit
+    // 4. SHAKE256 input 순서: pk_seed || ADRS(32) || data
+    // ===========================================================================
+
+    #[test]
+    fn acvp_slh_dsa_shake_128f_keygen_tc31() {
+        // ACVP-Server v1.1.0.37, SLH-DSA-keyGen-FIPS205, tgId=4 (SHAKE-128f), tcId=31.
+        let sk_seed = hex_to_bytes("3956AB391B4D22FC907AF0740326D061");
+        let sk_prf = hex_to_bytes("AB0EB206436F2B86EBE086D77739B3E4");
+        let pk_seed = hex_to_bytes("56505C229F4E7FA6B201714C7DCC9DA3");
+        let expected_pk_root = hex_to_bytes("66578F1F24C3FE371C97C14CE0E79CDC");
+        let expected_sk = hex_to_bytes(
+            "3956AB391B4D22FC907AF0740326D061\
+             AB0EB206436F2B86EBE086D77739B3E4\
+             56505C229F4E7FA6B201714C7DCC9DA3\
+             66578F1F24C3FE371C97C14CE0E79CDC",
+        );
+        let expected_pk = hex_to_bytes(
+            "56505C229F4E7FA6B201714C7DCC9DA3\
+             66578F1F24C3FE371C97C14CE0E79CDC",
+        );
+
+        let (sk, pk) = slh_keygen_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            &sk_seed, &sk_prf, &pk_seed,
+        );
+
+        // The 핵심 assertion — 우리가 계산한 pk_root 가 ACVP expected 와 byte-exact 일치해야.
+        let our_pk_root = &pk[16..];
+        assert_eq!(
+            our_pk_root, &expected_pk_root[..],
+            "❌ ACVP pk_root 불일치 — FIPS 205 spec 와 우리 구현 diverge"
+        );
+        assert_eq!(sk, expected_sk, "SK byte layout 검증");
+        assert_eq!(pk, expected_pk, "PK byte layout 검증");
+    }
+
+    // === Self-roundtrip — 빠른 sanity ===
+
+    #[test]
+    fn slh_dsa_shake_128f_sign_verify_roundtrip() {
+        let sk_seed = [0xAAu8; 16];
+        let sk_prf = [0xBBu8; 16];
+        let pk_seed = [0xCCu8; 16];
+        let (sk, pk) = slh_keygen_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            &sk_seed, &sk_prf, &pk_seed,
+        );
+        let pk_root = &pk[16..];
+
+        let msg = b"hello slh-dsa";
+        let addrnd = [0xDDu8; 16];
+        let sig = slh_sign_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            msg, &sk[..16], &sk[16..32], &sk[32..48], pk_root, Some(&addrnd),
+        );
+        assert_eq!(sig.len(), SlhDsaShake128f::sig_bytes());
+        assert_eq!(sig.len(), 17_088);
+
+        assert!(slh_verify_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            msg, &sig, &pk[..16], pk_root
+        ));
+    }
+
+    #[test]
+    fn slh_dsa_shake_128f_deterministic_when_addrnd_none() {
+        let sk_seed = [0xAAu8; 16];
+        let sk_prf = [0xBBu8; 16];
+        let pk_seed = [0xCCu8; 16];
+        let (sk, pk) = slh_keygen_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            &sk_seed, &sk_prf, &pk_seed,
+        );
+        let pk_root = &pk[16..];
+        let msg = b"deterministic";
+
+        let s1 = slh_sign_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            msg, &sk[..16], &sk[16..32], &sk[32..48], pk_root, None,
+        );
+        let s2 = slh_sign_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            msg, &sk[..16], &sk[16..32], &sk[32..48], pk_root, None,
+        );
+        assert_eq!(s1, s2, "addrnd=None 은 deterministic (PK.seed fallback) 이어야");
+    }
+
+    #[test]
+    fn slh_dsa_shake_128f_tamper_breaks_verify() {
+        let sk_seed = [0xAAu8; 16];
+        let sk_prf = [0xBBu8; 16];
+        let pk_seed = [0xCCu8; 16];
+        let (sk, pk) = slh_keygen_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            &sk_seed, &sk_prf, &pk_seed,
+        );
+        let pk_root = &pk[16..];
+        let msg = b"tamper test";
+
+        let mut sig = slh_sign_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            msg, &sk[..16], &sk[16..32], &sk[32..48], pk_root, None,
+        );
+        sig[12345] ^= 1;
+        assert!(!slh_verify_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            msg, &sig, &pk[..16], pk_root
+        ));
+    }
+
+    #[test]
+    fn slh_dsa_shake_128f_wrong_msg_fails_verify() {
+        let sk_seed = [0xAAu8; 16];
+        let sk_prf = [0xBBu8; 16];
+        let pk_seed = [0xCCu8; 16];
+        let (sk, pk) = slh_keygen_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            &sk_seed, &sk_prf, &pk_seed,
+        );
+        let pk_root = &pk[16..];
+
+        let sig = slh_sign_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            b"msg A", &sk[..16], &sk[16..32], &sk[32..48], pk_root, None,
+        );
+        assert!(!slh_verify_internal::<ShakeHash<16>, SlhDsaShake128f>(
+            b"msg B", &sig, &pk[..16], pk_root
+        ));
+    }
+}

@@ -1,0 +1,353 @@
+//! FIPS 205 §5 — WOTS+ (Winternitz One-Time Signature Plus).
+//!
+//! 단일 message 를 서명. SLH-DSA 내부에서 XMSS 의 각 leaf 에 인스턴스화됨.
+//!
+//! 주요 함수:
+//! - [`base_w`] — message bytes → base-w digit 시퀀스 (big-endian).
+//! - [`chain`] — F 를 i..i+s 번 반복 적용.
+//! - [`wots_pkgen`] — sk_seed 로부터 public key 생성.
+//! - [`wots_sign`] / [`wots_pk_from_sig`] — sign + verify path public-key 복구.
+//!
+//! ⚠️ FIPS 205 변경: secret key 유도에 **`WotsPrf` (type=6) ADRS** 사용. Round-3 는 `WotsHash` 재사용.
+
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+
+use crate::adrs::{Adrs, AdrsType};
+use crate::hash::HashFns;
+use crate::params::SlhParam;
+
+/// FIPS 205 Algorithm 1 — `base_w`. `x` (byte slice) → `out_len` digits in base `w`, **big-endian**.
+///
+/// w=16 의 경우 nibble 단위 추출. `x.len() ≥ ceil(out_len * log2(w) / 8)` 필요.
+pub fn base_w(x: &[u8], w: usize, out_len: usize) -> Vec<u8> {
+    let log_w = (w as u32).trailing_zeros() as usize; // w=16 → 4
+    let mut total: u32 = 0;
+    let mut bits: usize = 0;
+    let mut consumed_in: usize = 0;
+    let mut out = Vec::with_capacity(out_len);
+    for _ in 0..out_len {
+        if bits == 0 {
+            total = x[consumed_in] as u32;
+            consumed_in += 1;
+            bits = 8;
+        }
+        bits -= log_w;
+        out.push(((total >> bits) & (w as u32 - 1)) as u8);
+    }
+    out
+}
+
+/// WOTS+ message digits + checksum digits (총 LEN 개) 계산.
+///
+/// FIPS 205 §5.3 — checksum = Σ(w-1 - msg[i]), left-shifted, then base_w over LEN2 digits.
+pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
+    assert_eq!(msg.len(), P::N, "WOTS+ message length must equal n");
+    let mut digits = base_w(msg, P::W, P::LEN1);
+
+    // Checksum
+    let mut csum: u64 = 0;
+    for d in digits.iter() {
+        csum += (P::W as u64 - 1) - (*d as u64);
+    }
+    // Left-shift so checksum fits in LEN2 base-w digits = LEN2 * log2(w) bits.
+    // FIPS 205: csum << ((8 - ((LEN2 * lg_w) % 8)) % 8).
+    let lg_w = (P::W as u32).trailing_zeros() as usize;
+    let shift = (8 - ((P::LEN2 * lg_w) % 8)) % 8;
+    csum <<= shift;
+    let csum_bytes_len = (P::LEN2 * lg_w + 7) / 8;
+    let csum_be = csum.to_be_bytes();
+    // Take last `csum_bytes_len` bytes of u64 big-endian repr.
+    let csum_slice = &csum_be[8 - csum_bytes_len..];
+    let csum_digits = base_w(csum_slice, P::W, P::LEN2);
+    digits.extend_from_slice(&csum_digits);
+    debug_assert_eq!(digits.len(), P::LEN);
+    digits
+}
+
+/// FIPS 205 Algorithm 5 — chain function. `x_in` 에서 시작해 F 를 `s` 번 적용 (`i..i+s`).
+///
+/// 각 iteration 마다 `adrs.set_hash_address(j)` 로 chain 내 위치 명시.
+pub fn chain<H: HashFns>(x_in: &[u8], i: u32, s: u32, pk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
+    let mut tmp = x_in.to_vec();
+    let mut work_adrs = *adrs;
+    for j in i..(i + s) {
+        work_adrs.set_hash_address(j);
+        tmp = H::f(pk_seed, &work_adrs, &tmp);
+    }
+    tmp
+}
+
+/// FIPS 205 Algorithm 6 — `wots_pkGen`. WOTS+ keypair 의 public key 생성.
+///
+/// Input: `sk_seed`, `pk_seed`, `adrs` (WOTS+ keypair context — type/keypair_address 설정).
+/// Output: WOTS+ public key (`n` bytes).
+pub fn wots_pkgen<H, P>(sk_seed: &[u8], pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let mut tmp = Vec::with_capacity(P::LEN * P::N);
+    let kp_address = *adrs;
+
+    for i in 0..P::LEN {
+        // 1) WOTS+ secret element — FIPS 205 신규 WotsPrf ADRS.
+        let mut sk_adrs = kp_address;
+        sk_adrs.set_type_and_clear(AdrsType::WotsPrf);
+        // keypair_address 와 chain_address 는 kp_address 의 그것을 유지.
+        copy_keypair_address(&kp_address, &mut sk_adrs);
+        sk_adrs.set_chain_address(i as u32);
+        let sk_i = H::prf(pk_seed, sk_seed, &sk_adrs);
+
+        // 2) WotsHash type 으로 chain w-1 회.
+        let mut chain_adrs = kp_address;
+        chain_adrs.set_type_and_clear(AdrsType::WotsHash);
+        copy_keypair_address(&kp_address, &mut chain_adrs);
+        chain_adrs.set_chain_address(i as u32);
+        let chain_i = chain::<H>(&sk_i, 0, (P::W - 1) as u32, pk_seed, &chain_adrs);
+        tmp.extend_from_slice(&chain_i);
+    }
+
+    // 3) WotsPk type 으로 T_len 압축.
+    let mut wots_pk_adrs = kp_address;
+    wots_pk_adrs.set_type_and_clear(AdrsType::WotsPk);
+    copy_keypair_address(&kp_address, &mut wots_pk_adrs);
+    H::t_l(pk_seed, &wots_pk_adrs, &tmp)
+}
+
+/// FIPS 205 Algorithm 7 — `wots_sign`. WOTS+ message 서명.
+///
+/// Input: `msg` (n bytes), `sk_seed`, `pk_seed`, `adrs` (WOTS+ keypair context).
+/// Output: WOTS+ signature (`LEN * N` bytes).
+pub fn wots_sign<H, P>(msg: &[u8], sk_seed: &[u8], pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let digits = msg_to_chain_digits::<P>(msg);
+    let kp_address = *adrs;
+    let mut sig = Vec::with_capacity(P::LEN * P::N);
+
+    for (i, &d) in digits.iter().enumerate() {
+        // sk_i = PRF(WotsPrf ADRS)
+        let mut sk_adrs = kp_address;
+        sk_adrs.set_type_and_clear(AdrsType::WotsPrf);
+        copy_keypair_address(&kp_address, &mut sk_adrs);
+        sk_adrs.set_chain_address(i as u32);
+        let sk_i = H::prf(pk_seed, sk_seed, &sk_adrs);
+
+        // chain by d hops with WotsHash ADRS
+        let mut chain_adrs = kp_address;
+        chain_adrs.set_type_and_clear(AdrsType::WotsHash);
+        copy_keypair_address(&kp_address, &mut chain_adrs);
+        chain_adrs.set_chain_address(i as u32);
+        let sig_i = chain::<H>(&sk_i, 0, d as u32, pk_seed, &chain_adrs);
+        sig.extend_from_slice(&sig_i);
+    }
+    sig
+}
+
+/// FIPS 205 Algorithm 8 — `wots_pkFromSig`. Verify path 의 public key 복구.
+///
+/// 각 chain 을 `(w-1 - d_i)` 만큼 추가 적용 → T_len 압축.
+pub fn wots_pk_from_sig<H, P>(sig: &[u8], msg: &[u8], pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    assert_eq!(sig.len(), P::LEN * P::N);
+    let digits = msg_to_chain_digits::<P>(msg);
+    let kp_address = *adrs;
+    let mut tmp = Vec::with_capacity(P::LEN * P::N);
+
+    for (i, &d) in digits.iter().enumerate() {
+        let sig_i = &sig[i * P::N..(i + 1) * P::N];
+        let mut chain_adrs = kp_address;
+        chain_adrs.set_type_and_clear(AdrsType::WotsHash);
+        copy_keypair_address(&kp_address, &mut chain_adrs);
+        chain_adrs.set_chain_address(i as u32);
+        // Start at hash index d, apply (w-1 - d) more F.
+        let pk_i = chain::<H>(sig_i, d as u32, (P::W as u32 - 1) - d as u32, pk_seed, &chain_adrs);
+        tmp.extend_from_slice(&pk_i);
+    }
+
+    let mut wots_pk_adrs = kp_address;
+    wots_pk_adrs.set_type_and_clear(AdrsType::WotsPk);
+    copy_keypair_address(&kp_address, &mut wots_pk_adrs);
+    H::t_l(pk_seed, &wots_pk_adrs, &tmp)
+}
+
+/// keypair_address 필드만 src → dst 복사 (set_type_and_clear 가 클리어한 후 재설정).
+#[inline]
+fn copy_keypair_address(src: &Adrs, dst: &mut Adrs) {
+    let kp = u32::from_be_bytes(src.0[20..24].try_into().unwrap());
+    dst.set_keypair_address(kp);
+}
+
+// PhantomData re-export prevent (unused param 경고 회피용 alias)
+#[allow(dead_code)]
+struct _UseParam<P: SlhParam>(PhantomData<P>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::shake::ShakeHash;
+    use crate::params::SlhDsaShake128f;
+
+    // === base_w 단위 테스트 ===
+
+    #[test]
+    fn base_w_w16_nibble_extraction() {
+        // 0xAB → high nibble first (big-endian)
+        assert_eq!(base_w(&[0xAB], 16, 2), vec![0xA, 0xB]);
+        assert_eq!(base_w(&[0x12, 0x34], 16, 4), vec![0x1, 0x2, 0x3, 0x4]);
+    }
+
+    #[test]
+    fn base_w_partial_consumption() {
+        // 3 digits from 2 bytes → only consumes top 12 bits of input.
+        assert_eq!(base_w(&[0xAB, 0xCD], 16, 3), vec![0xA, 0xB, 0xC]);
+    }
+
+    // === msg_to_chain_digits === SHAKE-128f: LEN1=32, LEN2=3, LEN=35.
+
+    #[test]
+    fn msg_digits_total_len_shake_128f() {
+        let msg = [0u8; 16];
+        let d = msg_to_chain_digits::<SlhDsaShake128f>(&msg);
+        assert_eq!(d.len(), 35);
+    }
+
+    #[test]
+    fn msg_digits_all_zero_msg_has_max_checksum() {
+        // M = 0 → all msg digits = 0 → csum = LEN1 * (w-1) = 32 * 15 = 480 = 0x1E0.
+        // shift = (8 - (LEN2*4) % 8) % 8 = (8 - 12%8) % 8 = (8 - 4) % 8 = 4.
+        // 480 << 4 = 7680 = 0x1E00. csum_bytes_len = ceil(LEN2*4/8) = ceil(12/8) = 2 bytes.
+        // 0x1E00 last 2 bytes big-endian = [0x1E, 0x00]. base_w → [0x1, 0xE, 0x0].
+        let msg = [0u8; 16];
+        let d = msg_to_chain_digits::<SlhDsaShake128f>(&msg);
+        let csum_digits = &d[32..35];
+        assert_eq!(csum_digits, &[0x1, 0xE, 0x0]);
+    }
+
+    #[test]
+    fn msg_digits_max_msg_has_zero_checksum() {
+        // M = 0xFF.. → all msg digits = 0xF → csum = 0. → csum digits = [0,0,0].
+        let msg = [0xFFu8; 16];
+        let d = msg_to_chain_digits::<SlhDsaShake128f>(&msg);
+        let csum_digits = &d[32..35];
+        assert_eq!(csum_digits, &[0, 0, 0]);
+    }
+
+    // === chain ===
+
+    #[test]
+    fn chain_zero_iterations_returns_input() {
+        let x = [0xAAu8; 16];
+        let pk_seed = [0xBBu8; 16];
+        let adrs = Adrs::new();
+        let out = chain::<ShakeHash<16>>(&x, 0, 0, &pk_seed, &adrs);
+        assert_eq!(out, x);
+    }
+
+    #[test]
+    fn chain_one_iteration_equals_f() {
+        let x = [0xAAu8; 16];
+        let pk_seed = [0xBBu8; 16];
+        let mut adrs = Adrs::new();
+        adrs.set_hash_address(7);     // initial value 무시되어야 (chain 이 i 로 재설정)
+        let chained = chain::<ShakeHash<16>>(&x, 5, 1, &pk_seed, &adrs);
+        // chain(i=5, s=1) → set_hash_address(5), F(pk, adrs, x).
+        let mut expected_adrs = adrs;
+        expected_adrs.set_hash_address(5);
+        let expected = ShakeHash::<16>::f(&pk_seed, &expected_adrs, &x);
+        assert_eq!(chained, expected);
+    }
+
+    #[test]
+    fn chain_two_iterations() {
+        let x = [0xAAu8; 16];
+        let pk_seed = [0xBBu8; 16];
+        let adrs = Adrs::new();
+        let chained = chain::<ShakeHash<16>>(&x, 0, 2, &pk_seed, &adrs);
+        // 수동 verify: chain(0, 2) = F(set(1), F(set(0), x))
+        let mut a0 = adrs;
+        a0.set_hash_address(0);
+        let h0 = ShakeHash::<16>::f(&pk_seed, &a0, &x);
+        let mut a1 = adrs;
+        a1.set_hash_address(1);
+        let h1 = ShakeHash::<16>::f(&pk_seed, &a1, &h0);
+        assert_eq!(chained, h1);
+    }
+
+    // === wots_pkgen + sign + verify roundtrip ===
+
+    fn shake_128f_wots_adrs(layer: u32, tree: u64, kp: u32) -> Adrs {
+        let mut a = Adrs::new();
+        a.set_layer_address(layer);
+        a.set_tree_address(tree);
+        a.set_type_and_clear(AdrsType::WotsHash);
+        a.set_keypair_address(kp);
+        a
+    }
+
+    #[test]
+    fn wots_roundtrip_shake_128f() {
+        let sk_seed = [0x11u8; 16];
+        let pk_seed = [0x22u8; 16];
+        let msg = [0x33u8; 16];
+        let adrs = shake_128f_wots_adrs(0, 0, 0);
+
+        // pkgen → pk
+        let pk = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &adrs);
+        assert_eq!(pk.len(), 16);
+
+        // sign → sig
+        let sig = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &pk_seed, &adrs);
+        assert_eq!(sig.len(), 35 * 16); // LEN * N
+
+        // verify: pk_from_sig(sig, msg) == pk
+        let pk_recovered = wots_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &msg, &pk_seed, &adrs);
+        assert_eq!(pk_recovered, pk, "WOTS+ verify: pk_from_sig 가 pkgen 과 일치해야");
+    }
+
+    #[test]
+    fn wots_different_msg_different_sig() {
+        let sk_seed = [0x11u8; 16];
+        let pk_seed = [0x22u8; 16];
+        let adrs = shake_128f_wots_adrs(0, 0, 0);
+        let msg1 = [0x33u8; 16];
+        let msg2 = [0x34u8; 16];
+
+        let sig1 = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg1, &sk_seed, &pk_seed, &adrs);
+        let sig2 = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg2, &sk_seed, &pk_seed, &adrs);
+        assert_ne!(sig1, sig2);
+    }
+
+    #[test]
+    fn wots_tamper_detection() {
+        let sk_seed = [0x11u8; 16];
+        let pk_seed = [0x22u8; 16];
+        let msg = [0x33u8; 16];
+        let adrs = shake_128f_wots_adrs(0, 0, 0);
+
+        let pk = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &adrs);
+        let mut sig = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &pk_seed, &adrs);
+        sig[0] ^= 1; // flip 1 bit
+
+        let pk_recovered = wots_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &msg, &pk_seed, &adrs);
+        assert_ne!(pk_recovered, pk, "변조된 sig 는 다른 pk 로 복구되어야");
+    }
+
+    #[test]
+    fn wots_different_keypair_address_different_pk() {
+        let sk_seed = [0x11u8; 16];
+        let pk_seed = [0x22u8; 16];
+        let a0 = shake_128f_wots_adrs(0, 0, 0);
+        let a1 = shake_128f_wots_adrs(0, 0, 1);
+
+        let pk0 = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &a0);
+        let pk1 = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &a1);
+        assert_ne!(pk0, pk1, "다른 keypair_address → 다른 WOTS+ pk");
+    }
+}

@@ -1,0 +1,105 @@
+//! FIPS 205 §11 — hash function tweaks.
+//!
+//! 6 함수: F, H, T_l, PRF, PRF_msg, H_msg.
+//!
+//! - **SHAKE 변종** (§11.1): 모든 호출이 `SHAKE256(input, 8n bits)` 의 단일 primitive.
+//! - **SHA-2 변종** (§11.2): SHA-256 + SHA-512 분기. 22-byte compressed ADRS 사용.
+//!
+//! Phase 3 — SHAKE 먼저 구현. SHA-2 는 Phase 3.5 (별도 mod sha2).
+
+use alloc::vec::Vec;
+use crate::adrs::Adrs;
+
+pub mod shake;
+pub mod sha2;
+
+/// FIPS 205 §11 의 6 hash 함수 trait.
+///
+/// 모든 구현체는 `N` (security parameter, hash output bytes) 을 associated const 로 노출.
+pub trait HashFns {
+    /// 보안 파라미터 / hash output 길이 (bytes). 16/24/32 중 하나.
+    const N: usize;
+
+    /// `F(PK.seed, ADRS, M_1)` — WOTS+ chain step.
+    /// SHAKE: `SHAKE256(PK.seed || ADRS || M_1, 8n)`.
+    /// SHA-2: `SHA-256(PK.seed || toByte(0, 64-n) || ADRSc || M_1) [trunc n]` (모든 n 에서 SHA-256).
+    fn f(pk_seed: &[u8], adrs: &Adrs, m_1: &[u8]) -> Vec<u8>;
+
+    /// `H(PK.seed, ADRS, M_1, M_2)` — tree node (2-input).
+    fn h(pk_seed: &[u8], adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8>;
+
+    /// `T_l(PK.seed, ADRS, M)` — l-input tweak. M 은 가변 길이.
+    /// WOTS+ PK 압축 (len*n bytes), FORS roots 압축 (k*n bytes) 에서 사용.
+    fn t_l(pk_seed: &[u8], adrs: &Adrs, m: &[u8]) -> Vec<u8>;
+
+    /// `PRF(PK.seed, SK.seed, ADRS)` — 비밀 원소 유도.
+    /// ADRS 의 type 은 WOTS_PRF (6) 또는 FORS_PRF (8) — caller 가 설정.
+    fn prf(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8>;
+
+    /// `PRF_msg(SK.prf, opt_rand, M)` — message randomizer `R`.
+    /// SHAKE: `SHAKE256(SK.prf || opt_rand || M, 8n)`.
+    /// SHA-2: `HMAC-SHA-256/512(SK.prf, opt_rand || M) [trunc n]`.
+    fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8>;
+
+    /// `H_msg(R, PK.seed, PK.root, M)` — message digest. `out_bytes` 만큼 출력.
+    /// SHAKE: `SHAKE256(R || PK.seed || PK.root || M, 8m)`.
+    /// SHA-2: `MGF1-SHA-256/512(R || PK.seed || SHA(R || PK.seed || PK.root || M), m)`.
+    fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8>;
+}
+
+/// `H_msg` 출력 길이 계산 (FIPS 205 §10.2 의 m 값).
+///
+/// `m = ⌈(K*A + 7) / 8⌉ + ⌈((H - H/D) + 7) / 8⌉ + ⌈(H/D + 7) / 8⌉`
+///
+/// 분해: FORS md (`K*A` bits) + tree_idx (`H - H/D` bits) + leaf_idx (`H/D` bits).
+pub const fn h_msg_out_bytes(k: usize, a: usize, h: usize, d: usize) -> usize {
+    let md_bits = k * a;
+    let tree_bits = h - h / d;
+    let leaf_bits = h / d;
+    ((md_bits + 7) / 8) + ((tree_bits + 7) / 8) + ((leaf_bits + 7) / 8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::*;
+
+    #[test]
+    fn h_msg_out_bytes_shake_128f() {
+        // K=33, A=6, H=66, D=22 → md=33*6/8=24.75→25, tree=63/8=7.875→8, leaf=3/8=0.375→1
+        // 총 = 25 + 8 + 1 = 34
+        let m = h_msg_out_bytes(
+            SlhDsaShake128f::K,
+            SlhDsaShake128f::A,
+            SlhDsaShake128f::H,
+            SlhDsaShake128f::D,
+        );
+        assert_eq!(m, 34);
+    }
+
+    #[test]
+    fn h_msg_out_bytes_shake_128s() {
+        // K=14, A=12, H=63, D=7 → md=168/8=21, tree=54/8=7, leaf=9/8=2
+        // 총 = 21 + 7 + 2 = 30
+        let m = h_msg_out_bytes(
+            SlhDsaShake128s::K,
+            SlhDsaShake128s::A,
+            SlhDsaShake128s::H,
+            SlhDsaShake128s::D,
+        );
+        assert_eq!(m, 30);
+    }
+
+    #[test]
+    fn h_msg_out_bytes_shake_256f() {
+        // K=35, A=9, H=68, D=17 → md=315/8=40, tree=64/8=8, leaf=4/8=1
+        // 총 = 40 + 8 + 1 = 49
+        let m = h_msg_out_bytes(
+            SlhDsaShake256f::K,
+            SlhDsaShake256f::A,
+            SlhDsaShake256f::H,
+            SlhDsaShake256f::D,
+        );
+        assert_eq!(m, 49);
+    }
+}
