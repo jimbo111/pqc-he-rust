@@ -50,9 +50,10 @@
 | 7 | HomAdd + HomMul (lifted i128 tensor + scale-down) | ✅ 2026-05-10 (7 tests, 20 random pairs vs schoolbook) |
 | 8 | Relinearization (gadget decomposition base-2^w) | ✅ 2026-05-10 (3 tests, 15 random pairs) |
 | 9 | CRT batching encoder (SIMD slot multiply) | ✅ 2026-05-10 (3 tests) |
-| 10 | SEAL 4.3.2 cross-check | 🟡 **shim 작성 완료**, SEAL from-source build (SEAL_BUILD_SEAL_C=ON) 필요 |
+| 10 | SEAL 4.3.2 cross-check | 🟡 **shim 작성 완료**, SEAL from-source build (SEAL_BUILD_SEAL_C=ON) 필요 — HomMul cross-test 는 HPS 추가 후속 |
 | 11 | Perf benchmark (std::time, no Criterion dep) | ✅ 2026-05-10 (n=1024 keygen 0.08ms / encrypt 0.10ms / decrypt 0.02ms) |
-| 12 | Modulus switching (leveled circuits) | 🟡 **stub** — single-prime variant 의미 없음, RNS BFV (Phase 10 후속) 필요 |
+| 12 | Modulus switching (leveled circuits) | ✅ 2026-05-10 **RNS multi-prime 구현** — 2→1, 3→2→1 chain 검증 |
+| **추가** | **RNS BFV multi-prime infrastructure** | ✅ 2026-05-10 `rns_bfv` 모듈 — `RnsPoly`, `RnsBfvParams`, keygen/encrypt/decrypt/HomAdd/HomMul/mod_switch |
 
 ---
 

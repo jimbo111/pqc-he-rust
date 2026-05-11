@@ -383,17 +383,45 @@ cargo test --release --workspace --lib  # 166/166 GREEN smoke
 
 ---
 
+## Task 5 — RNS BFV multi-prime + mod switching + first commits (2026-05-10)
+
+### What
+- **lattice-math/src/rns_poly.rs**: RnsPoly multi-prime polynomial type (3 tests)
+- **bfv/src/rns_bfv/**: new module — RNS BFV implementation
+  - params.rs: RnsBfvParams with Arc<RnsBasis>, Vec<NttTables>, delta_rns
+  - keygen / encrypt / decrypt: per-prime, then CRT lift for decrypt rounding
+  - ops.rs: HomAdd per-prime, HomMul lifted-i128 tensor (N·Q²<2^127 limit)
+  - mod_switch.rs: REAL multi-prime mod switching (drops highest prime)
+- **8 logical git commits** preserving Track 1 + Track 2 + RNS work
+
+### Up to where
+- Workspace tests: **203 (default)** / 216 (all-cross-checks). All GREEN.
+- 11 new RNS BFV tests: 2 params + 2 keygen + 2 decrypt + 3 ops + 2 mod_switch
+- Real mod switching verified: 2→1 prime chain + 3→2→1 chain (n=4)
+- HPS HomMul cross-test deferred — current i128-lifted HomMul works to N·Q²<2^127
+
+### Limits Documented
+- HomMul: N·Q² < 2^127 (works for tested n=4 with up to 3 primes; SEAL n=4096 Q~2^109 needs HPS)
+- SEAL cross-check live test: requires SEAL from-source build (-DSEAL_BUILD_SEAL_C=ON)
+
+### Next
+1. (stretch) HPS auxiliary basis for SEAL-scale HomMul cross-check
+2. (when needed) Full SEAL activation
+3. Track 1 Phase 12 (fuzz + CT smoke) — low priority
+
+---
+
 ## 작업 진행 통계
 
 | 항목 | 값 |
 |---|---|
-| 총 Task 수 | 4 |
-| 완료 Phase 수 | Track 1: 11 + Track 2: 10 ✅ + 2 🟡 stub  |
+| 총 Task 수 | 5 |
+| 완료 Phase 수 | Track 1: 11 + Track 2: 11 (Phase 12 mod switch via RNS) + RNS infrastructure |
 | 작성된 plan 페이지 | 5 |
-| 실 Rust 코드 라인 | ~5,400 (slh-dsa 3,400 + lattice-math 1,100 + bfv 900) |
-| 통과 테스트 | **190 / 190** (slh-dsa 99 + lattice-math 45 + bfv 22 + external 24) |
-| 외부 oracle 통합 | 2 active (NIST ACVP-Server + liboqs 0.15.0), 1 stubbed (SEAL — shim written) |
-| 발견한 bug | 3 (ADRS type 값, SHA-2 n≥24 PRF 분기, BFV noise budget overflow) — 모두 cross-check 로 catch |
-| 첫 commit | 미진행 (사용자 명시 요청 대기) |
+| 실 Rust 코드 라인 | ~6,200 (slh-dsa 3,400 + lattice-math 1,250 + bfv 1,550) |
+| 통과 테스트 | **203 / 203** (default features) — 216 with all-cross-checks |
+| Git 커밋 | 8 logical commits |
+| 외부 oracle 통합 | 2 active (NIST ACVP + liboqs 0.15.0), 1 stubbed (SEAL — shim + RNS hooks ready) |
+| 발견한 bug | 3 + 1 test bug (HomAdd commutativity: plaintext>t) — 모두 cross-check 또는 double-check 로 catch |
 
-**다음 마일스톤**: Multi-prime RNS BFV refactor → SEAL cross-check 활성화 (Track 2 production-grade 완성).
+**다음 마일스톤**: SEAL HPS HomMul cross-test (requires HPS auxiliary basis + SEAL from-source build).
