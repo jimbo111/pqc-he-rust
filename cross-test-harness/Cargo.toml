@@ -1,0 +1,18 @@
+[package]
+name = "cross-test-harness"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "외부 oracle (liboqs / SEAL / OpenFHE / NIST ACVP) 통합 test utility"
+
+[features]
+default = []
+# 각 oracle 별 feature — Phase 10+ 에서 활성화.
+liboqs-interop = ["dep:oqs-sys"]
+seal-interop = []
+openfhe-interop = []
+
+[dependencies]
+oqs-sys = { workspace = true, optional = true }
