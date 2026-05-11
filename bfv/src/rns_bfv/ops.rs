@@ -1,0 +1,168 @@
+//! Multi-prime BFV homomorphic ops.
+//!
+//! - HomAdd: trivial RNS pointwise.
+//! - HomMul: lifted-CRT tensor product (limit: `N · Q² < 2^127`).
+//!   SEAL-scale (Q > 2^60) requires HPS — future work.
+
+use alloc::vec;
+use alloc::vec::Vec;
+use lattice_math::rns_poly::RnsPoly;
+
+use super::ciphertext::RnsCiphertext;
+use super::params::RnsBfvParams;
+
+extern crate alloc;
+
+/// HomAdd — per-prime pointwise (same dim) or padded with zeros (different dim).
+pub fn hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
+    assert_eq!(a.n(), params.n);
+    assert_eq!(b.n(), params.n);
+    let max_dim = a.dim().max(b.dim());
+    let k = params.k();
+    let zero_poly = || RnsPoly::zero(params.n, k);
+    let mut comps = Vec::with_capacity(max_dim);
+    for i in 0..max_dim {
+        let mut row = if i < a.dim() { a.components[i].clone() } else { zero_poly() };
+        if i < b.dim() {
+            row.add_assign(&b.components[i], &params.basis);
+        }
+        comps.push(row);
+    }
+    RnsCiphertext { components: comps }
+}
+
+/// HomMul (2-comp × 2-comp → 3-comp). Uses lifted-CRT tensor.
+/// **Caveat**: requires `N · Q² < 2^127`. SEAL-scale needs HPS.
+pub fn hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
+    assert_eq!(a.dim(), 2);
+    assert_eq!(b.dim(), 2);
+    let n = params.n;
+    let basis = &params.basis;
+
+    // 1. INTT both → coefficient domain per-prime.
+    let intt = |poly_ntt: &RnsPoly| -> RnsPoly {
+        let mut p = poly_ntt.clone();
+        p.ntt_inverse_assign(&params.ntt_tables);
+        p
+    };
+    let a0 = intt(&a.components[0]);
+    let a1 = intt(&a.components[1]);
+    let b0 = intt(&b.components[0]);
+    let b1 = intt(&b.components[1]);
+
+    // 2. Lift to u128 via CRT.
+    let a0_l = a0.to_lifted_u128(basis);
+    let a1_l = a1.to_lifted_u128(basis);
+    let b0_l = b0.to_lifted_u128(basis);
+    let b1_l = b1.to_lifted_u128(basis);
+
+    // 3. Tensor product in i128 (signed centered).
+    let q_total = basis.q_total;
+    let to_signed = |x: u128| -> i128 {
+        if x > q_total / 2 { (x as i128) - (q_total as i128) } else { x as i128 }
+    };
+    let a0_s: Vec<i128> = a0_l.iter().map(|&x| to_signed(x)).collect();
+    let a1_s: Vec<i128> = a1_l.iter().map(|&x| to_signed(x)).collect();
+    let b0_s: Vec<i128> = b0_l.iter().map(|&x| to_signed(x)).collect();
+    let b1_s: Vec<i128> = b1_l.iter().map(|&x| to_signed(x)).collect();
+
+    let mut d0 = vec![0i128; n];
+    let mut d1 = vec![0i128; n];
+    let mut d2 = vec![0i128; n];
+
+    for i in 0..n {
+        for j in 0..n {
+            let k = i + j;
+            let (kk, sign): (usize, i128) = if k < n { (k, 1) } else { (k - n, -1) };
+            d0[kk] = d0[kk].wrapping_add(sign.wrapping_mul(a0_s[i]).wrapping_mul(b0_s[j]));
+            let cross = a0_s[i].wrapping_mul(b1_s[j]).wrapping_add(a1_s[i].wrapping_mul(b0_s[j]));
+            d1[kk] = d1[kk].wrapping_add(sign.wrapping_mul(cross));
+            d2[kk] = d2[kk].wrapping_add(sign.wrapping_mul(a1_s[i]).wrapping_mul(b1_s[j]));
+        }
+    }
+
+    // 4. Scale-down: c_i = round(t · d_i / Q) mod Q (centered).
+    let q_i128 = q_total as i128;
+    let t_i128 = params.t as i128;
+    let half_q = q_i128 / 2;
+    let scale_round = |x: i128| -> u128 {
+        let prod = t_i128.wrapping_mul(x);
+        let scaled = if prod >= 0 {
+            (prod + half_q) / q_i128
+        } else {
+            (prod - half_q) / q_i128
+        };
+        let r = ((scaled % q_i128) + q_i128) % q_i128;
+        r as u128
+    };
+    let c0_l: Vec<u128> = d0.iter().map(|&x| scale_round(x)).collect();
+    let c1_l: Vec<u128> = d1.iter().map(|&x| scale_round(x)).collect();
+    let c2_l: Vec<u128> = d2.iter().map(|&x| scale_round(x)).collect();
+
+    // 5. Lift back to RNS + NTT.
+    let mut c0_rns = RnsPoly::from_lifted_u128(&c0_l, basis);
+    let mut c1_rns = RnsPoly::from_lifted_u128(&c1_l, basis);
+    let mut c2_rns = RnsPoly::from_lifted_u128(&c2_l, basis);
+    c0_rns.ntt_forward_assign(&params.ntt_tables);
+    c1_rns.ntt_forward_assign(&params.ntt_tables);
+    c2_rns.ntt_forward_assign(&params.ntt_tables);
+
+    RnsCiphertext { components: vec![c0_rns, c1_rns, c2_rns] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rns_bfv::decrypt::decrypt;
+    use crate::rns_bfv::encrypt::encrypt;
+    use crate::rns_bfv::keygen::keygen;
+    use rand_chacha::rand_core::SeedableRng;
+    use rand_chacha::ChaCha20Rng;
+
+    fn params() -> RnsBfvParams {
+        RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, 2, 1)
+    }
+
+    #[test]
+    fn hom_add_basic() {
+        let p = params();
+        let mut rng = ChaCha20Rng::from_seed([0x11; 32]);
+        let (sk, pk) = keygen(&mut rng, &p);
+        let m1 = vec![1u64, 2, 3, 4];
+        let m2 = vec![0u64, 5, 1, 2];
+        let ct1 = encrypt(&mut rng, &p, &pk, &m1);
+        let ct2 = encrypt(&mut rng, &p, &pk, &m2);
+        let ct_sum = hom_add(&p, &ct1, &ct2);
+        let dec = decrypt(&p, &sk, &ct_sum);
+        assert_eq!(dec, vec![1, 7, 4, 6]); // (1+0, 2+5, 3+1, 4+2) mod 8
+    }
+
+    #[test]
+    fn hom_mul_constants() {
+        let p = params();
+        let mut rng = ChaCha20Rng::from_seed([0x22; 32]);
+        let (sk, pk) = keygen(&mut rng, &p);
+        let m1 = vec![2u64, 0, 0, 0];
+        let m2 = vec![3u64, 0, 0, 0];
+        let ct1 = encrypt(&mut rng, &p, &pk, &m1);
+        let ct2 = encrypt(&mut rng, &p, &pk, &m2);
+        let ct_prod = hom_mul(&p, &ct1, &ct2);
+        let dec = decrypt(&p, &sk, &ct_prod);
+        assert_eq!(dec, vec![6, 0, 0, 0]);
+    }
+
+    #[test]
+    fn hom_mul_negacyclic_wraparound() {
+        let p = params();
+        let mut rng = ChaCha20Rng::from_seed([0x33; 32]);
+        let (sk, pk) = keygen(&mut rng, &p);
+        // X · X³ = X⁴ = -1 in R, -1 ≡ 7 mod 8.
+        let m1 = vec![0u64, 1, 0, 0];
+        let m2 = vec![0u64, 0, 0, 1];
+        let ct1 = encrypt(&mut rng, &p, &pk, &m1);
+        let ct2 = encrypt(&mut rng, &p, &pk, &m2);
+        let ct_prod = hom_mul(&p, &ct1, &ct2);
+        let dec = decrypt(&p, &sk, &ct_prod);
+        assert_eq!(dec, vec![7, 0, 0, 0]);
+    }
+}

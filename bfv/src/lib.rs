@@ -19,6 +19,9 @@ pub mod relin;
 pub mod encoder;
 pub mod mod_switch;
 
+// Multi-prime RNS BFV (Phase 10/12 prerequisite).
+pub mod rns_bfv;
+
 pub use ciphertext::Ciphertext;
 pub use keygen::{keygen, PublicKey, SecretKey};
 pub use params::BfvParams;

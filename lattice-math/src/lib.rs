@@ -12,4 +12,5 @@ pub mod poly;
 pub mod ntt;
 pub mod primes;
 pub mod rns;
+pub mod rns_poly;
 pub mod sampler;
