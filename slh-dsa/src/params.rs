@@ -1,0 +1,290 @@
+//! FIPS 205 Table 2 — 12 parameter set 정의.
+//!
+//! Trait-based associated const 패턴 — zero runtime cost, no_std 호환.
+//!
+//! 명명 컨벤션: `SlhDsa<Hash><Level><Speed>` — `Hash` ∈ {Shake, Sha2}, `Level` ∈ {128, 192, 256}, `Speed` ∈ {s, f}.
+
+/// 12 parameter set 공통 trait. 모든 const 는 FIPS 205 Table 2 정의 그대로.
+///
+/// `sig_bytes()` 식의 분해:
+/// - `N` bytes: message randomizer `R`
+/// - `K * (A + 1) * N` bytes: FORS signature (K 트리 × (1 secret leaf + A auth-path nodes) × N)
+/// - `D * (HP + LEN) * N` bytes: hypertree signature (D layer × (HP auth-path + LEN WOTS+ chain) × N)
+pub trait SlhParam {
+    /// 보안 파라미터 / hash 출력 길이 (bytes).
+    const N: usize;
+    /// 전체 hypertree 높이.
+    const H: usize;
+    /// hypertree layer 개수.
+    const D: usize;
+    /// FORS 트리 높이 (각 트리 = 2^A leaves).
+    const A: usize;
+    /// FORS 트리 개수.
+    const K: usize;
+    /// Winternitz parameter. FIPS 205 의 모든 param 에서 16 고정.
+    const W: usize = 16;
+
+    /// WOTS+ message digit 개수 = `8 * N / log2(W)`. w=16 → `2 * N`.
+    const LEN1: usize = (8 * Self::N) / 4;
+    /// WOTS+ checksum digit 개수 = `floor(log2(LEN1*(W-1)) / log2(W)) + 1`. w=16 에서 모든 param 에서 3.
+    const LEN2: usize = 3;
+    /// WOTS+ 전체 chain 개수.
+    const LEN: usize = Self::LEN1 + Self::LEN2;
+    /// 각 XMSS 트리의 높이 = H / D.
+    const HP: usize = Self::H / Self::D;
+
+    /// Public key 크기 (bytes) = `PK.seed || PK.root` = 2N.
+    const PK_BYTES: usize = 2 * Self::N;
+    /// Secret key 크기 (bytes) = `SK.seed || SK.prf || PK.seed || PK.root` = 4N.
+    const SK_BYTES: usize = 4 * Self::N;
+
+    /// Signature 크기 (bytes). FIPS 205 §11.1 분해.
+    fn sig_bytes() -> usize {
+        Self::N                                                     // R
+            + Self::K * (Self::A + 1) * Self::N                     // FORS
+            + Self::D * (Self::HP + Self::LEN) * Self::N            // HT
+    }
+}
+
+// ===========================================================================
+// SHAKE 변종 6 — Hash = SHAKE256, ADRS 32-byte raw.
+// ===========================================================================
+
+/// SLH-DSA-SHAKE-128s (FIPS 205 Table 2).
+pub struct SlhDsaShake128s;
+impl SlhParam for SlhDsaShake128s {
+    const N: usize = 16;
+    const H: usize = 63;
+    const D: usize = 7;
+    const A: usize = 12;
+    const K: usize = 14;
+}
+
+/// SLH-DSA-SHAKE-128f.
+pub struct SlhDsaShake128f;
+impl SlhParam for SlhDsaShake128f {
+    const N: usize = 16;
+    const H: usize = 66;
+    const D: usize = 22;
+    const A: usize = 6;
+    const K: usize = 33;
+}
+
+/// SLH-DSA-SHAKE-192s.
+pub struct SlhDsaShake192s;
+impl SlhParam for SlhDsaShake192s {
+    const N: usize = 24;
+    const H: usize = 63;
+    const D: usize = 7;
+    const A: usize = 14;
+    const K: usize = 17;
+}
+
+/// SLH-DSA-SHAKE-192f.
+pub struct SlhDsaShake192f;
+impl SlhParam for SlhDsaShake192f {
+    const N: usize = 24;
+    const H: usize = 66;
+    const D: usize = 22;
+    const A: usize = 8;
+    const K: usize = 33;
+}
+
+/// SLH-DSA-SHAKE-256s.
+pub struct SlhDsaShake256s;
+impl SlhParam for SlhDsaShake256s {
+    const N: usize = 32;
+    const H: usize = 64;
+    const D: usize = 8;
+    const A: usize = 14;
+    const K: usize = 22;
+}
+
+/// SLH-DSA-SHAKE-256f.
+pub struct SlhDsaShake256f;
+impl SlhParam for SlhDsaShake256f {
+    const N: usize = 32;
+    const H: usize = 68;
+    const D: usize = 17;
+    const A: usize = 9;
+    const K: usize = 35;
+}
+
+// ===========================================================================
+// SHA-2 변종 6 — Hash = SHA-256 (n=16) 또는 SHA-512 (n=24,32), ADRS 22-byte compressed.
+// 구조 파라미터는 같은 (level, s/f) 의 SHAKE 변종과 동일.
+// ===========================================================================
+
+/// SLH-DSA-SHA2-128s.
+#[allow(non_camel_case_types)]
+pub struct SlhDsaSha2_128s;
+impl SlhParam for SlhDsaSha2_128s {
+    const N: usize = 16;
+    const H: usize = 63;
+    const D: usize = 7;
+    const A: usize = 12;
+    const K: usize = 14;
+}
+
+/// SLH-DSA-SHA2-128f.
+#[allow(non_camel_case_types)]
+pub struct SlhDsaSha2_128f;
+impl SlhParam for SlhDsaSha2_128f {
+    const N: usize = 16;
+    const H: usize = 66;
+    const D: usize = 22;
+    const A: usize = 6;
+    const K: usize = 33;
+}
+
+/// SLH-DSA-SHA2-192s.
+#[allow(non_camel_case_types)]
+pub struct SlhDsaSha2_192s;
+impl SlhParam for SlhDsaSha2_192s {
+    const N: usize = 24;
+    const H: usize = 63;
+    const D: usize = 7;
+    const A: usize = 14;
+    const K: usize = 17;
+}
+
+/// SLH-DSA-SHA2-192f.
+#[allow(non_camel_case_types)]
+pub struct SlhDsaSha2_192f;
+impl SlhParam for SlhDsaSha2_192f {
+    const N: usize = 24;
+    const H: usize = 66;
+    const D: usize = 22;
+    const A: usize = 8;
+    const K: usize = 33;
+}
+
+/// SLH-DSA-SHA2-256s.
+#[allow(non_camel_case_types)]
+pub struct SlhDsaSha2_256s;
+impl SlhParam for SlhDsaSha2_256s {
+    const N: usize = 32;
+    const H: usize = 64;
+    const D: usize = 8;
+    const A: usize = 14;
+    const K: usize = 22;
+}
+
+/// SLH-DSA-SHA2-256f.
+#[allow(non_camel_case_types)]
+pub struct SlhDsaSha2_256f;
+impl SlhParam for SlhDsaSha2_256f {
+    const N: usize = 32;
+    const H: usize = 68;
+    const D: usize = 17;
+    const A: usize = 9;
+    const K: usize = 35;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // FIPS 205 Table 2 — signature size assertions.
+    #[test]
+    fn shake_128f_sig_size() {
+        assert_eq!(SlhDsaShake128f::sig_bytes(), 17_088);
+    }
+
+    #[test]
+    fn shake_128s_sig_size() {
+        assert_eq!(SlhDsaShake128s::sig_bytes(), 7_856);
+    }
+
+    #[test]
+    fn shake_192f_sig_size() {
+        assert_eq!(SlhDsaShake192f::sig_bytes(), 35_664);
+    }
+
+    #[test]
+    fn shake_192s_sig_size() {
+        assert_eq!(SlhDsaShake192s::sig_bytes(), 16_224);
+    }
+
+    #[test]
+    fn shake_256f_sig_size() {
+        assert_eq!(SlhDsaShake256f::sig_bytes(), 49_856);
+    }
+
+    #[test]
+    fn shake_256s_sig_size() {
+        assert_eq!(SlhDsaShake256s::sig_bytes(), 29_792);
+    }
+
+    #[test]
+    fn sha2_128f_sig_size() {
+        assert_eq!(SlhDsaSha2_128f::sig_bytes(), 17_088);
+    }
+
+    #[test]
+    fn sha2_128s_sig_size() {
+        assert_eq!(SlhDsaSha2_128s::sig_bytes(), 7_856);
+    }
+
+    #[test]
+    fn sha2_192f_sig_size() {
+        assert_eq!(SlhDsaSha2_192f::sig_bytes(), 35_664);
+    }
+
+    #[test]
+    fn sha2_192s_sig_size() {
+        assert_eq!(SlhDsaSha2_192s::sig_bytes(), 16_224);
+    }
+
+    #[test]
+    fn sha2_256f_sig_size() {
+        assert_eq!(SlhDsaSha2_256f::sig_bytes(), 49_856);
+    }
+
+    #[test]
+    fn sha2_256s_sig_size() {
+        assert_eq!(SlhDsaSha2_256s::sig_bytes(), 29_792);
+    }
+
+    // PK / SK size 도 동일 검증.
+    #[test]
+    fn pk_sk_sizes_shake_128f() {
+        assert_eq!(SlhDsaShake128f::PK_BYTES, 32);
+        assert_eq!(SlhDsaShake128f::SK_BYTES, 64);
+    }
+
+    #[test]
+    fn pk_sk_sizes_shake_192f() {
+        assert_eq!(SlhDsaShake192f::PK_BYTES, 48);
+        assert_eq!(SlhDsaShake192f::SK_BYTES, 96);
+    }
+
+    #[test]
+    fn pk_sk_sizes_shake_256f() {
+        assert_eq!(SlhDsaShake256f::PK_BYTES, 64);
+        assert_eq!(SlhDsaShake256f::SK_BYTES, 128);
+    }
+
+    // WOTS+ chain count invariant: len1 + len2 = len, len2 = 3 for all w=16 params.
+    #[test]
+    fn wots_len_invariants() {
+        assert_eq!(SlhDsaShake128f::LEN1, 32);   // 8*16/4
+        assert_eq!(SlhDsaShake128f::LEN2, 3);
+        assert_eq!(SlhDsaShake128f::LEN, 35);
+
+        assert_eq!(SlhDsaShake192f::LEN1, 48);   // 8*24/4
+        assert_eq!(SlhDsaShake192f::LEN, 51);
+
+        assert_eq!(SlhDsaShake256f::LEN1, 64);   // 8*32/4
+        assert_eq!(SlhDsaShake256f::LEN, 67);
+    }
+
+    // h' = h/d invariant.
+    #[test]
+    fn hypertree_height_split() {
+        assert_eq!(SlhDsaShake128s::HP, 9);    // 63/7
+        assert_eq!(SlhDsaShake128f::HP, 3);    // 66/22
+        assert_eq!(SlhDsaShake256s::HP, 8);    // 64/8
+        assert_eq!(SlhDsaShake256f::HP, 4);    // 68/17
+    }
+}

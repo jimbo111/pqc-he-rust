@@ -1,0 +1,36 @@
+[package]
+name = "slh-dsa"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SLH-DSA / SPHINCS+ (FIPS 205) pure-Rust 구현 — KCMVP 검증대상 외 R&D"
+
+[features]
+default = []
+# NIST ACVP curated JSON KAT cross-check. dep-free except serde_json.
+nist-acvp = ["dep:serde", "dep:serde_json"]
+# liboqs 0.15.0 양방향 wire-format interop. brew install liboqs 필요.
+liboqs-interop = ["dep:oqs-sys"]
+all-cross-checks = ["nist-acvp", "liboqs-interop"]
+
+[[test]]
+name = "acvp_siggen_curated"
+path = "tests/acvp_siggen_curated.rs"
+required-features = ["nist-acvp"]
+
+[[test]]
+name = "cross_check_liboqs"
+path = "tests/cross_check_liboqs.rs"
+required-features = ["liboqs-interop"]
+
+[dependencies]
+sha2 = { workspace = true }
+sha3 = { workspace = true }
+zeroize = { workspace = true }
+subtle = { workspace = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+oqs-sys = { workspace = true, optional = true }
+
