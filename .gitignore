@@ -1,0 +1,15 @@
+# Rust
+target/
+**/*.rs.bk
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# Local environment
+.env
+*.local
