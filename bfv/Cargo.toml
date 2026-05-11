@@ -1,0 +1,28 @@
+[package]
+name = "bfv"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "BFV homomorphic encryption (FullRNS-HPS variant). SEAL 4.3.2 cross-check."
+
+[features]
+default = []
+# SEAL 4.3.2 black-box equivalence cross-check. SEAL_C from-source 빌드 필요.
+# Phase 10 에서 활성화. (현재 stub — feature 만 선언, 실 코드 없음)
+seal-interop = []
+
+[dependencies]
+lattice-math = { path = "../lattice-math" }
+zeroize = { workspace = true }
+subtle = { workspace = true }
+rand_core = { workspace = true }
+
+[dev-dependencies]
+rand_chacha = { workspace = true }
+
+[[test]]
+name = "cross_check_seal"
+path = "tests/cross_check_seal.rs"
+required-features = ["seal-interop"]
