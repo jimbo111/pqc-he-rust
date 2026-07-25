@@ -93,7 +93,7 @@
 | Track | 함정 | 방어 |
 |---|---|---|
 | 1 | FORS index 추출 endianness — round-3 little-endian ≠ FIPS 205 big-endian `base_w` | Phase 6 의 `fors_msg_to_indices` 에 명시. ACVP 첫 case 로 즉시 검증. |
-| 1 | `WOTS_PRF=6`, `FORS_PRF=8` ADRS type 누락 | Phase 2 의 `AdrsType` enum + Phase 4.2 / 6.2 사용처 |
+| 1 | `WotsPrf=5`, `ForsPrf=6` ADRS type 누락 (FIPS 205 final values — 일부 reference 가 6/8 로 잘못 인용) | Phase 2 의 `AdrsType` enum + Phase 4.2 / 6.2 사용처 |
 | 1 | SHA-2 n≥24 변종에서 H/T 가 SHA-512 (n=16 은 SHA-256) | Phase 3.5 의 분기 |
 | 1 | SHA-2 변종의 22-byte compressed ADRS (SHAKE 는 32-byte raw) | Phase 3.5 의 `compressed_22()` 호출 |
 | 2 | ψ (primitive 2n-th root) ≠ ω (primitive n-th root) — negacyclic 핵심 | Phase 3 의 ψ verify: `ψ^n ≡ -1 (mod q)` |

@@ -6,7 +6,7 @@
 //! ⚠️ **FIPS 205 의 치명적 변경** (round-3 와 silent breaking incompatibility):
 //! 1. FORS index 추출은 **big-endian bit accumulation** ([`base_2_b`]).
 //!    Round-3 reference C 의 `message_to_indices()` 는 little-endian — 베끼지 말 것.
-//! 2. Secret leaf 유도는 **`ForsPrf` (type=8)** ADRS. Round-3 는 다른 type 재사용.
+//! 2. Secret leaf 유도는 **`ForsPrf` (type=6)** ADRS. Round-3 는 다른 type 재사용.
 
 use alloc::vec::Vec;
 
@@ -42,7 +42,7 @@ pub fn fors_msg_to_indices<P: SlhParam>(md: &[u8]) -> Vec<u32> {
 
 /// FIPS 205 Algorithm 12 — `fors_skGen`. 한 FORS leaf 의 secret value.
 ///
-/// ⚠️ `ForsPrf` (type=8) ADRS 사용 (FIPS 205 신규).
+/// ⚠️ `ForsPrf` (type=6) ADRS 사용 (FIPS 205 신규).
 pub fn fors_sk_gen<H: HashFns>(
     sk_seed: &[u8],
     pk_seed: &[u8],

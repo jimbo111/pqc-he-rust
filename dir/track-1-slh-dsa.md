@@ -223,7 +223,9 @@ impl SlhParam for SlhDsaShake128f {
 //! FIPS 205 §4.2 — Address structure (32 bytes).
 //! Type field at offset 12-15 (big-endian u32).
 //! 7 type 값: WOTS_HASH=0, WOTS_PK=1, TREE=2, FORS_TREE=3,
-//!           FORS_ROOTS=4, WOTS_PRF=6, FORS_PRF=8.
+//!           FORS_ROOTS=4, WOTS_PRF=5, FORS_PRF=6.
+//! ⚠️ 일부 reference (NIST draft / 초기 research source) 는 WOTS_PRF=6, FORS_PRF=8 로 잘못 인용.
+//! 정정된 final FIPS 205 + pq-code-package/slhdsa-c 기준값 = 5, 6.
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Adrs(pub [u8; 32]);
@@ -692,7 +694,7 @@ fn liboqs_to_ours_shake_128f() {
 
 1. **FORS endianness** — `fors_msg_to_indices` 는 **big-endian bit accumulation**. round-3 reference C 의 `message_to_indices()` (little-endian) 를 보고 베끼면 KAT silent fail. ACVP 한 case 라도 동작하면 endianness 통과.
 
-2. **ADRS type 6, 8** — `WOTS_PRF` (6) 와 `FORS_PRF` (8) 는 FIPS 205 신규. round-3 코드는 `WOTS_HASH` (0) 재사용. Phase 4.2 / 6.2 에서 명시.
+2. **ADRS type 5, 6** — `WOTS_PRF` (5) 와 `FORS_PRF` (6) 는 FIPS 205 신규. round-3 코드는 `WOTS_HASH` (0) 재사용. ⚠️ 일부 초기 reference 는 6/8 로 잘못 인용 — pq-code-package/slhdsa-c 기준 final 값 = 5, 6. Phase 4.2 / 6.2 에서 명시.
 
 3. **SHA-2 변종의 compressed ADRS** — SHA-2 hash functions 의 ADRS 입력은 22 bytes (`layer || tree[8] || type[1] || keypair_or_tree[4] || chain_or_height[4] || hash_or_index[4]` 의 인코딩). SHAKE 변종 (32 bytes raw) 와 다름. Phase 3.5 에서 명시.
 
