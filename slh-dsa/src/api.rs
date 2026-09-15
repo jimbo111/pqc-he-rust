@@ -10,6 +10,15 @@
 //! SK 구조: `SK.seed || SK.prf || PK.seed || PK.root` (4N bytes)
 //! PK 구조: `PK.seed || PK.root` (2N bytes)
 //! Sig 구조: `R || SIG_FORS || SIG_HT` (sig_bytes())
+//!
+//! ## CSP 처리 (2026-09-15 리뷰 반영)
+//!
+//! - 본 crate 는 SK 를 별도 타입 없이 `Vec<u8>` / `&[u8]` 로 다룬다. `slh_keygen_internal` 이
+//!   반환한 SK 의 zeroize 는 **caller 책임** (예: `zeroize::Zeroizing<Vec<u8>>` 로 감싸기).
+//! - WOTS+ / FORS 내부의 임시 secret (`PRF` 출력, chain 중간값) 은 사용 직후 zeroize 된다
+//!   (`wots.rs`, `fors.rs`). RustCrypto hasher 내부 state 는 zeroize 대상 아님.
+//! - RBG 를 호출하는 FIPS 205 Algorithm 21 `slh_keygen` 은 제공하지 않는다 — 시드 3N bytes 를
+//!   외부 CSPRNG 에서 받아 `slh_keygen_internal` 에 넘길 것 (NIST KAT 관례: 단일 3N RBG 호출 후 순차 split).
 
 use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
@@ -253,7 +262,7 @@ mod tests {
     // FIPS 205 와 일치한다는 강한 증거 — pk_root 는 hypertree 전체 traversal 결과.
     //
     // FAIL 시 검토 순서:
-    // 1. WOTS+ ADRS type 이 WotsPrf=6 / WotsHash=0 / WotsPk=1 모두 올바른가
+    // 1. WOTS+ ADRS type 이 WotsPrf=5 / WotsHash=0 / WotsPk=1 모두 올바른가
     // 2. XMSS tree_height / tree_index 가 correct
     // 3. base_w big-endian + LEN2=3 checksum digit
     // 4. SHAKE256 input 순서: pk_seed || ADRS(32) || data

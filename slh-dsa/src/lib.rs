@@ -24,9 +24,3 @@ pub use api::{slh_keygen_internal, slh_sign, slh_sign_internal, slh_verify, slh_
 
 #[cfg(test)]
 mod tests_all_params;
-// pub mod hash;
-// pub mod wots;
-// pub mod fors;
-// pub mod xmss;
-// pub mod ht;
-// pub mod api;

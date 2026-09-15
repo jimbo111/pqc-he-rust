@@ -9,6 +9,7 @@
 //! 2. Secret leaf 유도는 **`ForsPrf` (type=6)** ADRS. Round-3 는 다른 type 재사용.
 
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 use crate::adrs::{Adrs, AdrsType};
 use crate::hash::HashFns;
@@ -68,14 +69,17 @@ where
 {
     if z == 0 {
         // Leaf — F(sk).
-        let sk = fors_sk_gen::<H>(sk_seed, pk_seed, adrs, i);
+        let mut sk = fors_sk_gen::<H>(sk_seed, pk_seed, adrs, i);
         let mut leaf_adrs = *adrs;
         let kp = u32::from_be_bytes(adrs.0[20..24].try_into().unwrap());
         leaf_adrs.set_type_and_clear(AdrsType::ForsTree);
         leaf_adrs.set_keypair_address(kp);
         leaf_adrs.set_tree_height(0);
         leaf_adrs.set_tree_index(i);
-        H::f(pk_seed, &leaf_adrs, &sk)
+        let leaf = H::f(pk_seed, &leaf_adrs, &sk);
+        // auth-path 계산용 leaf 의 secret 은 서명에 노출되지 않음 — 즉시 zeroize.
+        sk.zeroize();
+        leaf
     } else {
         let lnode = fors_node::<H, P>(sk_seed, 2 * i, z - 1, pk_seed, adrs);
         let rnode = fors_node::<H, P>(sk_seed, 2 * i + 1, z - 1, pk_seed, adrs);

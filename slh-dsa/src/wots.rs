@@ -8,10 +8,10 @@
 //! - [`wots_pkgen`] — sk_seed 로부터 public key 생성.
 //! - [`wots_sign`] / [`wots_pk_from_sig`] — sign + verify path public-key 복구.
 //!
-//! ⚠️ FIPS 205 변경: secret key 유도에 **`WotsPrf` (type=6) ADRS** 사용. Round-3 는 `WotsHash` 재사용.
+//! ⚠️ FIPS 205 변경: secret key 유도에 **`WotsPrf` (type=5) ADRS** 사용. Round-3 는 `WotsHash` 재사용.
 
 use alloc::vec::Vec;
-use core::marker::PhantomData;
+use zeroize::Zeroize;
 
 use crate::adrs::{Adrs, AdrsType};
 use crate::hash::HashFns;
@@ -73,7 +73,10 @@ pub fn chain<H: HashFns>(x_in: &[u8], i: u32, s: u32, pk_seed: &[u8], adrs: &Adr
     let mut work_adrs = *adrs;
     for j in i..(i + s) {
         work_adrs.set_hash_address(j);
-        tmp = H::f(pk_seed, &work_adrs, &tmp);
+        let next = H::f(pk_seed, &work_adrs, &tmp);
+        // 첫 iteration 의 `tmp` 는 WOTS+ secret element 사본 — 교체 전에 zeroize.
+        tmp.zeroize();
+        tmp = next;
     }
     tmp
 }
@@ -97,7 +100,7 @@ where
         // keypair_address 와 chain_address 는 kp_address 의 그것을 유지.
         copy_keypair_address(&kp_address, &mut sk_adrs);
         sk_adrs.set_chain_address(i as u32);
-        let sk_i = H::prf(pk_seed, sk_seed, &sk_adrs);
+        let mut sk_i = H::prf(pk_seed, sk_seed, &sk_adrs);
 
         // 2) WotsHash type 으로 chain w-1 회.
         let mut chain_adrs = kp_address;
@@ -105,6 +108,7 @@ where
         copy_keypair_address(&kp_address, &mut chain_adrs);
         chain_adrs.set_chain_address(i as u32);
         let chain_i = chain::<H>(&sk_i, 0, (P::W - 1) as u32, pk_seed, &chain_adrs);
+        sk_i.zeroize();
         tmp.extend_from_slice(&chain_i);
     }
 
@@ -134,7 +138,7 @@ where
         sk_adrs.set_type_and_clear(AdrsType::WotsPrf);
         copy_keypair_address(&kp_address, &mut sk_adrs);
         sk_adrs.set_chain_address(i as u32);
-        let sk_i = H::prf(pk_seed, sk_seed, &sk_adrs);
+        let mut sk_i = H::prf(pk_seed, sk_seed, &sk_adrs);
 
         // chain by d hops with WotsHash ADRS
         let mut chain_adrs = kp_address;
@@ -142,6 +146,7 @@ where
         copy_keypair_address(&kp_address, &mut chain_adrs);
         chain_adrs.set_chain_address(i as u32);
         let sig_i = chain::<H>(&sk_i, 0, d as u32, pk_seed, &chain_adrs);
+        sk_i.zeroize();
         sig.extend_from_slice(&sig_i);
     }
     sig
@@ -183,10 +188,6 @@ fn copy_keypair_address(src: &Adrs, dst: &mut Adrs) {
     let kp = u32::from_be_bytes(src.0[20..24].try_into().unwrap());
     dst.set_keypair_address(kp);
 }
-
-// PhantomData re-export prevent (unused param 경고 회피용 alias)
-#[allow(dead_code)]
-struct _UseParam<P: SlhParam>(PhantomData<P>);
 
 #[cfg(test)]
 mod tests {

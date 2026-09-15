@@ -33,7 +33,7 @@ pub trait HashFns {
     fn t_l(pk_seed: &[u8], adrs: &Adrs, m: &[u8]) -> Vec<u8>;
 
     /// `PRF(PK.seed, SK.seed, ADRS)` — 비밀 원소 유도.
-    /// ADRS 의 type 은 WOTS_PRF (6) 또는 FORS_PRF (8) — caller 가 설정.
+    /// ADRS 의 type 은 WOTS_PRF (5) 또는 FORS_PRF (6) — caller 가 설정.
     fn prf(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8>;
 
     /// `PRF_msg(SK.prf, opt_rand, M)` — message randomizer `R`.
