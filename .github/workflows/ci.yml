@@ -1,0 +1,33 @@
+# Minimal CI — 외부 oracle (liboqs / SEAL) 이 필요 없는 job 만.
+# liboqs / SEAL cross-check 는 system library 가 필요하므로 수동 실행 (dir/cross-test-harness.md §7 참조).
+name: ci
+on: [push, pull_request]
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Workspace tests (release — SLH-DSA fast 변종 sign 이 debug 에서 느림)
+        run: cargo test --workspace --release
+      - name: Docs build
+        run: cargo doc --workspace --no-deps
+
+  nist-acvp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p slh-dsa --release --features nist-acvp
+
+  clippy:
+    # Informational until the tree is confirmed clean under -D warnings.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets -- -D warnings
