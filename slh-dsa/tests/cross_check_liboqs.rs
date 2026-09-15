@@ -2,12 +2,16 @@
 //!
 //! 우리 impl 와 liboqs (Open Quantum Safe) FIPS 205 reference 의 wire-format 일치 검증.
 //!
-//! 직접 FFI 사용 — `oqs` safe-wrapper (0.11) 는 liboqs 0.13 lag 으로 SLH-DSA enum 미노출.
+//! 직접 FFI 사용 — `oqs` / `oqs-sys` (0.11) 는 liboqs 0.13 lag: SLH-DSA enum 미노출 +
+//! `OQS_SIG` struct 에 `sig_with_ctx_support` 필드 없음 (0.12+ 추가) → layout 불일치.
+//! 아래 `OqsSig` 는 liboqs 0.12–0.15 의 `sig.h` prefix layout 을 그대로 선언 (function
+//! pointer 들은 length 필드 뒤에 오므로 생략 가능).
 //!
-//! 시스템 요구:
-//!   `brew install liboqs` ≥ 0.15.0 (Apple Silicon: `/opt/homebrew/Cellar/liboqs/0.15.0/`).
+//! 시스템 요구 (build.rs 가 link):
+//!   macOS: `brew install liboqs` ≥ 0.15.0 (Apple Silicon: `/opt/homebrew/opt/liboqs`)
+//!   Linux: `LIBOQS_PREFIX=<prefix>` (`<prefix>/lib/liboqs.a` 또는 `liboqs.so`)
 //!
-//! Test 시나리오 (12 param × 2 방향 — 단 fast 6 만):
+//! Test 시나리오 (fast 6 변종 × 2 방향 = 12 tests; slow `s` 변종 6 은 미포함):
 //!   A. 우리 keygen + sign → liboqs verify
 //!   B. liboqs keygen + sign → 우리 verify
 

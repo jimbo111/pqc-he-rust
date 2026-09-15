@@ -5,7 +5,7 @@ resolver = "2"
 members = [
     "slh-dsa",          # Track 1 — SLH-DSA / SPHINCS+ (FIPS 205)
     "lattice-math",     # Track 2 foundation — R_q + NTT + RNS + samplers
-    "bfv",              # Track 2 — BFV homomorphic encryption (HPS variant)
+    "bfv",              # Track 2 — BFV homomorphic encryption (single-prime + multi-prime RNS; HPS 미구현)
     "cross-test-harness", # 외부 oracle 통합 (workspace member, test utility)
 ]
 
@@ -23,7 +23,9 @@ sha2 = { version = "0.10", default-features = false }
 sha3 = { version = "0.10", default-features = false }
 rand_core = "0.6"
 rand_chacha = "0.3"
-crypto-bigint = { version = "0.7", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-oqs-sys = { version = "0.11", default-features = false }
+# NOTE: liboqs interop 은 `oqs-sys` 를 쓰지 않는다. oqs-sys 0.11 은 liboqs 0.13 헤더 기준이라
+#       0.15 의 `OQS_SIG` struct layout (sig_with_ctx_support 필드) 과 맞지 않음.
+#       slh-dsa/tests/cross_check_liboqs.rs 가 필요한 5개 심볼을 직접 `extern "C"` 선언하고
+#       slh-dsa/build.rs 가 system liboqs 를 link 한다.

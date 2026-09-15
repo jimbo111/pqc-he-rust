@@ -9,10 +9,10 @@ description = "외부 oracle (liboqs / SEAL / OpenFHE / NIST ACVP) 통합 test u
 
 [features]
 default = []
-# 각 oracle 별 feature — Phase 10+ 에서 활성화.
-liboqs-interop = ["dep:oqs-sys"]
+# 각 oracle 별 feature — 현재 모두 marker only (실 헬퍼 코드 0). Track 별 cross-check 는
+# 각 crate 의 tests/ 에 존재 (slh-dsa: ACVP + liboqs / bfv: SEAL stub).
+liboqs-interop = []
 seal-interop = []
 openfhe-interop = []
 
 [dependencies]
-oqs-sys = { workspace = true, optional = true }

@@ -5,12 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "BFV homomorphic encryption (FullRNS-HPS variant). SEAL 4.3.2 cross-check."
+description = "BFV homomorphic encryption — single-prime + multi-prime RNS (lifted-CRT HomMul; HPS auxiliary basis 미구현). SEAL 4.3.2 cross-check shim 은 stub."
 
 [features]
 default = []
-# SEAL 4.3.2 black-box equivalence cross-check. SEAL_C from-source 빌드 필요.
-# Phase 10 에서 활성화. (현재 stub — feature 만 선언, 실 코드 없음)
+# SEAL 4.3.2 black-box equivalence cross-check — **현재 stub**.
+# build.rs 없음 → c_shims/seal_shim.cpp 는 컴파일되지 않으며, shim 의 모든 함수도 NOT_IMPLEMENTED.
+# 활성화 절차는 tests/cross_check_seal.rs + dir/cross-test-harness.md §3 참조.
 seal-interop = []
 
 [dependencies]
