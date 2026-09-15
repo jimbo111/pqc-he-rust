@@ -29,9 +29,14 @@ pub struct RnsBasis {
 }
 
 impl RnsBasis {
-    /// Build basis. `∏ primes < 2^128` 필수.
+    /// Build basis. `∏ primes < 2^127` 필수 (CRT 재구성 시 `acc + term < 2Q` headroom).
     pub fn new(primes: Vec<u64>) -> Self {
-        let q_total: u128 = primes.iter().map(|&p| p as u128).product();
+        assert!(!primes.is_empty(), "RNS basis needs ≥ 1 prime");
+        let q_total: u128 = primes
+            .iter()
+            .try_fold(1u128, |acc, &p| acc.checked_mul(p as u128))
+            .expect("RNS basis: ∏ primes overflows u128");
+        assert!(q_total < (1u128 << 127), "RNS basis: ∏ primes must be < 2^127");
         let moduli: Vec<Modulus> = primes.iter().map(|&p| Modulus::new(p)).collect();
         let m_i: Vec<u128> = primes.iter().map(|&p| q_total / p as u128).collect();
         let m_i_inv: Vec<u64> = primes
@@ -50,24 +55,25 @@ impl RnsBasis {
         self.primes.iter().map(|&p| (x % p as u128) as u64).collect()
     }
 
-    /// RNS 표현 → 정수 (CRT, exact). `Q < 2^128` 가정.
+    /// RNS 표현 → 정수 (CRT, exact). `Q < 2^127` (`new` 가 보장).
     pub fn from_rns_u128(&self, residues: &[u64]) -> u128 {
         assert_eq!(residues.len(), self.primes.len());
         let mut acc: u128 = 0;
         for i in 0..self.primes.len() {
-            // term_i = r_i * (M_i^{-1} mod q_i) mod q_i, then * M_i
+            // term_i = (r_i · M_i^{-1} mod q_i) · M_i — coeff < q_i, M_i = Q/q_i → term < Q (overflow 없음).
             let r = residues[i] % self.primes[i];
             let coeff = self.moduli[i].mul(r, self.m_i_inv[i]) as u128;
-            let term = coeff.wrapping_mul(self.m_i[i]);
-            acc = acc.wrapping_add(term);
+            let term = (coeff * self.m_i[i]) % self.q_total;
+            // acc, term < Q < 2^127 → acc + term < 2^128. 매 step reduce 로 wrap 원천 차단.
+            acc = (acc + term) % self.q_total;
         }
-        acc % self.q_total
+        acc
     }
 
     /// FastBconv: `(residues mod q_i)` in self basis → approximate `(residues mod p_j)` in target basis.
     ///
-    /// HPS variant 의 핵심. ±k·max(q_i) 의 작은 보정 오차 허용.
-    /// (real CRT reconstruction 후 mod p_j 가 exact, FastBconv 는 그 근사.)
+    /// HPS variant 의 핵심 primitive — 단, 현재 `bfv` HomMul 은 lifted-CRT 경로를 써서 아직 미사용.
+    /// 출력 = `x + δ·Q_src` (mod p_j), `δ ∈ [0, k)`. (real CRT reconstruction 후 mod p_j 가 exact, FastBconv 는 그 근사.)
     pub fn fast_bconv(&self, target: &RnsBasis, residues: &[u64]) -> Vec<u64> {
         assert_eq!(residues.len(), self.primes.len());
         let k = self.primes.len();
