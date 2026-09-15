@@ -1,7 +1,7 @@
 # Track 1 — SLH-DSA / SPHINCS+ (FIPS 205) Pure-Rust Implementation
 
 
-**상태:** 📐 계획 단계 (2026-05-10). 아직 코드 0 byte.
+**상태 (2026-09-15):** ✅ Phase 0–11 구현 완료 (`slh-dsa/`, ~3,400 LOC). Phase 12 미착수. **plan 대비 축소**: ACVP 는 fast 6 변종 × keyGen/sigGen 만 (sigVer 없음, `s` 변종 없음); liboqs 는 fast 6 × 2 방향 = 12 tests. 아래 Phase 본문은 원 계획 그대로 — 실제 구현과 다른 점은 §6 완료 기준 참조.
 
 **Goal:** FIPS 205 final standard (Aug 2024) 의 모든 12 parameter set 을 from-scratch pure-Rust 로 구현하고, NIST ACVP JSON KAT + liboqs 0.15.0 양방향 wire-format 으로 cross-validate.
 
@@ -53,7 +53,7 @@
 ### 1.4 Round-3 → FIPS 205 silent-breaking 변경 (필독)
 
 1. **FORS index 추출 endianness**: round-3 reference 는 little-endian. FIPS 205 는 big-endian `base_w`. **이게 1순위 KAT 실패 원인**.
-2. **ADRS type 추가**: `WOTS_PRF = 6`, `FORS_PRF = 8` — secret key 유도 전용. round-3 는 `WOTS_HASH` 재사용 → 잘못된 leaf 값.
+2. **ADRS type 추가**: `WOTS_PRF = 5`, `FORS_PRF = 6` — secret key 유도 전용. round-3 는 `WOTS_HASH` 재사용 → 잘못된 leaf 값. (⚠️ 초기 research 는 6/8 로 잘못 인용 — Task 3 Bug 1 에서 정정.)
 3. **Index 추출 마스킹**: `tmp_idx_tree`, `tmp_idx_leaf` 는 정수 추출 후 LSB 마스킹 (round-3 와 다름).
 4. **`simple` tweak 만**: round-3 의 `robust` 변종은 사라짐. FIPS 205 는 simple 단일.
 5. **Haraka 제거**: SHA-2 / SHAKE 만.
@@ -234,7 +234,7 @@ pub struct Adrs(pub [u8; 32]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdrsType {
     WotsHash = 0, WotsPk = 1, Tree = 2, ForsTree = 3,
-    ForsRoots = 4, WotsPrf = 6, ForsPrf = 8,
+    ForsRoots = 4, WotsPrf = 5, ForsPrf = 6,   // ⚠️ 6/8 아님 — FIPS 205 final
 }
 
 impl Adrs {
@@ -714,15 +714,15 @@ fn liboqs_to_ours_shake_128f() {
 
 ---
 
-## 6. 완료 기준
+## 6. 완료 기준 (2026-09-15 코드 기준 체크)
 
-- [ ] 12 parameter set × keygen/sign/verify roundtrip 통과
-- [ ] 각 param 의 PK/SK/Sig byte size = FIPS 205 Table 2 명시값
-- [ ] ACVP curated KAT 36 functions PASS (`cargo test --features nist-acvp`)
-- [ ] liboqs 양방향 interop 24 tests PASS (`cargo test --features liboqs-interop` on brew liboqs ≥ 0.15.0)
-- [ ] `cargo clippy --all-features -- -D warnings` 클린
-- [ ] `cargo doc --no-deps` 빌드 성공
-- [ ] CSP zeroize 검증: `SecretKey` Drop 시 모든 seed 필드 0.
+- [x] 12 parameter set × keygen/sign/verify roundtrip 통과 (`s` 6 은 `#[ignore]`, release 로 별도 실행)
+- [x] 각 param 의 PK/SK/Sig byte size = FIPS 205 Table 2 명시값
+- [ ] ACVP curated KAT 36 functions PASS → **실제 12 cases** (fast 6 × keyGen + sigGen). sigVer 미구현, `s` 변종 미포함
+- [ ] liboqs 양방향 interop 24 tests PASS → **실제 12** (fast 6 × 2 dir). Rust binding 없이 raw `extern "C"` (oqs-sys 0.11 layout lag)
+- [ ] `cargo clippy --all-features -- -D warnings` 클린 — 미확인 (CI clippy job 은 informational)
+- [ ] `cargo doc --no-deps` 빌드 성공 — CI 에 포함, 미확인
+- [ ] CSP zeroize: **`SecretKey` 타입 없음** (SK = `Vec<u8>`, caller 책임). 내부 임시 secret (WOTS+ `sk_i`, chain 중간값, FORS leaf secret) 은 zeroize 됨 (2026-09-15)
 
 ## 7. 향후 확장 (out-of-scope)
 

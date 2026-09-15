@@ -4,6 +4,8 @@
 
 본 디렉토리는 NCSC kcmvp.or.kr 검증대상 **밖** 의 알고리즘 — FIPS 205 SLH-DSA, BFV 동형암호 등 — 을 실험적으로 구현하는 별도 Rust 워크스페이스입니다. **이 워크스페이스의 어떤 crate 도 root `/crypto-module` 의 KCMVP boundary 안으로 들어가지 않습니다.**
 
+**상태 (2026-09-15):** Track 1 SLH-DSA ✅ core (fast 6 변종 ACVP + liboqs cross-validated) · Track 2 BFV 🟡 (RNS BFV 동작, HPS HomMul + SEAL cross-check 미완). 상세: [`dir/README.md`](./dir/README.md), gap 목록: [`CONTRIBUTING.md`](./CONTRIBUTING.md).
+
 ## 디자인 원칙
 
 | 항목 | 결정 |
@@ -25,7 +27,7 @@
 
 상태표: [`dir/README.md`](./dir/README.md)
 
-## 워크스페이스 레이아웃 (계획)
+## 워크스페이스 레이아웃
 
 ```
 crypto-module-extra/
@@ -36,33 +38,31 @@ crypto-module-extra/
 │   ├── track-1-slh-dsa.md
 │   ├── track-2-lattice-bfv.md
 │   ├── cross-test-harness.md
-│   └── PROGRESS.md             # 시간순 일지 (실 구현 시작 시 생성)
-├── slh-dsa/                    # Track 1 crate
+│   └── PROGRESS.md             # 시간순 일지 (Task 1–6)
+├── slh-dsa/                    # Track 1 crate (build.rs = liboqs link, tests/vectors = ACVP sigGen JSON)
 ├── lattice-math/               # Track 2 foundation crate
-├── bfv/                        # Track 2 BFV crate
-└── cross-test-harness/         # workspace member (test utility)
+├── bfv/                        # Track 2 BFV crate (src/ = single-prime, src/rns_bfv/ = multi-prime; c_shims/ = SEAL stub)
+└── cross-test-harness/         # workspace member (현재 빈 crate — feature marker 만)
 ```
 
-## 빌드 & 테스트 (계획 기준)
+## 빌드 & 테스트
 
 ```bash
-# 전체 lib unit test (외부 oracle 없이도 GREEN)
-cargo test --workspace --lib
+# 전체 (외부 oracle 없이 GREEN) — 203 tests, s 변종 6 은 #[ignore]
+cargo test --workspace
 
-# Track 1 — NIST ACVP curated KAT
+# Track 1 — NIST ACVP curated KAT (sigGen JSON; keyGen 은 default 에 포함)
 cargo test -p slh-dsa --features nist-acvp
 
-# Track 1 — liboqs 0.15.0 interop
-brew install liboqs            # macOS prereq
-cargo test -p slh-dsa --features liboqs-interop
+# Track 1 — liboqs 0.15.0 interop (system liboqs 필요)
+brew install liboqs                                   # macOS
+LIBOQS_PREFIX=/usr/local cargo test -p slh-dsa --features liboqs-interop   # Linux
 
-# Track 2 — SEAL 4.3.2 cross-check
-# (SEAL_C 필요: from-source build)
+# Track 2 — SEAL 4.3.2 cross-check: ⚠️ stub (placeholder test 만). HPS HomMul 선행 필요.
 cargo test -p bfv --features seal-interop
-
-# 전 cross-check
-cargo test --workspace --features all-cross-checks
 ```
+
+CI (`.github/workflows/ci.yml`) 는 외부 oracle 없는 job 만 실행 (workspace test + ACVP). liboqs / SEAL job 은 system lib 이 필요해 수동.
 
 ## 시작점
 

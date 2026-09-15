@@ -1,6 +1,6 @@
 # Cross-Test Harness — liboqs / SEAL / OpenFHE 외부 oracle 통합
 
-**상태:** 📐 계획 단계 (2026-05-10).
+**상태 (2026-09-15):** 🟡 ACVP (dep-free) + liboqs (raw FFI) 활성 · SEAL **stub** (shim 미컴파일) · OpenFHE 미착수 · CI 는 `.github/workflows/ci.yml` 에 unit + ACVP + informational clippy 만. `cross-test-harness` crate 는 빈 lib (feature marker) — 실 헬퍼 코드 없음.
 
 **Goal:** Track 1 (SLH-DSA) 와 Track 2 (BFV) 가 공유하는 cross-validation 인프라. 외부 오픈소스 라이브러리와 byte-exact (서명) / black-box equivalent (FHE) 검증을 자동화.
 
@@ -42,6 +42,8 @@ $(brew --prefix liboqs)/lib/liboqs.dylib
 - `oqs` (safe-wrapper) 0.11 = liboqs **0.13.0** lag. `Algorithm::SlhDsaSha2_128f` enum 미노출.
 - `oqs-sys` (raw FFI) 0.11 도 0.13 헤더 generate. 하지만 system library link 시 0.15.0 의 새 symbol (`OQS_SIG_alg_slh_dsa_*` strings) 사용 가능.
 - **결론**: `oqs-sys` + `CString::new("SLH_DSA_PURE_SHAKE_128F")` 패턴 사용. enum 우회.
+
+> **구현 결과 (2026-09-15)**: `oqs-sys` 도 쓰지 않는다. 0.11 이 생성하는 `OQS_SIG` 는 liboqs 0.13 layout 이라 0.12+ 의 `sig_with_ctx_support` 필드가 빠져 `length_*` offset 이 어긋난다. `slh-dsa/tests/cross_check_liboqs.rs` 가 `OQS_init / OQS_SIG_alg_count / OQS_SIG_new / OQS_SIG_free / OQS_SIG_keypair / OQS_SIG_sign / OQS_SIG_verify` 를 직접 `extern "C"` 선언하고 `OqsSig` prefix struct 를 0.12–0.15 `sig.h` 와 동일하게 정의. link 는 `slh-dsa/build.rs` (`LIBOQS_PREFIX` 또는 macOS brew; static archive 는 `-force_load` / `--whole-archive` 필수 — liboqs 의 알고리즘 registry 가 static constructor 라 dead-strip 되면 `OQS_SIG_new` 가 NULL).
 
 ### 2.3 build.rs 패턴
 
@@ -105,6 +107,8 @@ Test 코드 패턴은 [`track-1-slh-dsa.md` Phase 11](./track-1-slh-dsa.md#phase
 ---
 
 ## 3. Microsoft SEAL (Track 2)
+
+> **현 상태 (2026-09-15)**: `bfv/c_shims/seal_shim.{h,cpp}` 는 API 골격만 — `HAVE_SEAL` 분기 안의 4 함수(`seal_keypair_export / encrypt_raw / decrypt_raw / hom_mul_raw`)가 전부 `return -1` (NOT_IMPLEMENTED). `bfv/build.rs` 자체가 없어 shim 은 컴파일되지 않고, `cargo test -p bfv --features seal-interop` 은 placeholder test 1개만 돈다. 아래 §3.1–3.5 는 여전히 유효한 **활성화 계획**이며, 선행 조건은 HPS HomMul (SEAL-scale 파라미터에서 우리 HomMul 이 돌아야 시나리오 3/4 가능).
 
 ### 3.1 ⚠️ brew formula 한계
 
@@ -363,6 +367,8 @@ slh-dsa/tests/vectors/
 ---
 
 ## 7. CI matrix (GitHub Actions 권장)
+
+> **현 상태**: `.github/workflows/ci.yml` 에 `unit` (ubuntu, `cargo test --workspace --release` + `cargo doc`), `nist-acvp`, `clippy` (continue-on-error) 만 존재. 아래 liboqs / seal / openfhe job 은 system lib 필요 — 미추가. Linux 에서 liboqs job 을 추가할 땐 `LIBOQS_PREFIX` env 로 build.rs 에 prefix 전달.
 
 ```yaml
 name: cross-checks

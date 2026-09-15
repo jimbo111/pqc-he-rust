@@ -411,17 +411,65 @@ cargo test --release --workspace --lib  # 166/166 GREEN smoke
 
 ---
 
+## Task 6 — 전체 코드 리뷰 + 문서·코드 정합 (2026-09-15)
+
+### When
+2026-09-15. 사용자 요청: "Review the codebase extensively as a crypto researcher, find the objective, align the codebase with our objectives. Do not trust md files entirely." — 본 세션은 crates.io tarball host 가 차단되어 **cargo build/test 실행 불가** → 정적 리뷰 + 미컴파일 수정.
+
+### Why
+Task 5 이후에도 CONTRIBUTING.md / dir/README.md / track plan 헤더가 "📐 계획 단계, 실 구현 0 byte" 를 주장하고, `bfv` Cargo description 이 "FullRNS-HPS variant" 를 내세우는 등 문서 ≠ 코드. 실제 구현 범위를 스펙 대조로 확정하고, 문서를 코드에 맞추고, 코드 자체의 목표 대비 gap (zeroize, silent overflow, dead deps) 을 수정.
+
+### What
+
+**1) 스펙 대조 리뷰 — 정확성 bug 없음**
+- **SLH-DSA vs FIPS 205**: Alg 4 (`base_2b` big-endian), 5–8 (WOTS+: checksum `csum << (8 - (len2·lg_w mod 8)) mod 8`, `toByte(csum, ⌈len2·lg_w/8⌉)`), 9–11 (XMSS auth path `k = ⌊idx/2^j⌋ ⊕ 1`, verify parity climb), 12–13 (HT: `idx_leaf = idx_tree mod 2^h'`, `idx_tree >>= h'`, layer j root 는 j<d-1 만), 14–17 (FORS: `ForsPrf`=6 sk_gen, global leaf `i·2^a + idx_i`, auth node `i·2^(a-j) + s`), 18–20, 22, 24 (ctx prefix `0x00 || |ctx| || ctx`), §4.2 ADRS type 0–6, §11.1 SHAKE 입력 순서 (`PK.seed || ADRS || SK.seed` for PRF), §11.2.1/§11.2.2 SHA-2 분기 (**F·PRF 는 모든 n 에서 SHA-256** with `toByte(0, 64-n)`; H/T_l/PRF_msg/H_msg 는 n≥24 에서 SHA-512 with `toByte(0, 128-n)`; 22-byte `ADRS^c = ADRS[3] ‖ ADRS[8:16] ‖ ADRS[19] ‖ ADRS[20:32]`), H_msg 출력 길이 m (12 param 전부 Table 재계산: 30/34/39/42/47/49), digest split 의 `tree_bits = 64` (SHA2/SHAKE-256f) mask 처리 — 모두 일치.
+- **lattice-math**: `ψ^N ≡ -1` 검증이 N=2^k 에서 primitive 2N-th root 를 함의 (order d | 2N, d ∤ N ⇒ d = 2N). CT-forward (bit-reversed out) / GS-inverse (natural out) 쌍 정확. FastBconv 오차 `δ·Q_src, δ<k` 특성 test 있음.
+- **BFV**: encrypt `c0 = b·u + e1 + Δm`; decrypt `⌊(t·m̃ + q/2)/q⌋ mod t` 가 음수 noise (m̃ ≈ q - s) 에서도 `% t` 로 정확; HomMul 의 uncentered `[0,q)` lift 는 정확성에 영향 없음 (r-term noise 상수 ≤ 2×, RNS 경로는 centered); relin `Σ d_i·rk_i = c2·s² + Σ d_i·e_i` 검증; batching `encode = INTT_t`, `decode = NTT_t` 가 negacyclic CRT slot isomorphism 과 일치 (slot 순서는 SEAL 과 다름 — 문서화됨); mod-switch `round(c·Q'/Q)` 가 uncentered 에서도 mod Q' 불변.
+
+**2) 코드 수정 (4 커밋 — ⚠️ 본 세션 미컴파일)**
+
+| 커밋 | 내용 |
+|---|---|
+| `build:` | `oqs-sys` 제거 (선언만 되고 미사용 — interop test 는 raw `extern "C"`; oqs-sys 0.11 의 `OQS_SIG` layout 이 0.15 와 불일치), `crypto-bigint` 제거 (참조 0). Cargo.lock 68→35 packages (reachability prune). `slh-dsa/build.rs`: `LIBOQS_PREFIX` env (Linux 지원, `--whole-archive`), brew 는 macOS fallback. |
+| `fix(slh-dsa):` | **zeroize 가 dep 만 있고 미사용**이었음 → `wots::chain` 중간 buffer, `wots_pkgen`/`wots_sign` 의 `sk_i`, `fors_node` leaf secret zeroize. 주석의 "WOTS_PRF=6 / FORS_PRF=8" 잔재 3곳 → 5/6. dead code (`_UseParam`, 주석 mod 목록) 제거. api.rs 에 CSP 처리 원칙 문서화. |
+| `fix(lattice-math):` | `from_rns_u128` 이 k 개 term 을 `wrapping_add` 로 누적 → Q 가 2^128 근처면 silent 오답. 매 step `% Q` reduce + `RnsBasis::new` 에 `∏q_i < 2^127` assert (checked product). |
+| `fix(bfv):` | `hom_mul` (single: `t·N·q² < 2^126`, RNS: `t·N·Q² + Q < 2^128`), `rns_bfv::mod_switch` (`Q·Q' + Q`), `rns_bfv::decrypt` (`(t+1)·Q`) 진입부 bound `assert!` — 이전엔 wrapping 연산으로 **bound 밖에서 조용히 오답** (cross-check 원칙과 정면 충돌). `RnsBfvParams.psis` 추가 → `next_level_params` 가 ψ 재탐색(O(q), SEAL prime 에서 비현실적 + 상위 level 과 불일치 가능) 대신 재사용. `toy_n1024` test 의 `x^0 == 1` vacuous assert → 실제 `ψ^1024 ≡ -1` 검증. rns_bfv pub item doc 누락 보완, unused import 제거, 빈 `benches/bfv_ops.rs` 삭제. |
+
+**3) 문서 정합 (`docs:` 커밋)** — CONTRIBUTING.md (상태, "알려진 gap" 표, 빌드 절차), README.md, dir/README.md (Phase 표를 코드 기준으로: ACVP 12 cases / liboqs 12 tests / SEAL 🔴 stub / perf 🟡), track-1 §1.4·Phase 2.1 의 6/8 → 5/6 + §6 완료 기준 체크, track-2 §0 "구현 편차" 표 + §6, cross-test-harness §2.2/§3/§7 현황. `.github/workflows/ci.yml` (unit + ACVP + informational clippy) 신설.
+
+### How
+- 각 알고리즘을 FIPS 205 / FV12 수식과 라인 단위 대조. 문서 주장 (test 수, 외부 oracle) 은 `grep -c '#[test]'` + macro 전개로 static 재계산 → 203 / 216 이 문서와 일치함을 확인.
+- 코드 변경은 컴파일 불가 환경이므로 **최소·국소** 로 제한: 새 타입/generic 도입 없음, `zeroize()` 호출·`assert!`·필드 1개 추가·doc 만. 각 replace 는 원문 유일 매칭 assert 로 적용.
+
+### Up to where
+- 커밋 6개 (build / slh-dsa / lattice-math / bfv / ci / docs), branch `dev`.
+- **GREEN 미확인** — 다음 세션 첫 명령이 검증.
+
+### Bugs
+- **수정됨**: silent overflow 4곳 (rns CRT, hom_mul ×2, mod_switch, decrypt), zeroize 누락, ψ 재탐색, vacuous test, stale 주석, dead deps.
+- **미수정 (설계 gap — CONTRIBUTING.md "알려진 gap")**: HPS HomMul 없음 (SEAL-scale 불가), SEAL cross-check stub (Track 2 외부 oracle 0), ACVP sigVer 없음 + `s` 변종 미검증, SLH-DSA `SecretKey` 타입 없음, CDT Gaussian 없음 (CBD 대체), perf 목표 미측정, fuzz/CT smoke 없음, `cross-test-harness` crate 는 빈 lib.
+
+### Next
+```bash
+cargo test --workspace                                      # 1순위: 커밋 2–4 컴파일 + GREEN 확인
+cargo clippy --workspace --all-targets -- -D warnings       # 클린 여부 확정 → CI clippy job 을 blocking 으로
+cargo test -p slh-dsa --release --features all-cross-checks # macOS (brew liboqs) 에서 interop 재확인
+```
+이후 우선순위: (1) HPS auxiliary-basis HomMul — `RnsBasis::fast_bconv` 를 `rns_bfv::ops::hom_mul` 에 연결 (q→B 확장, B 에서 `⌊t·d/q⌉`, B→q), bound assert 제거 → (2) `bfv/build.rs` + `seal_shim.cpp` 4 함수 실구현 → SEAL 4 시나리오 → (3) ACVP sigVer + `s` 변종 curated vector 추가 → (4) `SecretKey<P>` (ZeroizeOnDrop) 타입.
+
+---
+
 ## 작업 진행 통계
 
-| 항목 | 값 |
+| 항목 | 값 (2026-09-15) |
 |---|---|
-| 총 Task 수 | 5 |
-| 완료 Phase 수 | Track 1: 11 + Track 2: 11 (Phase 12 mod switch via RNS) + RNS infrastructure |
+| 총 Task 수 | 6 |
+| 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–9, 12 + RNS infra (10 stub, 11 부분) |
 | 작성된 plan 페이지 | 5 |
-| 실 Rust 코드 라인 | ~6,200 (slh-dsa 3,400 + lattice-math 1,250 + bfv 1,550) |
-| 통과 테스트 | **203 / 203** (default features) — 216 with all-cross-checks |
-| Git 커밋 | 8 logical commits |
-| 외부 oracle 통합 | 2 active (NIST ACVP + liboqs 0.15.0), 1 stubbed (SEAL — shim + RNS hooks ready) |
-| 발견한 bug | 3 + 1 test bug (HomAdd commutativity: plaintext>t) — 모두 cross-check 또는 double-check 로 catch |
+| 실 Rust 코드 라인 | ~6,900 (slh-dsa ~3,400 + lattice-math ~1,250 + bfv ~1,700 + tests) |
+| 테스트 (static count) | **203** default / **216** all-cross-checks (+6 `#[ignore]` s 변종). Task 6 커밋 후 GREEN 재확인 필요 |
+| Git 커밋 | 14 |
+| 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP, liboqs 0.15.0 — fast 6 변종) · BFV **0** (SEAL stub) |
+| 발견한 bug | Task 3–5: 3 + 1 test bug · Task 6: silent overflow 4, zeroize 누락, ψ 재탐색, vacuous test, dead deps 2 |
 
-**다음 마일스톤**: SEAL HPS HomMul cross-test (requires HPS auxiliary basis + SEAL from-source build).
+**다음 마일스톤**: HPS auxiliary-basis HomMul → SEAL 4.3.2 cross-check 실구현 (Track 2 의 첫 외부 oracle).

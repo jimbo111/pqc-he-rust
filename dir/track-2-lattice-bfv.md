@@ -1,7 +1,7 @@
 # Track 2 — Lattice-Math Foundation + BFV Homomorphic Encryption
 
 
-**상태:** 📐 계획 단계 (2026-05-10). 아직 코드 0 byte.
+**상태 (2026-09-15):** 🟡 Phase 1–9, 11(부분), 12 구현 (`lattice-math/` ~1,250 LOC, `bfv/` ~1,700 LOC). **Phase 10 SEAL cross-check 는 stub.** 아래 본문은 원 계획 — 실제 구현과의 편차는 바로 아래 §0 참조.
 
 **Goal:** 두 단계로 구현. (1) `lattice-math` crate — R_q = Z_q[X]/(X^n+1) 산술 + negacyclic NTT + RNS basis extension + CT-safe sampler. (2) `bfv` crate — FullRNS-HPS variant 의 keygen/encrypt/decrypt/add/mul/relinearize/modulus-switch. SEAL v4.x 와 동일 parameter 에서 black-box equivalence cross-test.
 
@@ -10,6 +10,23 @@
 **Tech Stack:** Rust 2021, `no_std` 가능, `zeroize`, `subtle` (CT-eq), `rand_chacha` v0.3 (deterministic test RNG), `rayon` (optional parallel batch NTT). 외부 cross-test (feature-gated): `cc` crate + Microsoft SEAL 4.3.2 (from-source with `SEAL_BUILD_SEAL_C=ON`).
 
 **KCMVP boundary 상태:** 본 crate 는 boundary **외부** (HE 는 검증대상 아님). `/crypto-module` root 가 의존하지 않음.
+
+---
+
+## 0. 구현 편차 (2026-09-15 코드 리뷰)
+
+| 항목 | Plan | 실제 코드 | 영향 |
+|---|---|---|---|
+| HomMul scale-down | HPS auxiliary basis (FastBconv q→B→q) | **lifted-CRT i128 tensor** (`bfv/src/ops.rs`, `rns_bfv/ops.rs`) — `t·N·Q² (+Q) < 2^128` 까지만, 진입부 assert | SEAL-scale (n=4096, Q≈2^109) HomMul 불가 → Phase 10 차단 |
+| Error sampler | CDT discrete Gaussian σ=3.19, CT | **CBD(η)** (`sampler/cbd.rs`), η=20 → σ≈3.16 | SEAL 도 CBD(21) 사용 — black-box 등가성엔 무관. χ² gate 미실행 |
+| Ternary secret | fixed HW Fisher-Yates | 동일 (variable-time, 문서화됨) | SEAL 은 uniform ternary (HW 고정 아님) — 역시 black-box 무관 |
+| Modular mul | Barrett (`mu`, lazy) | `u128 %` (`Modulus::mul`) | perf 목표 미달 (Phase 11) |
+| NTT | Harvey lazy butterfly | strict reduction 매 butterfly | perf |
+| Relin / batching | RNS gadget (per-prime) | **single-prime 에만** 존재 (`relin.rs` base-2^w, `encoder.rs`); `rns_bfv` 에 없음 | RNS 경로는 depth-1 mul 후 3-component 그대로 |
+| Mod switching | RNS drop-last-prime | ✅ `rns_bfv/mod_switch.rs` (single-prime `mod_switch.rs` 는 identity stub). ψ 는 `RnsBfvParams::psis` 에서 재사용 (2026-09-15) | — |
+| SEAL cross-check | 4 시나리오, shim + build.rs | **stub**: `bfv/build.rs` 없음, shim 4 함수 NOT_IMPLEMENTED, test 는 placeholder | Track 2 외부 oracle **0** |
+| Perf | n=4096 HomMul ≤ 10 ms (criterion) | n=1024 keygen/encrypt/decrypt smoke 만 (`tests/perf_smoke.rs`), criterion 없음 | 미측정 |
+| Zeroize | SecretKey, Plaintext | `SecretKey`/`RnsSecretKey` ✅ ZeroizeOnDrop, `Poly` ✅. Plaintext 는 `Vec<u64>` (타입 없음) | 부분 |
 
 ---
 
@@ -835,14 +852,14 @@ fn bench_hom_mul_n4096(c: &mut Criterion) {
 
 ---
 
-## 6. 완료 기준
+## 6. 완료 기준 (2026-09-15 코드 기준 체크)
 
-- [ ] `lattice-math`: NTT KAT (n=4 + SEAL prime) GREEN, RNS round-trip GREEN, Gaussian χ² ≥ 99%.
-- [ ] `bfv`: encrypt/decrypt round-trip 100/100, HomAdd/HomMul 깊이-1 correctness GREEN, batching slot multiply GREEN.
-- [ ] SEAL 4.3.2 cross-check 4 scenarios PASS (`cargo test --features seal-interop`).
-- [ ] HomMul n=4096 단일 thread ≤ 10 ms (criterion).
-- [ ] `cargo clippy --all-features -- -D warnings` 클린.
-- [ ] CSP zeroize: `SecretKey`, `Plaintext` Drop 시 coefficient 0.
+- [x] `lattice-math`: NTT KAT n=4 q=7681 ψ=1925 + n=8 q=17 GREEN, 200 random NTT-mul vs schoolbook, RNS round-trip GREEN. **SEAL prime (n=4096) NTT round-trip 미테스트**, Gaussian χ² **미실행** (CBD 모멘트만).
+- [x] `bfv`: encrypt/decrypt round-trip (n=4, n=1024), HomAdd/HomMul depth-1 (20 random pairs vs schoolbook), relin (15 pairs), batching slot multiply GREEN — 모두 **toy 파라미터** (q ≤ 65537).
+- [ ] SEAL 4.3.2 cross-check 4 scenarios PASS → **0/4 (stub)**.
+- [ ] HomMul n=4096 단일 thread ≤ 10 ms → **미측정** (n=4096 은 현재 HomMul bound 밖일 수 있음 — assert 로 확인).
+- [ ] `cargo clippy --all-features -- -D warnings` 클린 — 미확인.
+- [ ] CSP zeroize: `SecretKey` ✅ / `Plaintext` 타입 없음 (`Vec<u64>`).
 
 ## 7. 향후 확장 (out-of-scope)
 

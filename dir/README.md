@@ -2,7 +2,7 @@
 
 > KCMVP 검증대상 **외** PQC + 고급 암호 R&D. `/crypto-module` 본체와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
 
-**현재 단계:** 📐 계획 완료 (2026-05-10). 실 구현 0 byte.
+**현재 단계 (2026-09-15 코드 리뷰 기준):** 🚧 구현 진행. Track 1 core ✅ (fast 6 변종 외부 oracle 2종 PASS) · Track 2 🟡 (RNS BFV 동작, HPS HomMul + SEAL cross-check 미완). 아래 표는 **코드 기준으로 재조정**됨 — plan 대비 축소된 항목은 명시.
 
 ---
 
@@ -10,9 +10,9 @@
 
 | Track | Scope | 상태 | Plan |
 |---|---|:---:|---|
-| **1** | SLH-DSA / SPHINCS+ (FIPS 205) — 12 param sets | 📐 계획 | [`track-1-slh-dsa.md`](./track-1-slh-dsa.md) |
-| **2** | lattice-math foundation + BFV homomorphic encryption | 📐 계획 | [`track-2-lattice-bfv.md`](./track-2-lattice-bfv.md) |
-| **infra** | Cross-test harness (liboqs / SEAL / OpenFHE / ACVP) | 📐 계획 | [`cross-test-harness.md`](./cross-test-harness.md) |
+| **1** | SLH-DSA / SPHINCS+ (FIPS 205) — 12 param sets | ✅ core (fast 6: ACVP + liboqs / `s` 6: self-roundtrip `#[ignore]`) | [`track-1-slh-dsa.md`](./track-1-slh-dsa.md) |
+| **2** | lattice-math foundation + BFV homomorphic encryption | 🟡 RNS BFV 동작 — **HPS 미구현**, SEAL stub | [`track-2-lattice-bfv.md`](./track-2-lattice-bfv.md) |
+| **infra** | Cross-test harness (liboqs / SEAL / OpenFHE / ACVP) | 🟡 ACVP + liboqs 활성 · SEAL stub · OpenFHE 미착수 · CI 최소 (unit + ACVP) | [`cross-test-harness.md`](./cross-test-harness.md) |
 
 상태 마커: 📐 계획 / 🚧 진행중 / ✅ 완료 / ❌ 보류
 
@@ -32,9 +32,9 @@
 | 7 | Hypertree d-layer 연쇄 | ✅ 2026-05-10 (5 tests) |
 | 8 | `slh_keygen / slh_sign / slh_verify` API | ✅ 2026-05-10 (5 tests, ACVP gate 통과) |
 | 9 | 12 param 일괄 활성화 | ✅ 2026-05-10 (6 fast + 6 slow ignored) |
-| 10 | NIST ACVP curated KAT (12 tests) | ✅ 2026-05-10 (6 keyGen + 6 sigGen byte-exact) |
-| 11 | liboqs 0.15.0 양방향 interop | ✅ 2026-05-10 (12 tests, 6 변종 × 2 방향) |
-| 12 | cargo-fuzz + CT smoke | ⏸️ 보류 (cross-check 강력하므로 우선순위 낮음) |
+| 10 | NIST ACVP curated KAT | ✅ 2026-05-10 — **fast 6 만**: 6 keyGen (default) + 6 sigGen (`nist-acvp`, 1 test fn) byte-exact. sigVer 미구현, `s` 변종 미포함 (plan 36 functions 대비) |
+| 11 | liboqs 0.15.0 양방향 interop | ✅ 2026-05-10 — **fast 6 × 2 방향 = 12 tests** (plan 24 대비; `s` 6 미포함). Rust binding 없이 raw `extern "C"` |
+| 12 | cargo-fuzz + CT smoke | ⏸️ 미착수 |
 
 ## Track 2 — BFV Phase 체크포인트
 
@@ -45,15 +45,15 @@
 | 2 | Poly<N> add/sub/schoolbook 부정형 다항식 곱 | ✅ 2026-05-10 (11 tests) |
 | 3 | Negacyclic NTT + KAT (n=4 q=7681 ψ=1925 hand-computed) | ✅ 2026-05-10 (9 tests, NTT-mul vs schoolbook 200 random pairs) |
 | 4 | RNS + FastBconv basis extension | ✅ 2026-05-10 (6 tests) |
-| 5 | Uniform / Ternary / CBD samplers (Gaussian 근사) | ✅ 2026-05-10 (10 tests) |
+| 5 | Uniform / Ternary / CBD samplers (Gaussian 근사) | ✅ 2026-05-10 (10 tests) — plan 의 CDT discrete Gaussian + χ² gate 는 미구현/미실행. CBD(η) 는 SEAL 도 사용 (η=21) |
 | 6 | BFV keygen + encrypt + decrypt (single-prime) | ✅ 2026-05-10 (8 tests, n=4 + n=1024) |
-| 7 | HomAdd + HomMul (lifted i128 tensor + scale-down) | ✅ 2026-05-10 (7 tests, 20 random pairs vs schoolbook) |
+| 7 | HomAdd + HomMul (lifted i128 tensor + scale-down) | ✅ 2026-05-10 (7 tests, 20 random pairs vs schoolbook) — **HPS 아님**; `t·N·q² < 2^126` bound assert (2026-09-15) |
 | 8 | Relinearization (gadget decomposition base-2^w) | ✅ 2026-05-10 (3 tests, 15 random pairs) |
 | 9 | CRT batching encoder (SIMD slot multiply) | ✅ 2026-05-10 (3 tests) |
-| 10 | SEAL 4.3.2 cross-check | 🟡 **shim 작성 완료**, SEAL from-source build (SEAL_BUILD_SEAL_C=ON) 필요 — HomMul cross-test 는 HPS 추가 후속 |
-| 11 | Perf benchmark (std::time, no Criterion dep) | ✅ 2026-05-10 (n=1024 keygen 0.08ms / encrypt 0.10ms / decrypt 0.02ms) |
+| 10 | SEAL 4.3.2 cross-check | 🔴 **stub** — `bfv/build.rs` 없음 (shim 미컴파일), `seal_shim.cpp` 전 함수 NOT_IMPLEMENTED, test 는 placeholder 1개. HPS HomMul (Phase 7 후속) 선행 필요 |
+| 11 | Perf benchmark (std::time, no Criterion dep) | 🟡 n=1024 smoke 만 (keygen 0.08ms / encrypt 0.10ms / decrypt 0.02ms). plan 목표 **n=4096 HomMul ≤ 10 ms 미측정** — u128 `%` mul + 비-lazy NTT 로 달성 어려움 |
 | 12 | Modulus switching (leveled circuits) | ✅ 2026-05-10 **RNS multi-prime 구현** — 2→1, 3→2→1 chain 검증 |
-| **추가** | **RNS BFV multi-prime infrastructure** | ✅ 2026-05-10 `rns_bfv` 모듈 — `RnsPoly`, `RnsBfvParams`, keygen/encrypt/decrypt/HomAdd/HomMul/mod_switch |
+| **추가** | **RNS BFV multi-prime infrastructure** | ✅ 2026-05-10 `rns_bfv` 모듈 — `RnsPoly`, `RnsBfvParams`, keygen/encrypt/decrypt/HomAdd/HomMul/mod_switch. HomMul 은 lifted-CRT (`t·N·Q² + Q < 2^128` assert). relin / batching 은 single-prime 에만 존재 |
 
 ---
 
@@ -77,16 +77,16 @@
 | 4-7 (WOTS+, XMSS, FORS, HT) | ACVP intermediate values (per-primitive) | 각 module 완료 직후 |
 | 8 (slh_keygen/sign/verify) | **liboqs 0.15.0 bidirectional** (1 param) + ACVP keygen/sigGen/sigVer | end-to-end 닫는 즉시 |
 | 9 (12 param 일괄) | liboqs 양방향 24 tests (12 param × 2 dir) | 일괄 활성화 직후 |
-| 10 | NIST ACVP curated KAT 36 functions | Phase 9 GREEN 후 |
-| 11 | liboqs 24 tests 완전 PASS | Phase 10 GREEN 후 |
+| 10 | NIST ACVP curated KAT — plan 36 functions → **실제 12 cases (fast 6 × keyGen/sigGen)** | ✅ 부분 |
+| 11 | liboqs — plan 24 tests → **실제 12 (fast 6 × 2 dir)** | ✅ 부분 |
 
 | Track 2 Phase | 외부 oracle | 시점 |
 |---|---|---|
 | 3 (NTT) | n=4 q=7681 ψ=1925 hand-computed KAT | 첫 forward NTT 구현 직후 |
 | 4 (RNS) | round-trip + small-prime CRT 재구성 | basis extension 구현 직후 |
-| 5 (Samplers) | χ² goodness-of-fit (≥99%) | 10^6 samples 채집 |
+| 5 (Samplers) | χ² goodness-of-fit (≥99%) — **미실행** (mean/variance 모멘트 테스트만) | — |
 | 6-9 (BFV scheme) | 내부 round-trip 만 | (외부 oracle 부재) |
-| 10 | **SEAL 4.3.2 black-box equivalence 4 시나리오** | scheme 완성 직후 |
+| 10 | **SEAL 4.3.2 black-box equivalence 4 시나리오** — **0/4 (stub)** | HPS HomMul 후 |
 
 ## 핵심 함정 (Track 별 1순위 KAT-breaker)
 
@@ -107,8 +107,8 @@
 
 | Crate | KCMVP boundary | depends on | 외부 oracle (feature-gated) |
 |---|---|---|---|
-| `slh-dsa` | ❌ 외부 | sha2, sha3, zeroize, subtle | liboqs (raw oqs-sys 0.11), ACVP JSON |
-| `lattice-math` | ❌ 외부 | crypto-bigint, zeroize, subtle, rand_core, rayon? | (없음) |
+| `slh-dsa` | ❌ 외부 | sha2, sha3, zeroize, subtle (+ serde/serde_json optional) | liboqs (raw `extern "C"` + build.rs link — **oqs-sys 미사용**), ACVP JSON |
+| `lattice-math` | ❌ 외부 | zeroize, subtle, rand_core (crypto-bigint / rayon 제거·미사용) | (없음) |
 | `bfv` | ❌ 외부 | lattice-math, zeroize, subtle, rand_core | SEAL 4.3.2 (shim) |
 | `cross-test-harness` | ❌ 외부 | (test utility — workspace member) | — |
 
@@ -118,26 +118,30 @@
 
 ## 다음 액션
 
-**🎉 Track 1 (SLH-DSA) + Track 2 (BFV) — 핵심 phase 완료 (2026-05-10)**
+**2026-09-15 코드 리뷰 후 우선순위** (상세: `PROGRESS.md` Task 6, `../CONTRIBUTING.md` "알려진 gap"):
 
-남은 작업:
-1. 🟡 **Track 2 Phase 10 (SEAL cross-check 본격 활성화)** — shim 코드 작성 완료. SEAL from-source build 후 활성화:
+1. 🔴 **Track 2 — HPS auxiliary-basis HomMul** (`bfv/src/rns_bfv/ops.rs`). `RnsBasis::fast_bconv` 는 있음; q→B 확장 → `(t/q)` scale-down → B→q 로 lifted-i128 경로 대체. 이게 없으면 SEAL-scale 파라미터 자체가 불가.
+2. 🔴 **Track 2 Phase 10 — SEAL cross-check 실구현**: `bfv/build.rs` (`cc` build-dep, `SEAL_DIR` 감지) + `seal_shim.cpp` 의 NOT_IMPLEMENTED 4 함수 구현 → 4 시나리오. Track 2 는 현재 **외부 oracle 0** — CONTRIBUTING.md 원칙 위반 상태.
    ```bash
-   git clone https://github.com/microsoft/SEAL && cd SEAL
+   git clone https://github.com/microsoft/SEAL && cd SEAL && git checkout v4.3.2
    cmake -S . -B build -DSEAL_BUILD_SEAL_C=ON -DCMAKE_INSTALL_PREFIX=$HOME/.local
    cmake --build build -j && cmake --install build
-   cargo test -p bfv --features seal-interop
+   SEAL_DIR=$HOME/.local cargo test -p bfv --features seal-interop
    ```
-2. 🟡 Track 2 Phase 12 (multi-prime RNS modulus switching) — 현재 단일-prime BFV. RNS BFV (HPS variant) refactor 후 진행.
-3. ⏸️ Track 1 Phase 12 (fuzz + CT smoke) — cross-check 강력 ∴ 우선순위 낮음.
-4. ⏸️ Track 1 slow `s` 변종 ACVP 검증 — `cargo test --release -- --ignored` 별도 실행.
+3. 🟡 Track 1 — ACVP sigVer + `s` 변종 6 의 ACVP/liboqs 확장 (release 빌드로 `--ignored` 포함).
+4. 🟡 Track 1 — `SecretKey` 타입 (`ZeroizeOnDrop`) 도입. 현재 SK = `Vec<u8>`.
+5. ⏸️ Track 1 Phase 12 (fuzz + CT smoke), Track 2 perf (n=4096 HomMul ≤ 10 ms — Barrett/lazy NTT 필요).
 
-**현재 상태**: 두 Track 의 핵심 BFV + SLH-DSA 모두 functional + cross-validated.
+**현재 상태 (static count, 2026-09-15)**:
 
-- **slh-dsa**: 99 unit + 24 external oracle (ACVP + liboqs) = **123 tests**
-- **lattice-math**: 45 unit tests
-- **bfv**: 22 unit tests (full BFV: keygen, encrypt, decrypt, HomAdd, HomMul, relin, batching)
-- **Total: 189 tests** across two tracks, two independent external oracles for SLH-DSA.
+| Crate | default (`cargo test`) | feature-gated |
+|---|---|---|
+| slh-dsa | 99 unit (+6 `#[ignore]` s 변종) + 14 integration (8 edge + 6 ACVP keyGen) | `nist-acvp` +1 (6 sigGen cases), `liboqs-interop` +12 |
+| lattice-math | 48 unit | — |
+| bfv | 33 unit + 9 integration | `seal-interop` +1 (placeholder) |
+| **합계** | **203** | **216** (all-cross-checks) |
+
+외부 oracle: SLH-DSA 2종 (ACVP, liboqs) 활성 / BFV **0종** (SEAL stub).
 
 ## PROGRESS.md
 
