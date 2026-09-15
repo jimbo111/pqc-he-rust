@@ -32,12 +32,25 @@ pub fn hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> R
 }
 
 /// HomMul (2-comp × 2-comp → 3-comp). Uses lifted-CRT tensor.
-/// **Caveat**: requires `N · Q² < 2^127`. SEAL-scale needs HPS.
+/// **Bound**: centered 계수 `|x| ≤ Q/2` → `|d_1| ≤ N·Q²/2`, `t·d_1 + Q/2` 가 i128 에 들어가야 함
+/// → `t·N·Q² + Q < 2^128` 를 assert. SEAL-scale (Q ≈ 2^109) 은 HPS auxiliary basis 필요.
 pub fn hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
     assert_eq!(a.dim(), 2);
     assert_eq!(b.dim(), 2);
     let n = params.n;
     let basis = &params.basis;
+    let bound_ok = basis
+        .q_total
+        .checked_mul(basis.q_total)
+        .and_then(|x| x.checked_mul(n as u128))
+        .and_then(|x| x.checked_mul(params.t as u128))
+        .and_then(|x| x.checked_add(basis.q_total))
+        .is_some();
+    assert!(
+        bound_ok,
+        "hom_mul (RNS): t·N·Q² + Q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, Q={}) — HPS needed",
+        params.t, n, basis.q_total
+    );
 
     // 1. INTT both → coefficient domain per-prime.
     let intt = |poly_ntt: &RnsPoly| -> RnsPoly {

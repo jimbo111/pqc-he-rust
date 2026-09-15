@@ -117,8 +117,9 @@ mod tests {
         assert_eq!(p.n, 1024);
         assert_eq!(p.q, 12289);
         assert_eq!(p.t, 2);
-        // ψ^1024 ≡ -1 (mod 12289)
-        let psi_n = p.modulus.pow(p.ntt.psi_powers[0], 0); // sanity
-        assert_eq!(psi_n, 1);
+        // ψ^1024 ≡ -1, ψ^2048 ≡ 1 (mod 12289) — NttTables::build 도 assert 하지만 명시 재검증.
+        let psi = find_primitive_2n_root(1024, 12289);
+        assert_eq!(p.modulus.pow(psi, 1024), 12289 - 1);
+        assert_eq!(p.modulus.pow(psi, 2048), 1);
     }
 }

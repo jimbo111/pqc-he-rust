@@ -17,6 +17,8 @@ pub struct RnsBfvParams {
     pub basis: Arc<RnsBasis>,
     /// NTT tables per prime.
     pub ntt_tables: Arc<Vec<NttTables>>,
+    /// Primitive 2N-th root ψ_i per prime (`ntt_tables[i]` 의 생성 인자). 하위 level params 재구성용.
+    pub psis: Vec<u64>,
     /// Plaintext modulus t.
     pub t: u64,
     /// Δ = ⌊Q / t⌋ — encoded as RNS (Δ mod each q_i).
@@ -56,6 +58,7 @@ impl RnsBfvParams {
             n,
             basis,
             ntt_tables: Arc::new(ntt_tables),
+            psis,
             t,
             delta_rns,
             hamming_weight: hw,

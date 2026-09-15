@@ -43,10 +43,12 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
     let q = basis.q_total;
     let t = params.t as u128;
     let half_q = q / 2;
+    // c < Q → t·c + Q/2 < (t+1)·Q. u128 wrap 방지.
+    assert!(q.checked_mul(t + 1).is_some(), "decrypt (RNS): (t+1)·Q must fit in u128");
     m_tilde_lifted
         .iter()
         .map(|&c| {
-            let num = (t.wrapping_mul(c)).wrapping_add(half_q);
+            let num = t * c + half_q;
             ((num / q) % t) as u64
         })
         .collect()

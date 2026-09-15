@@ -17,12 +17,10 @@
 use crate::ciphertext::Ciphertext;
 use crate::params::BfvParams;
 
-/// Modulus switching stub.
+/// Modulus switching stub — single-prime 에서는 identity.
 ///
-/// **현재**: identity (single-prime impl 에서 no-op). RNS BFV 도입 시 본격 구현.
+/// 실 구현은 [`crate::rns_bfv::mod_switch`] (multi-prime: `next_level_params` + `mod_switch` + `switch_sk`).
 pub fn mod_switch_next_level(_params: &BfvParams, ct: &Ciphertext) -> Ciphertext {
-    // TODO Phase 10+: drop highest prime from RNS basis.
-    // For now: no-op (single-prime BFV has no level to drop to).
     ct.clone()
 }
 

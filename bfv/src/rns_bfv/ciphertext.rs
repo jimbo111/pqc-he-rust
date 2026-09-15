@@ -14,12 +14,15 @@ pub struct RnsCiphertext {
 }
 
 impl RnsCiphertext {
+    /// Component 개수 (2 = fresh, 3 = post-HomMul pre-relin).
     pub fn dim(&self) -> usize {
         self.components.len()
     }
+    /// Polynomial degree N.
     pub fn n(&self) -> usize {
         self.components[0].n()
     }
+    /// RNS prime 개수 k.
     pub fn k(&self) -> usize {
         self.components[0].k()
     }

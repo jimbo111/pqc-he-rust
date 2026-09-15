@@ -3,32 +3,25 @@
 //! Maps `ct mod Q` → `ct' mod Q'` where `Q' = Q / q_last`.
 //! `ct'_i ≈ round(ct_i · Q'/Q)` per polynomial coefficient.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
-use lattice_math::ntt::NttTables;
-use lattice_math::rns::RnsBasis;
 use lattice_math::rns_poly::RnsPoly;
 
 use super::ciphertext::RnsCiphertext;
-use super::keygen::{RnsPublicKey, RnsSecretKey};
+use super::keygen::RnsSecretKey;
 use super::params::RnsBfvParams;
 
 extern crate alloc;
 
 /// Drop the last prime (highest by convention) from `params` → returns shrunk params.
+///
+/// ψ_i 는 `params.psis` 에서 그대로 가져온다 — 재탐색 없음. (이전 brute-force 재탐색은
+/// 36-bit SEAL prime 에서 비현실적이었고, 다른 ψ 를 고르면 상위 level 의 NTT-domain 데이터와
+/// 호환되지 않는 table 이 생겼다.)
 pub fn next_level_params(params: &RnsBfvParams) -> RnsBfvParams {
-    assert!(params.k() >= 2, "cannot drop prime from single-prime basis");
-    let new_primes: Vec<u64> = params.basis.primes[..params.k() - 1].to_vec();
-    let new_psis: Vec<u64> = params
-        .ntt_tables
-        .iter()
-        .take(params.k() - 1)
-        .map(|t| {
-            // Recover ψ from first non-trivial entry (psi_powers[1] = ψ since bit_reverse(1, log_n)=2^(log_n-1)).
-            // Simpler: re-derive via auto search; ψ is fixed.
-            psi_recover_or_search(t.n, t.modulus.q)
-        })
-        .collect();
+    let k = params.k();
+    assert!(k >= 2, "cannot drop prime from single-prime basis");
+    let new_primes: Vec<u64> = params.basis.primes[..k - 1].to_vec();
+    let new_psis: Vec<u64> = params.psis[..k - 1].to_vec();
     RnsBfvParams::new(
         params.n,
         new_primes,
@@ -37,17 +30,6 @@ pub fn next_level_params(params: &RnsBfvParams) -> RnsBfvParams {
         params.hamming_weight,
         params.cbd_eta,
     )
-}
-
-fn psi_recover_or_search(n: usize, q: u64) -> u64 {
-    use lattice_math::mod_arith::Modulus;
-    let m = Modulus::new(q);
-    for c in 2u64..q {
-        if m.pow(c, n as u64) == q - 1 {
-            return c;
-        }
-    }
-    panic!("no primitive 2n root for q={}", q);
 }
 
 /// Switch ciphertext from `from_params` (basis Q) to `to_params` (basis Q' = Q/q_last).
@@ -67,6 +49,12 @@ pub fn mod_switch(
     let q_from = from.basis.q_total;
     let q_to = to.basis.q_total;
     let half_q_from = q_from / 2;
+    // c < Q → c·Q' + Q/2 < Q·Q' + Q. u128 wrap 방지.
+    assert!(
+        q_from.checked_mul(q_to).and_then(|x| x.checked_add(q_from)).is_some(),
+        "mod_switch: Q·Q' + Q must fit in u128 (Q={}, Q'={})",
+        q_from, q_to
+    );
 
     let mut new_comps = Vec::with_capacity(ct.dim());
     for comp in &ct.components {
@@ -79,10 +67,9 @@ pub fn mod_switch(
         let scaled: Vec<u128> = lifted
             .iter()
             .map(|&c| {
-                // Treat as signed: if c > Q/2, c - Q (= -(Q-c))
-                let prod = c.wrapping_mul(q_to);
-                // round((c * Q') / Q) = (c*Q' + Q/2) / Q
-                let num = prod.wrapping_add(half_q_from);
+                // round(c · Q'/Q) mod Q'. c ∈ [0, Q) uncentered 로 충분: c ↦ c + Q 는 결과를
+                // 정확히 Q' 만큼 이동시키므로 mod Q' 에서 불변.
+                let num = c * q_to + half_q_from;
                 let s = num / q_from;
                 s % q_to
             })

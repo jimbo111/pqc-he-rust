@@ -10,6 +10,7 @@ use super::params::RnsBfvParams;
 
 extern crate alloc;
 
+/// Multi-prime BFV 비밀키 — sparse ternary `s`, RNS 표현 (coefficient + NTT cache). Drop 시 zeroize.
 #[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
 pub struct RnsSecretKey {
     /// Coefficient-domain ternary key (mod q_i per prime).
@@ -18,9 +19,12 @@ pub struct RnsSecretKey {
     pub s_ntt: RnsPoly,
 }
 
+/// Multi-prime BFV 공개키 `(b, a)` — 둘 다 RNS NTT 도메인.
 #[derive(Clone, Debug)]
 pub struct RnsPublicKey {
+    /// b = -(a·s) + e.
     pub b_ntt: RnsPoly,
+    /// a ← U(R_Q).
     pub a_ntt: RnsPoly,
 }
 
@@ -108,7 +112,6 @@ mod tests {
 
     #[test]
     fn pk_b_plus_as_is_small() {
-        use lattice_math::rns_poly::RnsPoly as _;
         let params = test_params();
         let mut rng = ChaCha20Rng::from_seed([0xAA; 32]);
         let (sk, pk) = keygen(&mut rng, &params);

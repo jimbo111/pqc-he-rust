@@ -48,6 +48,10 @@ pub fn hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
 ///
 /// Output `c''` 은 `c''[0] + c''[1]·s + c''[2]·s² ≈ Δ · (m_1 · m_2)`.
 /// Decrypt 는 이미 3-component 지원 (loop 1..dim).
+///
+/// **Bound**: 계수를 `[0, q)` 그대로 (centered 아님) i128 로 lift 하므로 `|d_1| < 2·N·q²`,
+/// 이어서 `t·d_1` 이 i128 에 들어가야 함 → `t·N·q² < 2^126` 를 assert (silent wrap 방지).
+/// Uncentered 표현은 정확성에 영향 없음 (r-term noise 상수 ≤ 2배).
 pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
     assert_eq!(a.dim(), 2, "HomMul requires 2-component inputs");
     assert_eq!(b.dim(), 2);
@@ -55,6 +59,15 @@ pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
     assert_eq!(b.n(), params.n);
 
     let n = params.n;
+    let bound = (params.t as u128)
+        .checked_mul(n as u128)
+        .and_then(|x| x.checked_mul(params.q as u128))
+        .and_then(|x| x.checked_mul(params.q as u128));
+    assert!(
+        matches!(bound, Some(b) if b < (1u128 << 126)),
+        "hom_mul: t·N·q² must be < 2^126 for the lifted-i128 tensor (t={}, N={}, q={})",
+        params.t, n, params.q
+    );
     let q = params.q as i128;
     let t = params.t as i128;
     let modulus = &params.modulus;
