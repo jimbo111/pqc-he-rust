@@ -118,7 +118,7 @@
 
 ## 다음 액션
 
-**2026-09-15 코드 리뷰 후 우선순위** (상세: `PROGRESS.md` Task 6, `../CONTRIBUTING.md` "알려진 gap"):
+**2026-09-15 코드 리뷰 후 우선순위** (상세: `PROGRESS.md` Task 6, `../CONTRIBUTING.md` "알려진 gap"). ⚠️ 아래 1–4 는 각각 **사용자 결정 필요** — [`DECISIONS-PENDING.md`](./DECISIONS-PENDING.md) B1/B2/B3/B4 를 먼저 확정할 것:
 
 1. 🔴 **Track 2 — HPS auxiliary-basis HomMul** (`bfv/src/rns_bfv/ops.rs`). `RnsBasis::fast_bconv` 는 있음; q→B 확장 → `(t/q)` scale-down → B→q 로 lifted-i128 경로 대체. 이게 없으면 SEAL-scale 파라미터 자체가 불가.
 2. 🔴 **Track 2 Phase 10 — SEAL cross-check 실구현**: `bfv/build.rs` (`cc` build-dep, `SEAL_DIR` 감지) + `seal_shim.cpp` 의 NOT_IMPLEMENTED 4 함수 구현 → 4 시나리오. Track 2 는 현재 **외부 oracle 0** — CONTRIBUTING.md 원칙 위반 상태.
