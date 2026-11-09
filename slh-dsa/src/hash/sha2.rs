@@ -10,10 +10,14 @@
 //!
 //! ADRS 는 22-byte compressed (`Adrs::compressed_22()`).
 //!
+//! CSP 메모: HMAC 의 `K'`/ipad/opad stack 버퍼는 zeroize 한다. 다만 `sha2` 0.10 hasher 의
+//! 내부 state (SK.seed / SK.prf 흡수 후) 는 drop 시 zeroize 를 보장하지 않는다 — 라이브러리 한계.
+//!
 //! Padding: SHA 압축 함수의 block size 만큼 zero-pad — SHA-256: 64 bytes, SHA-512: 128 bytes.
 
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256, Sha512};
+use zeroize::Zeroize;
 
 use super::HashFns;
 use crate::adrs::Adrs;
@@ -71,14 +75,18 @@ fn hmac_sha256_trunc(key: &[u8], parts: &[&[u8]], n: usize) -> Vec<u8> {
         opad[i] ^= k_prime[i];
     }
     let mut inner = Sha256::new();
-    inner.update(ipad);
+    inner.update(ipad.as_slice()); // by-value 는 key 블록 stack 사본을 만듦
     for p in parts {
         inner.update(p);
     }
     let inner_h = inner.finalize();
     let mut outer = Sha256::new();
-    outer.update(opad);
+    outer.update(opad.as_slice());
     outer.update(inner_h);
+    // K' = SK.prf 를 담은 stack 버퍼 — 사용 후 즉시 zeroize (REVIEW R-14).
+    k_prime.zeroize();
+    ipad.zeroize();
+    opad.zeroize();
     outer.finalize()[..n].to_vec()
 }
 
@@ -99,14 +107,18 @@ fn hmac_sha512_trunc(key: &[u8], parts: &[&[u8]], n: usize) -> Vec<u8> {
         opad[i] ^= k_prime[i];
     }
     let mut inner = Sha512::new();
-    inner.update(ipad);
+    inner.update(ipad.as_slice()); // by-value 는 key 블록 stack 사본을 만듦
     for p in parts {
         inner.update(p);
     }
     let inner_h = inner.finalize();
     let mut outer = Sha512::new();
-    outer.update(opad);
+    outer.update(opad.as_slice());
     outer.update(inner_h);
+    // K' = SK.prf 를 담은 stack 버퍼 — 사용 후 즉시 zeroize (REVIEW R-14).
+    k_prime.zeroize();
+    ipad.zeroize();
+    opad.zeroize();
     outer.finalize()[..n].to_vec()
 }
 
