@@ -1,19 +1,26 @@
 //! Modular arithmetic over a 64-bit prime `q`.
 //!
-//! 본 단계 — `u128` 기반 보수적 구현. q < 2^62 가정으로 `a * b < 2^124 < 2^128` 안전.
+//! 본 단계 — `u128` 기반 보수적 구현. **q < 2^62 를 `Modulus::new` 가 강제**:
+//! - `add` 의 `a + b` 와 NTT butterfly 의 `u + q − v` 는 `< 2q` → q ≥ 2^63 이면 u64 overflow
+//!   (release 에서는 조용히 wrap — REVIEW R-01 에서 실측).
+//! - 2^62 로 잡아 향후 Harvey lazy butterfly 의 `[0, 4q)` 범위까지 여유 확보 (SEAL 도 60-bit 상한).
 //! NTT butterfly hot path 의 perf 최적화 (Barrett / Montgomery / lazy) 는 Phase 11 후속.
 
 /// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q).
 #[derive(Clone, Copy, Debug)]
 pub struct Modulus {
-    /// 소수 q. `q < 2^62` 권장 (Barrett 가능 한도).
+    /// 소수 q, `2 ≤ q < 2^62` (생성 시 검사).
     pub q: u64,
 }
 
 impl Modulus {
-    /// Modulus 생성. `q ≥ 2` assert.
+    /// 허용되는 modulus 상한 (exclusive).
+    pub const MAX_Q: u64 = 1 << 62;
+
+    /// Modulus 생성. `2 ≤ q < 2^62` assert.
     pub const fn new(q: u64) -> Self {
         assert!(q >= 2, "modulus must be ≥ 2");
+        assert!(q < Self::MAX_Q, "modulus must be < 2^62 (add / NTT butterfly overflow headroom)");
         Self { q }
     }
 
@@ -70,6 +77,21 @@ mod tests {
     const Q_SMALL: u64 = 7681; // n=4 NTT 친화 prime
     // 50-bit prime ≡ 1 (mod 2^14). ⚠️ 이전 값 0x3FFFFFFFFA001 은 합성수였음 (REVIEW R-03).
     const Q_LARGE: u64 = 0x3FFFFFFFFC001;
+
+    #[test]
+    #[should_panic(expected = "modulus must be < 2^62")]
+    fn rejects_modulus_at_or_above_2_62() {
+        // 2^64 − 59 (최대 64-bit prime): 이전엔 add(q−1, q−1) 이 release 에서 조용히 wrap.
+        let _ = Modulus::new(0xFFFF_FFFF_FFFF_FFC5);
+    }
+
+    #[test]
+    fn accepts_largest_allowed_modulus_and_add_is_exact() {
+        let q = Modulus::MAX_Q - 57; // 2^62 − 57 (prime)
+        let m = Modulus::new(q);
+        assert_eq!(m.add(q - 1, q - 1), q - 2);
+        assert_eq!(m.sub(0, q - 1), 1);
+    }
 
     #[test]
     fn add_no_overflow() {
