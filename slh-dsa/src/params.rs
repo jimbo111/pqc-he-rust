@@ -1,6 +1,6 @@
 //! FIPS 205 Table 2 — 12 parameter set 정의.
 //!
-//! Trait-based associated const 패턴 — zero runtime cost, no_std 호환.
+//! Trait-based associated const 패턴 — zero runtime cost.
 //!
 //! 명명 컨벤션: `SlhDsa<Hash><Level><Speed>` — `Hash` ∈ {Shake, Sha2}, `Level` ∈ {128, 192, 256}, `Speed` ∈ {s, f}.
 

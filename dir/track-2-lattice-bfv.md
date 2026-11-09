@@ -7,7 +7,7 @@
 
 **Architecture:** Modular leveled FHE. `lattice-math` 는 BFV 외에도 향후 CKKS/BGV/Falcon 등이 공유 사용 가능한 foundation. `bfv` 는 HPS RNS variant (SEAL v4 + OpenFHE default) — BEHZ 변종은 stretch.
 
-**Tech Stack:** Rust 2021, `no_std` 가능, `zeroize`, `subtle` (CT-eq), `rand_chacha` v0.3 (deterministic test RNG), `rayon` (optional parallel batch NTT). 외부 cross-test (feature-gated): `cc` crate + Microsoft SEAL 4.3.2 (from-source with `SEAL_BUILD_SEAL_C=ON`).
+**Tech Stack:** Rust 2021, std (no_std 미지원 — 결정 B10; `alloc` 만 쓰도록 작성돼 있어 나중에 전환 가능), `zeroize`, `subtle` (CT-eq), `rand_chacha` v0.3 (deterministic test RNG), `rayon` (optional parallel batch NTT). 외부 cross-test (feature-gated): `cc` crate + Microsoft SEAL 4.3.2 (from-source with `SEAL_BUILD_SEAL_C=ON`).
 
 **KCMVP boundary 상태:** 본 crate 는 boundary **외부** (HE 는 검증대상 아님). `/crypto-module` root 가 의존하지 않음.
 

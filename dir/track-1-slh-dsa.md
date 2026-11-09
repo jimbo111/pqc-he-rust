@@ -7,7 +7,7 @@
 
 **Architecture:** Hash-based stateless signature (XMSS hypertree + FORS few-time signature + WOTS+ one-time signature). 격자가 없으므로 lattice-math 의존 없음 → Track 2 와 독립. SHA-2 / SHAKE256 만 의존 (RustCrypto `sha2`/`sha3` 또는 자체 구현).
 
-**Tech Stack:** Rust 2021 edition, `no_std` 가능, `zeroize` (CSP), `sha2` v0.10, `sha3` v0.10 (SHAKE256), `subtle` v2.5 (CT-eq), feature-gated `oqs-sys` v0.11 (raw FFI, system liboqs 0.15.0).
+**Tech Stack:** Rust 2021 edition, std (no_std 미지원 — 결정 B10), `zeroize` (CSP), `sha2` v0.10, `sha3` v0.10 (SHAKE256), `subtle` v2.5 (CT-eq), feature-gated `oqs-sys` v0.11 (raw FFI, system liboqs 0.15.0).
 
 **KCMVP boundary 상태:** 본 crate 는 **boundary 외부**. `/crypto-module` root 가 절대 의존하지 않음. NCSC 가 SLH-DSA 를 검증대상 등재 시 root 통합 절차는 별도 진행.
 
@@ -70,7 +70,7 @@ NIST KAT 은 단일 `3n`-byte RBG 호출 후 sequential split: `SK.seed || SK.pr
 
 | 카테고리 | 선택 | 정당성 |
 |---|---|---|
-| Hash | RustCrypto `sha2` 0.10, `sha3` 0.10 | 감사 이력 + CT for fixed-length input + no_std |
+| Hash | RustCrypto `sha2` 0.10, `sha3` 0.10 | 감사 이력 + CT for fixed-length input |
 | Zeroize | `zeroize` 1.8 | crypto-module 본체와 동일 |
 | CT compare | `subtle` 2.5 | tag/leaf 비교 |
 | 외부 oracle | `oqs-sys` 0.11 (feature-gated) | system liboqs 0.15.0 직접 link — `oqs` safe-wrapper 는 아직 0.13 lag |
@@ -162,7 +162,7 @@ required-features = ["liboqs-interop"]
 
 ```rust
 //! FIPS 205 Table 2 — 12 parameter sets.
-//! Trait-based associated const 패턴 (no_std + zero-cost).
+//! Trait-based associated const 패턴 (zero-cost).
 
 pub trait SlhParam {
     /// 보안 파라미터 / hash 출력 길이 (bytes)
