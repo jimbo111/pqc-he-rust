@@ -141,3 +141,41 @@ fn empty_ctx_different_from_nonempty_ctx_signature() {
         b"msg", b"", &sig_with_ctx, &pk[..16], pk_root
     ));
 }
+
+// === REVIEW R-05: 입력 길이 검사가 release 에서도 동작해야 함 ===
+
+#[test]
+#[should_panic(expected = "SK.seed must be N bytes")]
+fn keygen_rejects_short_sk_seed() {
+    // 이전엔 release 에서 63-byte SK 를 반환했다.
+    let _ = slh_keygen_internal::<ShakeHash<16>, SlhDsaShake128f>(&[1u8; 15], &[2u8; 16], &[3u8; 16]);
+}
+
+#[test]
+#[should_panic(expected = "addrnd (opt_rand) must be N bytes")]
+fn sign_rejects_wrong_length_addrnd() {
+    let (sk, pk) = keys();
+    let _ = slh_sign_internal::<ShakeHash<16>, SlhDsaShake128f>(
+        b"msg", &sk[..16], &sk[16..32], &sk[32..48], &pk[16..], Some(&[0u8; 3]),
+    );
+}
+
+#[test]
+#[should_panic(expected = "PK.root must be N bytes")]
+fn sign_rejects_wrong_length_pk_root() {
+    let (sk, _) = keys();
+    let _ = slh_sign_internal::<ShakeHash<16>, SlhDsaShake128f>(
+        b"msg", &sk[..16], &sk[16..32], &sk[32..48], &sk[48..63], None,
+    );
+}
+
+#[test]
+fn verify_returns_false_on_wrong_length_public_key() {
+    let (sk, pk) = keys();
+    let sig = slh_sign_internal::<ShakeHash<16>, SlhDsaShake128f>(
+        b"msg", &sk[..16], &sk[16..32], &sk[32..48], &pk[16..], None,
+    );
+    assert!(!slh_verify_internal::<ShakeHash<16>, SlhDsaShake128f>(b"msg", &sig, &pk[..15], &pk[16..]));
+    assert!(!slh_verify_internal::<ShakeHash<16>, SlhDsaShake128f>(b"msg", &sig, &pk[..16], &pk[16..31]));
+    assert!(slh_verify_internal::<ShakeHash<16>, SlhDsaShake128f>(b"msg", &sig, &pk[..16], &pk[16..]));
+}

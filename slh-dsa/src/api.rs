@@ -43,9 +43,10 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    debug_assert_eq!(sk_seed.len(), P::N);
-    debug_assert_eq!(sk_prf.len(), P::N);
-    debug_assert_eq!(pk_seed.len(), P::N);
+    // release 에서도 검사 — 이전 debug_assert 는 15-byte seed 로 63-byte SK 를 조용히 만들었다 (REVIEW R-05).
+    assert_eq!(sk_seed.len(), P::N, "SK.seed must be N bytes");
+    assert_eq!(sk_prf.len(), P::N, "SK.prf must be N bytes");
+    assert_eq!(pk_seed.len(), P::N, "PK.seed must be N bytes");
 
     // PK.root = xmss_node 의 top-layer single tree root.
     let mut adrs = Adrs::new();
@@ -83,6 +84,14 @@ where
     H: HashFns,
     P: SlhParam,
 {
+    assert_eq!(sk_seed.len(), P::N, "SK.seed must be N bytes");
+    assert_eq!(sk_prf.len(), P::N, "SK.prf must be N bytes");
+    assert_eq!(pk_seed.len(), P::N, "PK.seed must be N bytes");
+    assert_eq!(pk_root.len(), P::N, "PK.root must be N bytes");
+    if let Some(r) = addrnd {
+        // FIPS 205 Alg 19: opt_rand ∈ B^n. 다른 길이도 서명/검증은 "성공" 하지만 비표준 R 이 됨.
+        assert_eq!(r.len(), P::N, "addrnd (opt_rand) must be N bytes");
+    }
     let opt_rand: &[u8] = addrnd.unwrap_or(pk_seed);
 
     // R = PRF_msg(SK.prf, opt_rand, M)
@@ -122,7 +131,8 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    if sig.len() != P::sig_bytes() {
+    // 검증은 공격자 입력을 받으므로 panic 대신 false (잘못된 길이의 공개키 포함).
+    if sig.len() != P::sig_bytes() || pk_seed.len() != P::N || pk_root.len() != P::N {
         return false;
     }
 
