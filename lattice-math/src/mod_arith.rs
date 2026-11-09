@@ -1,17 +1,43 @@
 //! Modular arithmetic over a 64-bit prime `q`.
 //!
-//! 본 단계 — `u128` 기반 보수적 구현. **q < 2^62 를 `Modulus::new` 가 강제**:
-//! - `add` 의 `a + b` 와 NTT butterfly 의 `u + q − v` 는 `< 2q` → q ≥ 2^63 이면 u64 overflow
-//!   (release 에서는 조용히 wrap — REVIEW R-01 에서 실측).
-//! - 2^62 로 잡아 향후 Harvey lazy butterfly 의 `[0, 4q)` 범위까지 여유 확보 (SEAL 도 60-bit 상한).
+//! **q < 2^62 를 `Modulus::new` 가 강제**:
+//! - `add` 의 `a + b` 와 Barrett 보정 전 값 (`< 3q`), NTT Harvey lazy butterfly 의 `[0, 4q)` 가 u64 에
+//!   들어가야 한다 (q ≥ 2^63 이면 release 에서 조용히 wrap — REVIEW R-01 에서 실측). SEAL 도 60-bit 상한.
 //!
-//! NTT butterfly hot path 의 perf 최적화 (Barrett / Montgomery / lazy) 는 Phase 11 후속.
+//! # 구현 (REVIEW R-27, 결정 B6/B7)
+//!
+//! - [`Modulus::mul`] / [`Modulus::reduce_u128`]: **Barrett** — `μ = ⌊(2^128 − 1)/q⌋` 를 미리 계산해
+//!   몫을 곱셈 4 번으로 추정, 오차 ≤ 2 를 branchless 감산 2 회로 보정. 이전의 u128 `%`
+//!   (소프트웨어 128-bit 나눗셈) 를 제거. **입력 범위 제약 없음** (모든 u64 × u64) — 이전 `%` 판과
+//!   같은 계약이라 미정규화 입력을 넘기는 caller 가 조용히 틀릴 일이 없다.
+//! - [`Modulus::mul_shoup`]: 한쪽이 고정된 상수 `w` (NTT twiddle, `N⁻¹` 등) 일 때
+//!   `w' = ⌊w·2^64/q⌋` 를 미리 계산하면 곱셈 2 번 + 보정 1 회 (Shoup / Harvey).
+//! - `add` / `sub` / `neg` / 최종 보정은 **branchless mask** (`x − (q & mask)`) — secret 계수의
+//!   값에 따라 분기하지 않는다 (REVIEW R-09). 컴파일러 수준의 CT 보장은 아니며 (Rust 에 CT
+//!   intrinsic 없음), 분기를 코드에 쓰지 않는 것까지가 범위.
+//! - `pow` / `inv` 는 공개값 (ψ, N, CRT 상수) 전용 — variable-time.
 
-/// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q).
+/// `x ≥ y` 이면 all-ones, 아니면 0 (분기 없음).
+#[inline(always)]
+const fn ge_mask(x: u64, y: u64) -> u64 {
+    ((x >= y) as u64).wrapping_neg()
+}
+
+/// `[0, 2q)` → `[0, q)` 보정 1 회 (branchless).
+#[inline(always)]
+const fn csub(x: u64, q: u64) -> u64 {
+    x.wrapping_sub(q & ge_mask(x, q))
+}
+
+/// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q) (lazy 변종 제외).
 #[derive(Clone, Copy, Debug)]
 pub struct Modulus {
     /// 소수 q, `2 ≤ q < 2^62` (생성 시 검사).
     pub q: u64,
+    /// Barrett 상수 `μ = ⌊(2^128 − 1)/q⌋` 의 상위 64 bit.
+    mu_hi: u64,
+    /// Barrett 상수의 하위 64 bit.
+    mu_lo: u64,
 }
 
 impl Modulus {
@@ -22,26 +48,67 @@ impl Modulus {
     pub const fn new(q: u64) -> Self {
         assert!(q >= 2, "modulus must be ≥ 2");
         assert!(q < Self::MAX_Q, "modulus must be < 2^62 (add / NTT butterfly overflow headroom)");
-        Self { q }
+        let mu = u128::MAX / q as u128;
+        Self { q, mu_hi: (mu >> 64) as u64, mu_lo: mu as u64 }
     }
 
-    /// `a + b mod q`. 입력은 [0, q) 범위 가정.
+    /// `x mod q` for **any** `x < 2^128` — Barrett, 나눗셈 없음.
+    ///
+    /// `q̂ = ⌊x·μ / 2^128⌋` 를 정확히 (256-bit 곱의 상위 절반) 계산하면
+    /// `x/q − 3 < q̂ ≤ x/q` 이므로 `r = x − q̂·q ∈ [0, 3q)` → 보정 2 회.
+    #[inline]
+    pub fn reduce_u128(&self, x: u128) -> u64 {
+        const LO: u128 = u64::MAX as u128;
+        let (x1, x0) = ((x >> 64) as u64, x as u64);
+        let (m1, m0) = (self.mu_hi as u128, self.mu_lo as u128);
+        let x0m0_hi = (x0 as u128 * m0) >> 64;
+        let x1m0 = x1 as u128 * m0;
+        let x0m1 = x0 as u128 * m1;
+        let mid = x0m0_hi + (x1m0 & LO) + (x0m1 & LO); // < 3·2^64
+        let q_hat = x1 as u128 * m1 + (x1m0 >> 64) + (x0m1 >> 64) + (mid >> 64);
+        // 진짜 나머지 < 3q < 2^64 → wrapping 연산의 하위 64 bit 가 정확한 값.
+        let r = (x as u64).wrapping_sub((q_hat as u64).wrapping_mul(self.q));
+        csub(csub(r, self.q), self.q)
+    }
+
+    /// `a + b mod q`. 입력은 [0, q) 범위 가정. branchless.
     #[inline]
     pub fn add(&self, a: u64, b: u64) -> u64 {
-        let s = a + b;
-        if s >= self.q { s - self.q } else { s }
+        csub(a + b, self.q)
     }
 
-    /// `a - b mod q`.
+    /// `a - b mod q`. 입력은 [0, q) 범위 가정. branchless.
     #[inline]
     pub fn sub(&self, a: u64, b: u64) -> u64 {
-        if a >= b { a - b } else { self.q - b + a }
+        a.wrapping_sub(b).wrapping_add(self.q & ((a < b) as u64).wrapping_neg())
     }
 
-    /// `a * b mod q`. u128 중간값.
+    /// `a * b mod q` — 임의의 u64 입력 허용 (Barrett, [`Self::reduce_u128`]).
     #[inline]
     pub fn mul(&self, a: u64, b: u64) -> u64 {
-        ((a as u128).wrapping_mul(b as u128) % self.q as u128) as u64
+        self.reduce_u128(a as u128 * b as u128)
+    }
+
+    /// Shoup 상수 `w' = ⌊w·2^64 / q⌋` (`w < q`). [`Self::mul_shoup`] 와 짝.
+    #[inline]
+    pub fn shoup(&self, w: u64) -> u64 {
+        debug_assert!(w < self.q);
+        (((w as u128) << 64) / self.q as u128) as u64
+    }
+
+    /// `x · w mod q` 를 `[0, 2q)` 로 (lazy). `w < q`, `w_shoup = self.shoup(w)`, **x 는 임의의 u64**.
+    ///
+    /// `q̂ = ⌊x·w'/2^64⌋` 는 `⌊x·w/q⌋` 보다 최대 1 작다 → `x·w − q̂·q ∈ [0, 2q)` (Harvey 2014, Lemma 2).
+    #[inline]
+    pub fn mul_shoup_lazy(&self, x: u64, w: u64, w_shoup: u64) -> u64 {
+        let q_hat = ((x as u128 * w_shoup as u128) >> 64) as u64;
+        x.wrapping_mul(w).wrapping_sub(q_hat.wrapping_mul(self.q))
+    }
+
+    /// `x · w mod q` ∈ [0, q) — Shoup. 조건은 [`Self::mul_shoup_lazy`] 와 같다.
+    #[inline]
+    pub fn mul_shoup(&self, x: u64, w: u64, w_shoup: u64) -> u64 {
+        csub(self.mul_shoup_lazy(x, w, w_shoup), self.q)
     }
 
     /// `base^exp mod q` (square-and-multiply, NOT constant-time in exp).
@@ -75,10 +142,10 @@ impl Modulus {
         old_s.rem_euclid(self.q as i128) as u64
     }
 
-    /// `-a mod q`.
+    /// `-a mod q` (a ∈ [0, q)). branchless.
     #[inline]
     pub fn neg(&self, a: u64) -> u64 {
-        if a == 0 { 0 } else { self.q - a }
+        (self.q - a) & ((a != 0) as u64).wrapping_neg()
     }
 }
 
@@ -200,6 +267,61 @@ mod tests {
             let b = (seed >> 17) % Q_SMALL;
             let expected = ((a as u128 * b as u128) % Q_SMALL as u128) as u64;
             assert_eq!(m.mul(a, b), expected);
+        }
+    }
+
+    /// Barrett: 경계값 + 임의 u128 (q 작은 것 / 2^62 근처 / 2) — 이전 `%` 와 bit-exact.
+    #[test]
+    fn barrett_reduce_matches_rem_for_all_u128() {
+        let mut seed = 0x0123_4567_89AB_CDEFu64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed
+        };
+        for &q in &[2u64, 3, Q_SMALL, Q_LARGE, 0xFFFFEE001, Modulus::MAX_Q - 57] {
+            let m = Modulus::new(q);
+            let edges = [0u128, 1, q as u128 - 1, q as u128, (q as u128) * (q as u128) - 1, u128::MAX, u128::MAX - 1, 1u128 << 127];
+            for &x in &edges {
+                assert_eq!(m.reduce_u128(x) as u128, x % q as u128, "q={q} x={x}");
+            }
+            for _ in 0..20_000 {
+                let x = ((next() as u128) << 64) | next() as u128;
+                assert_eq!(m.reduce_u128(x) as u128, x % q as u128, "q={q} x={x}");
+                let (a, b) = (next(), next()); // 미정규화 u64 입력도 허용 (이전 계약 유지)
+                assert_eq!(m.mul(a, b) as u128, (a as u128 * b as u128) % q as u128);
+            }
+        }
+    }
+
+    #[test]
+    fn shoup_matches_mul_for_any_u64_x() {
+        let mut seed = 0xFEED_FACE_u64;
+        for &q in &[3u64, Q_SMALL, Q_LARGE, Modulus::MAX_Q - 57] {
+            let m = Modulus::new(q);
+            for _ in 0..2_000 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let w = seed % q;
+                let ws = m.shoup(w);
+                for x in [0u64, 1, q - 1, 4 * q - 1, u64::MAX, seed.rotate_left(17)] {
+                    let lazy = m.mul_shoup_lazy(x, w, ws);
+                    assert!(lazy < 2 * q, "lazy range q={q} x={x} w={w}");
+                    assert_eq!(m.mul_shoup(x, w, ws), m.mul(x, w), "q={q} x={x} w={w}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn branchless_add_sub_neg_exhaustive_small_q() {
+        for q in [2u64, 3, 17] {
+            let m = Modulus::new(q);
+            for a in 0..q {
+                assert_eq!(m.neg(a), (q - a) % q);
+                for b in 0..q {
+                    assert_eq!(m.add(a, b), (a + b) % q);
+                    assert_eq!(m.sub(a, b), (a + q - b) % q);
+                }
+            }
         }
     }
 

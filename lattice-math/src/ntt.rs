@@ -7,6 +7,17 @@
 //! - `ψ^N ≡ -1 (mod q)` — verify when building tables.
 //! - 결과 array 는 bit-reversed order (실제 사용은 pointwise mul + INTT 후 정상화).
 //! - INTT 의 final `1/N` 스칼라 곱은 normalize 단계.
+//!
+//! # Lazy reduction (REVIEW R-27, 결정 B6)
+//!
+//! twiddle 마다 Shoup 상수 `w' = ⌊w·2^64/q⌋` 를 저장하고 butterfly 는 나눗셈·분기 없이:
+//! - forward (CT): 값은 `[0, 4q)` 에 머문다. `X ← X mod 2q` (보정 1 회), `T = W·Y ∈ [0, 2q)` (Shoup lazy),
+//!   `X' = X + T`, `Y' = X − T + 2q`. 마지막에 `[0, 4q) → [0, q)`.
+//! - inverse (GS): 값은 `[0, 2q)`. `X' = (X + Y) mod 2q`, `Y' = W·(X − Y + 2q) ∈ [0, 2q)`.
+//!   마지막 `N⁻¹` 곱 (Shoup) 에서 `[0, q)` 로.
+//!
+//! `4q < 2^64` 이 필요 → `Modulus::new` 의 q < 2^62 (R-01). 입력은 `[0, q)`, 출력도 `[0, q)` —
+//! 외부 계약은 이전 strict 판과 같다 (bit-exact, 테스트 `lazy_ntt_matches_strict_reference`).
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -28,6 +39,12 @@ pub struct NttTables {
     pub psi_inv_powers: Vec<u64>,
     /// `N^{-1} mod q` (INTT 후 final 스케일).
     pub n_inv: u64,
+    /// `psi_powers` 의 Shoup 상수.
+    psi_powers_shoup: Vec<u64>,
+    /// `psi_inv_powers` 의 Shoup 상수.
+    psi_inv_powers_shoup: Vec<u64>,
+    /// `n_inv` 의 Shoup 상수.
+    n_inv_shoup: u64,
 }
 
 impl NttTables {
@@ -57,62 +74,84 @@ impl NttTables {
         }
 
         let n_inv = m.inv(n as u64);
-        Self { n, modulus: m, psi_powers, psi_inv_powers, n_inv }
+        let psi_powers_shoup = psi_powers.iter().map(|&w| m.shoup(w)).collect();
+        let psi_inv_powers_shoup = psi_inv_powers.iter().map(|&w| m.shoup(w)).collect();
+        let n_inv_shoup = m.shoup(n_inv);
+        Self {
+            n,
+            modulus: m,
+            psi_powers,
+            psi_inv_powers,
+            n_inv,
+            psi_powers_shoup,
+            psi_inv_powers_shoup,
+            n_inv_shoup,
+        }
     }
 }
 
-/// Forward NTT (Cooley-Tukey, in-place, output in bit-reversed order).
+/// `[0, 2q)` 에서 `2q` 이상이면 빼기 (branchless).
+#[inline(always)]
+fn csub(x: u64, bound: u64) -> u64 {
+    x.wrapping_sub(bound & ((x >= bound) as u64).wrapping_neg())
+}
+
+/// Forward NTT (Cooley-Tukey, in-place, output in bit-reversed order). 입력·출력 ∈ [0, q).
 pub fn ntt_forward(a: &mut [u64], tab: &NttTables) {
     assert_eq!(a.len(), tab.n);
     let q = tab.modulus.q;
+    let two_q = 2 * q;
     let m = &tab.modulus;
 
     let mut t = tab.n / 2;
     let mut len = 1;
     while t >= 1 {
-        let mut k = 0;
         for i in 0..len {
-            let zeta = tab.psi_powers[len + i];
-            for j in k..(k + t) {
-                let u = a[j];
-                let v = m.mul(a[j + t], zeta);
-                a[j] = (u + v) % q;          // safe: u, v < q
-                a[j + t] = (u + q - v) % q;  // u - v mod q
+            let (w, w_shoup) = (tab.psi_powers[len + i], tab.psi_powers_shoup[len + i]);
+            let k = 2 * i * t;
+            let (lo, hi) = a[k..k + 2 * t].split_at_mut(t);
+            for (x, y) in lo.iter_mut().zip(hi.iter_mut()) {
+                let u = csub(*x, two_q); // [0, 4q) → [0, 2q)
+                let v = m.mul_shoup_lazy(*y, w, w_shoup); // [0, 2q)
+                *x = u + v; // [0, 4q)
+                *y = u + two_q - v; // (0, 4q)
             }
-            k += 2 * t;
         }
         len *= 2;
         t /= 2;
     }
+    for c in a.iter_mut() {
+        *c = csub(csub(*c, two_q), q);
+    }
 }
 
-/// Inverse NTT (Gentleman-Sande, in-place, output in natural order + final n_inv 곱).
+/// Inverse NTT (Gentleman-Sande, in-place, output in natural order + final n_inv 곱). 입력·출력 ∈ [0, q).
 pub fn ntt_inverse(a: &mut [u64], tab: &NttTables) {
     assert_eq!(a.len(), tab.n);
     let q = tab.modulus.q;
+    let two_q = 2 * q;
     let m = &tab.modulus;
 
     let mut t = 1;
     let mut len = tab.n / 2;
     while len >= 1 {
-        let mut k = 0;
         for i in 0..len {
-            let zeta = tab.psi_inv_powers[len + i];
-            for j in k..(k + t) {
-                let u = a[j];
-                let v = a[j + t];
-                a[j] = (u + v) % q;
-                a[j + t] = m.mul((u + q - v) % q, zeta);
+            let (w, w_shoup) = (tab.psi_inv_powers[len + i], tab.psi_inv_powers_shoup[len + i]);
+            let k = 2 * i * t;
+            let (lo, hi) = a[k..k + 2 * t].split_at_mut(t);
+            for (x, y) in lo.iter_mut().zip(hi.iter_mut()) {
+                let (u, v) = (*x, *y); // [0, 2q)
+                *x = csub(u + v, two_q);
+                *y = m.mul_shoup_lazy(u + two_q - v, w, w_shoup);
             }
-            k += 2 * t;
         }
         t *= 2;
         len /= 2;
     }
 
-    // Final 1/N normalization.
+    // Final 1/N normalization → [0, q).
     for c in a.iter_mut() {
-        *c = m.mul(*c, tab.n_inv);
+        *c = m.mul_shoup(*c, tab.n_inv, tab.n_inv_shoup);
     }
 }
 
@@ -132,6 +171,60 @@ mod tests {
     use super::*;
     use crate::poly::Poly;
     use crate::primes::{find_primitive_2n_root, TOY_N4_PSI, TOY_N4_Q};
+
+    /// 이전 strict 판 (butterfly 마다 `% q`) — lazy 판과 bit-exact 비교용.
+    fn ntt_forward_strict(a: &mut [u64], tab: &NttTables) {
+        let (q, m) = (tab.modulus.q, &tab.modulus);
+        let (mut t, mut len) = (tab.n / 2, 1);
+        while t >= 1 {
+            let mut k = 0;
+            for i in 0..len {
+                let zeta = tab.psi_powers[len + i];
+                for j in k..(k + t) {
+                    let (u, v) = (a[j], m.mul(a[j + t], zeta));
+                    a[j] = (u + v) % q;
+                    a[j + t] = (u + q - v) % q;
+                }
+                k += 2 * t;
+            }
+            len *= 2;
+            t /= 2;
+        }
+    }
+
+    #[test]
+    fn lazy_ntt_matches_strict_reference() {
+        // 2^62 바로 아래의 NTT-friendly prime 에서 [0, 4q) 범위가 u64 를 넘지 않는지까지 확인.
+        let n = 1024usize;
+        let step = 2 * n as u64;
+        let mut q = (Modulus::MAX_Q - 1) / step * step + 1;
+        while !crate::primes::is_prime_u64(q) {
+            q -= step;
+        }
+        for &q in &[q, 0xFFFFEE001u64, 12289] {
+            let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
+            let mut seed = q;
+            for case in 0..4 {
+                let orig: Vec<u64> = (0..n)
+                    .map(|i| match case {
+                        0 => q - 1, // 최댓값만
+                        1 => if i % 2 == 0 { q - 1 } else { 0 },
+                        _ => {
+                            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                            seed % q
+                        }
+                    })
+                    .collect();
+                let (mut lazy, mut strict) = (orig.clone(), orig.clone());
+                ntt_forward(&mut lazy, &tab);
+                ntt_forward_strict(&mut strict, &tab);
+                assert_eq!(lazy, strict, "forward q={q} case={case}");
+                assert!(lazy.iter().all(|&c| c < q));
+                ntt_inverse(&mut lazy, &tab);
+                assert_eq!(lazy, orig, "round trip q={q} case={case}");
+            }
+        }
+    }
 
     fn toy_tables() -> NttTables {
         NttTables::build(4, TOY_N4_Q, TOY_N4_PSI)

@@ -2,7 +2,7 @@
 //!
 //! Samplers: uniform (rejection), ternary fixed-HW (Fisher-Yates, **variable-time**),
 //! CBD(η) Gaussian 근사 (per-sample constant-time). CDT discrete Gaussian 은 미구현.
-//! `Modulus` 산술은 u128 `%` 기반 — Barrett/Montgomery lazy reduction 미적용 (perf 후속).
+//! `Modulus` 산술은 Barrett (일반 곱) + Shoup (고정 상수 곱) + branchless 보정; NTT 는 Harvey lazy butterfly.
 //!
 //! Track 2 (BFV) 의 기반 crate. CKKS / Falcon 등 다른 lattice scheme 으로 재사용 설계.
 //!
