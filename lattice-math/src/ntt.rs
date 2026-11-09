@@ -35,6 +35,9 @@ impl NttTables {
     pub fn build(n: usize, q: u64, psi: u64) -> Self {
         assert!(n.is_power_of_two(), "N must be power of 2");
         assert!(n >= 2, "N must be ≥ 2");
+        // q 소수 + 2N | q−1 이어야 ψ^N ≡ −1 검사가 "primitive 2N-th root" 를 보장 (REVIEW R-02).
+        assert!(crate::primes::is_prime_u64(q), "NTT modulus q = {q} is not prime");
+        assert_eq!((q - 1) % (2 * n as u64), 0, "q = {q}: 2N = {} must divide q − 1", 2 * n);
         let m = Modulus::new(q);
         // ψ^N ≡ -1 (mod q) 검증.
         assert_eq!(
@@ -140,6 +143,13 @@ mod tests {
         assert_eq!(tab.n, 4);
         assert_eq!(tab.modulus.q, TOY_N4_Q);
         assert_eq!(tab.psi_powers.len(), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not prime")]
+    fn build_rejects_composite_modulus() {
+        // 697 = 17·41 ≡ 1 (mod 8), ψ = 161 은 ψ^4 ≡ −1 을 만족 — 이전엔 통과 후 round-trip 이 틀렸음.
+        let _ = NttTables::build(4, 697, 161);
     }
 
     #[test]

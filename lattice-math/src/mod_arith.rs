@@ -4,6 +4,7 @@
 //! - `add` 의 `a + b` 와 NTT butterfly 의 `u + q − v` 는 `< 2q` → q ≥ 2^63 이면 u64 overflow
 //!   (release 에서는 조용히 wrap — REVIEW R-01 에서 실측).
 //! - 2^62 로 잡아 향후 Harvey lazy butterfly 의 `[0, 4q)` 범위까지 여유 확보 (SEAL 도 60-bit 상한).
+//!
 //! NTT butterfly hot path 의 perf 최적화 (Barrett / Montgomery / lazy) 는 Phase 11 후속.
 
 /// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q).
@@ -57,10 +58,21 @@ impl Modulus {
         result
     }
 
-    /// `a^{-1} mod q` (Fermat: `a^(q-2)`, only valid for prime q + gcd(a, q) = 1).
+    /// `a^{-1} mod q` — extended Euclid. `gcd(a, q) ≠ 1` 이면 panic.
+    ///
+    /// 이전의 Fermat (`a^(q−2)`) 은 q 가 합성수면 **조용히 틀린 값**을 냈다 (REVIEW R-02).
+    /// Euclid 는 q 소수 여부와 무관하게 정확하고, 역원이 없으면 반드시 실패한다.
     pub fn inv(&self, a: u64) -> u64 {
-        assert!(a != 0, "0 has no modular inverse");
-        self.pow(a, self.q - 2)
+        let a = a % self.q;
+        let (mut old_r, mut r) = (a as i128, self.q as i128);
+        let (mut old_s, mut s) = (1i128, 0i128);
+        while r != 0 {
+            let quot = old_r / r;
+            (old_r, r) = (r, old_r - quot * r);
+            (old_s, s) = (s, old_s - quot * s);
+        }
+        assert!(old_r == 1, "{a} has no inverse mod {} (gcd = {old_r})", self.q);
+        old_s.rem_euclid(self.q as i128) as u64
     }
 
     /// `-a mod q`.
@@ -146,6 +158,27 @@ mod tests {
             let a_inv = m.inv(a);
             assert_eq!(m.mul(a, a_inv), 1, "inv({}) failed", a);
         }
+    }
+
+    #[test]
+    fn inverse_on_composite_modulus_is_exact_or_panics() {
+        // 697 = 17·41. Fermat 은 여기서 틀린 값을 냈다; Euclid 는 정확.
+        let m = Modulus::new(697);
+        for a in [2u64, 3, 100, 696] {
+            assert_eq!(m.mul(a, m.inv(a)), 1, "inv({a}) mod 697");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "has no inverse")]
+    fn inverse_of_non_unit_panics() {
+        let _ = Modulus::new(697).inv(17);
+    }
+
+    #[test]
+    #[should_panic(expected = "has no inverse")]
+    fn inverse_of_zero_panics() {
+        let _ = Modulus::new(7681).inv(0);
     }
 
     #[test]

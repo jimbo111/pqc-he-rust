@@ -32,6 +32,10 @@ impl RnsBasis {
     /// Build basis. `∏ primes < 2^127` 필수 (CRT 재구성 시 `acc + term < 2Q` headroom).
     pub fn new(primes: Vec<u64>) -> Self {
         assert!(!primes.is_empty(), "RNS basis needs ≥ 1 prime");
+        for (i, &p) in primes.iter().enumerate() {
+            assert!(crate::primes::is_prime_u64(p), "RNS modulus {p} is not prime");
+            assert!(!primes[..i].contains(&p), "duplicate RNS prime {p}");
+        }
         let q_total: u128 = primes
             .iter()
             .try_fold(1u128, |acc, &p| acc.checked_mul(p as u128))
@@ -107,6 +111,18 @@ mod tests {
     fn small_basis() -> RnsBasis {
         // 3 small NTT-friendly primes (just for arithmetic; pairwise coprime).
         RnsBasis::new(vec![113, 127, 131])
+    }
+
+    #[test]
+    #[should_panic(expected = "is not prime")]
+    fn rejects_composite_modulus() {
+        let _ = RnsBasis::new(vec![15, 7]);
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate RNS prime")]
+    fn rejects_duplicate_prime() {
+        let _ = RnsBasis::new(vec![7, 7]);
     }
 
     #[test]
