@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use lattice_math::ntt::ntt_forward;
 use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw, sample_uniform_poly};
 use rand_core::RngCore;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::params::BfvParams;
 
@@ -36,6 +36,7 @@ pub fn keygen<R: RngCore>(rng: &mut R, params: &BfvParams) -> (SecretKey, Public
     let m = &params.modulus;
 
     // 1. s ← sparse ternary
+    // s_coeff / s_ntt 는 SecretKey 로 이동 (ZeroizeOnDrop) — 별도 Zeroizing 불필요.
     let s_coeff = sample_ternary_hw(rng, n, params.hamming_weight, params.q);
     let mut s_ntt = s_coeff.clone();
     ntt_forward(&mut s_ntt, &params.ntt);
@@ -46,8 +47,9 @@ pub fn keygen<R: RngCore>(rng: &mut R, params: &BfvParams) -> (SecretKey, Public
     ntt_forward(&mut a_ntt, &params.ntt);
 
     // 3. e ← CBD error
-    let e_coeff = sample_cbd_poly(rng, n, params.cbd_eta, params.q);
-    let mut e_ntt = e_coeff.clone();
+    // e 는 s 만큼 민감: b = −a·s + e 이므로 e 를 알면 NTT 도메인에서 s = (e − b)/a.
+    // → drop 시 zeroize (REVIEW R-07).
+    let mut e_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
     ntt_forward(&mut e_ntt, &params.ntt);
 
     // 4. b = -a*s + e (NTT domain pointwise)

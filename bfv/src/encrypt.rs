@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use lattice_math::ntt::ntt_forward;
 use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw};
 use rand_core::RngCore;
+use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
 use crate::keygen::PublicKey;
@@ -26,22 +27,19 @@ pub fn encrypt<R: RngCore>(
     let n = params.n;
     let modulus = &params.modulus;
 
-    // Sample u (ternary), e1, e2 (CBD).
-    let u_coeff = sample_ternary_hw(rng, n, params.hamming_weight, params.q);
-    let e1_coeff = sample_cbd_poly(rng, n, params.cbd_eta, params.q);
-    let e2_coeff = sample_cbd_poly(rng, n, params.cbd_eta, params.q);
-
-    let mut u_ntt = u_coeff.clone();
-    let mut e1_ntt = e1_coeff.clone();
-    let mut e2_ntt = e2_coeff.clone();
+    // Sample u (ternary), e1, e2 (CBD). 모두 ephemeral secret — u 를 알면 이 암호문이 복호화됨
+    // (c0 − b·u − e1 = Δm). Δ·m 은 평문 자체. → 전부 drop 시 zeroize (REVIEW R-07).
+    let mut u_ntt = Zeroizing::new(sample_ternary_hw(rng, n, params.hamming_weight, params.q));
+    let mut e1_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
+    let mut e2_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
     ntt_forward(&mut u_ntt, &params.ntt);
     ntt_forward(&mut e1_ntt, &params.ntt);
     ntt_forward(&mut e2_ntt, &params.ntt);
 
     // Δ * m in NTT domain — first scale plaintext in coeff domain, then NTT.
-    let mut dm_coeff: Vec<u64> = m_coeff.iter().map(|&c| modulus.mul(c, params.delta)).collect();
-    ntt_forward(&mut dm_coeff, &params.ntt);
-    let dm_ntt = dm_coeff;
+    let mut dm_ntt: Zeroizing<Vec<u64>> =
+        Zeroizing::new(m_coeff.iter().map(|&c| modulus.mul(c, params.delta)).collect());
+    ntt_forward(&mut dm_ntt, &params.ntt);
 
     // c0 = b*u + e1 + Δ*m
     let mut c0_ntt = vec![0u64; n];

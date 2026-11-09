@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use lattice_math::rns_poly::RnsPoly;
+use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsSecretKey;
@@ -22,11 +23,12 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
     let basis = &params.basis;
 
     // Σ ct[i] · s^i (NTT domain pointwise).
-    let mut acc_ntt = ct.components[0].clone();
-    let mut s_pow_ntt: RnsPoly = sk.s_ntt.clone();
+    // s^i 사본, c_i·s^i, 누적값 (= Δm + noise) 은 모두 secret → drop 시 zeroize (REVIEW R-07).
+    let mut acc_ntt = Zeroizing::new(ct.components[0].clone());
+    let mut s_pow_ntt: Zeroizing<RnsPoly> = Zeroizing::new(sk.s_ntt.clone());
 
     for i in 1..ct.dim() {
-        let mut term = ct.components[i].clone();
+        let mut term = Zeroizing::new(ct.components[i].clone());
         term.pointwise_mul_assign(&s_pow_ntt, basis);
         acc_ntt.add_assign(&term, basis);
         if i + 1 < ct.dim() {
@@ -39,7 +41,7 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
     m_tilde_rns.ntt_inverse_assign(&params.ntt_tables);
 
     // CRT reconstruct each coefficient to u128 → round.
-    let m_tilde_lifted = m_tilde_rns.to_lifted_u128(basis);
+    let m_tilde_lifted = Zeroizing::new(m_tilde_rns.to_lifted_u128(basis));
     let q = basis.q_total;
     let t = params.t as u128;
     let half_q = q / 2;

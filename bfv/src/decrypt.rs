@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use lattice_math::ntt::ntt_inverse;
+use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
 use crate::keygen::SecretKey;
@@ -14,13 +15,13 @@ pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> 
     assert_eq!(ct.n(), params.n);
     let modulus = &params.modulus;
 
-    // Σ ct[i] · s^i  in NTT domain.
-    let mut acc_ntt: Vec<u64> = ct.components_ntt[0].clone();
-    let mut s_pow_ntt: Vec<u64> = sk.s_ntt.clone(); // s^1
+    // Σ ct[i] · s^i  in NTT domain. s^i 사본과 누적값 (= Δm + noise) 은 secret → drop 시 zeroize.
+    let mut acc_ntt = Zeroizing::new(ct.components_ntt[0].clone());
+    let mut s_pow_ntt = Zeroizing::new(sk.s_ntt.clone()); // s^1
 
     for i in 1..ct.dim() {
         let term = &ct.components_ntt[i];
-        for ((acc, &c), &sp) in acc_ntt.iter_mut().zip(term).zip(&s_pow_ntt) {
+        for ((acc, &c), &sp) in acc_ntt.iter_mut().zip(term).zip(s_pow_ntt.iter()) {
             *acc = modulus.add(*acc, modulus.mul(c, sp));
         }
         // Next power: s^(i+1) = s^i · s. Only compute if needed.

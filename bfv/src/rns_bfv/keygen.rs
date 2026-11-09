@@ -3,7 +3,7 @@
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw, sample_uniform_poly};
 use rand_core::RngCore;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::params::RnsBfvParams;
 
@@ -36,7 +36,7 @@ pub fn keygen<R: RngCore>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, 
     // 1. s ← ternary, sampled mod each prime (same logical coeffs cast per prime).
     // Sample once mod min prime, then represent in each prime's residue.
     let smallest_q = *basis.primes.iter().min().unwrap();
-    let s_canonical = sample_ternary_hw(rng, n, params.hamming_weight, smallest_q);
+    let s_canonical = Zeroizing::new(sample_ternary_hw(rng, n, params.hamming_weight, smallest_q));
     // Convert {0, 1, smallest_q-1} to {0, 1, q_i-1} per prime.
     let mut s_residues = vec![vec![0u64; n]; k];
     for (i, &q) in basis.primes.iter().enumerate() {
@@ -49,7 +49,7 @@ pub fn keygen<R: RngCore>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, 
         }
     }
     let s_coeff = RnsPoly { residues: s_residues };
-    let mut s_ntt = s_coeff.clone();
+    let mut s_ntt = s_coeff.clone(); // s_coeff·s_ntt 는 RnsSecretKey 로 이동 → ZeroizeOnDrop
     s_ntt.ntt_forward_assign(&params.ntt_tables);
 
     // 2. a ← uniform R_Q, per-prime
@@ -62,7 +62,8 @@ pub fn keygen<R: RngCore>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, 
     a_ntt.ntt_forward_assign(&params.ntt_tables);
 
     // 3. e ← CBD error, per-prime
-    let e_canonical = sample_cbd_poly(rng, n, params.cbd_eta, smallest_q);
+    // e 노출 = s 노출 (b = −a·s + e) → canonical·RNS·NTT 형태 모두 drop 시 zeroize (REVIEW R-07).
+    let e_canonical = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, smallest_q));
     let mut e_residues = vec![vec![0u64; n]; k];
     for (i, &q) in basis.primes.iter().enumerate() {
         for j in 0..n {
@@ -75,8 +76,7 @@ pub fn keygen<R: RngCore>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, 
             };
         }
     }
-    let e_coeff = RnsPoly { residues: e_residues };
-    let mut e_ntt = e_coeff;
+    let mut e_ntt = Zeroizing::new(RnsPoly { residues: e_residues });
     e_ntt.ntt_forward_assign(&params.ntt_tables);
 
     // 4. b = -(a*s) + e (per-prime NTT pointwise)

@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use lattice_math::ntt::{ntt_forward, ntt_inverse};
 use lattice_math::sampler::{sample_cbd_poly, sample_uniform_poly};
 use rand_core::RngCore;
+use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
 use crate::keygen::SecretKey;
@@ -44,14 +45,13 @@ pub fn keygen_relin<R: RngCore>(
     let k = (q_bits as usize).div_ceil(base_bits as usize);
 
     // s² in NTT domain.
-    let s2_ntt: Vec<u64> = sk.s_ntt.iter().map(|&s| m.mul(s, s)).collect();
+    let s2_ntt: Zeroizing<Vec<u64>> = Zeroizing::new(sk.s_ntt.iter().map(|&s| m.mul(s, s)).collect());
 
     let mut keys = Vec::with_capacity(k);
     for i in 0..k {
-        let a_coeff = sample_uniform_poly(rng, n, params.q);
-        let e_coeff = sample_cbd_poly(rng, n, params.cbd_eta, params.q);
-        let mut a_ntt = a_coeff;
-        let mut e_ntt = e_coeff;
+        let mut a_ntt = sample_uniform_poly(rng, n, params.q);
+        // e_i 노출 시 rk_i 에서 T^i·s² − a_i·s 를 얻음 → zeroize (REVIEW R-07).
+        let mut e_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
         ntt_forward(&mut a_ntt, &params.ntt);
         ntt_forward(&mut e_ntt, &params.ntt);
 

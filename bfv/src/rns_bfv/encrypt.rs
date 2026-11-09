@@ -3,6 +3,7 @@
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw};
 use rand_core::RngCore;
+use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsPublicKey;
@@ -27,11 +28,12 @@ pub fn encrypt<R: RngCore>(
 
     // u ← ternary, e1, e2 ← CBD — sample once, lift to each prime.
     let smallest_q = *basis.primes.iter().min().unwrap();
-    let u_canonical = sample_ternary_hw(rng, n, params.hamming_weight, smallest_q);
-    let e1_canonical = sample_cbd_poly(rng, n, params.cbd_eta, smallest_q);
-    let e2_canonical = sample_cbd_poly(rng, n, params.cbd_eta, smallest_q);
+    // ephemeral secret (u 노출 → 이 암호문 복호화 가능) → drop 시 zeroize (REVIEW R-07).
+    let u_canonical = Zeroizing::new(sample_ternary_hw(rng, n, params.hamming_weight, smallest_q));
+    let e1_canonical = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, smallest_q));
+    let e2_canonical = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, smallest_q));
 
-    let to_rns = |coeffs: &[u64], is_ternary: bool| -> RnsPoly {
+    let to_rns = |coeffs: &[u64], is_ternary: bool| -> Zeroizing<RnsPoly> {
         let mut residues = vec![vec![0u64; n]; k];
         for (i, &q) in basis.primes.iter().enumerate() {
             for j in 0..n {
@@ -50,7 +52,7 @@ pub fn encrypt<R: RngCore>(
                 };
             }
         }
-        RnsPoly { residues }
+        Zeroizing::new(RnsPoly { residues })
     };
 
     let mut u_ntt = to_rns(&u_canonical, true);
@@ -69,7 +71,7 @@ pub fn encrypt<R: RngCore>(
             dm_residues[i][j] = modulus.mul(m_coeff[j] % q, delta_i);
         }
     }
-    let mut dm_ntt = RnsPoly { residues: dm_residues };
+    let mut dm_ntt = Zeroizing::new(RnsPoly { residues: dm_residues }); // Δ·m = 평문
     dm_ntt.ntt_forward_assign(&params.ntt_tables);
 
     // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 (in NTT)
