@@ -1,10 +1,8 @@
 //! Multi-prime BFV homomorphic ops.
 //!
 //! - HomAdd: trivial RNS pointwise.
-//! - HomMul: lifted-CRT tensor product (limit: `N · Q² < 2^127`).
-//!   SEAL-scale (Q > 2^60) requires HPS — future work.
+//! - HomMul: HPS ([`super::hps`]) — O(k'·N log N), Q 크기 제한 없음 (REVIEW R-22, R-26).
 
-use alloc::vec;
 use alloc::vec::Vec;
 use lattice_math::rns_poly::RnsPoly;
 
@@ -31,96 +29,18 @@ pub fn hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> R
     RnsCiphertext { components: comps }
 }
 
-/// HomMul (2-comp × 2-comp → 3-comp). Uses lifted-CRT tensor.
-/// **Bound**: centered 계수 `|x| ≤ Q/2` → `|d_1| ≤ N·Q²/2`, `t·d_1 + Q/2` 가 i128 에 들어가야 함
-/// → `t·N·Q² + Q < 2^128` 를 assert. SEAL-scale (Q ≈ 2^109) 은 HPS auxiliary basis 필요.
+/// HomMul (2-comp × 2-comp → 3-comp) — HPS. 입력·출력 NTT 도메인.
 pub fn hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
     assert_eq!(a.dim(), 2);
     assert_eq!(b.dim(), 2);
-    let n = params.n;
-    let basis = &params.basis;
-    let bound_ok = basis
-        .q_total
-        .checked_mul(basis.q_total)
-        .and_then(|x| x.checked_mul(n as u128))
-        .and_then(|x| x.checked_mul(params.t as u128))
-        .and_then(|x| x.checked_add(basis.q_total))
-        .is_some();
-    assert!(
-        bound_ok,
-        "hom_mul (RNS): t·N·Q² + Q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, Q={}) — HPS needed",
-        params.t, n, basis.q_total
+    assert_eq!(a.n(), params.n);
+    assert_eq!(b.n(), params.n);
+    let comps = params.hps.hom_mul(
+        &params.ntt_tables,
+        [&a.components[0], &a.components[1]],
+        [&b.components[0], &b.components[1]],
     );
-
-    // 1. INTT both → coefficient domain per-prime.
-    let intt = |poly_ntt: &RnsPoly| -> RnsPoly {
-        let mut p = poly_ntt.clone();
-        p.ntt_inverse_assign(&params.ntt_tables);
-        p
-    };
-    let a0 = intt(&a.components[0]);
-    let a1 = intt(&a.components[1]);
-    let b0 = intt(&b.components[0]);
-    let b1 = intt(&b.components[1]);
-
-    // 2. Lift to u128 via CRT.
-    let a0_l = a0.to_lifted_u128(basis);
-    let a1_l = a1.to_lifted_u128(basis);
-    let b0_l = b0.to_lifted_u128(basis);
-    let b1_l = b1.to_lifted_u128(basis);
-
-    // 3. Tensor product in i128 (signed centered).
-    let q_total = basis.q_total;
-    let to_signed = |x: u128| -> i128 {
-        if x > q_total / 2 { (x as i128) - (q_total as i128) } else { x as i128 }
-    };
-    let a0_s: Vec<i128> = a0_l.iter().map(|&x| to_signed(x)).collect();
-    let a1_s: Vec<i128> = a1_l.iter().map(|&x| to_signed(x)).collect();
-    let b0_s: Vec<i128> = b0_l.iter().map(|&x| to_signed(x)).collect();
-    let b1_s: Vec<i128> = b1_l.iter().map(|&x| to_signed(x)).collect();
-
-    let mut d0 = vec![0i128; n];
-    let mut d1 = vec![0i128; n];
-    let mut d2 = vec![0i128; n];
-
-    for i in 0..n {
-        for j in 0..n {
-            let k = i + j;
-            let (kk, sign): (usize, i128) = if k < n { (k, 1) } else { (k - n, -1) };
-            d0[kk] = d0[kk].wrapping_add(sign.wrapping_mul(a0_s[i]).wrapping_mul(b0_s[j]));
-            let cross = a0_s[i].wrapping_mul(b1_s[j]).wrapping_add(a1_s[i].wrapping_mul(b0_s[j]));
-            d1[kk] = d1[kk].wrapping_add(sign.wrapping_mul(cross));
-            d2[kk] = d2[kk].wrapping_add(sign.wrapping_mul(a1_s[i]).wrapping_mul(b1_s[j]));
-        }
-    }
-
-    // 4. Scale-down: c_i = round(t · d_i / Q) mod Q (centered).
-    let q_i128 = q_total as i128;
-    let t_i128 = params.t as i128;
-    let half_q = q_i128 / 2;
-    let scale_round = |x: i128| -> u128 {
-        let prod = t_i128.wrapping_mul(x);
-        let scaled = if prod >= 0 {
-            (prod + half_q) / q_i128
-        } else {
-            (prod - half_q) / q_i128
-        };
-        let r = ((scaled % q_i128) + q_i128) % q_i128;
-        r as u128
-    };
-    let c0_l: Vec<u128> = d0.iter().map(|&x| scale_round(x)).collect();
-    let c1_l: Vec<u128> = d1.iter().map(|&x| scale_round(x)).collect();
-    let c2_l: Vec<u128> = d2.iter().map(|&x| scale_round(x)).collect();
-
-    // 5. Lift back to RNS + NTT.
-    let mut c0_rns = RnsPoly::from_lifted_u128(&c0_l, basis);
-    let mut c1_rns = RnsPoly::from_lifted_u128(&c1_l, basis);
-    let mut c2_rns = RnsPoly::from_lifted_u128(&c2_l, basis);
-    c0_rns.ntt_forward_assign(&params.ntt_tables);
-    c1_rns.ntt_forward_assign(&params.ntt_tables);
-    c2_rns.ntt_forward_assign(&params.ntt_tables);
-
-    RnsCiphertext { components: vec![c0_rns, c1_rns, c2_rns] }
+    RnsCiphertext { components: comps.into() }
 }
 
 #[cfg(test)]
@@ -131,6 +51,99 @@ mod tests {
     use crate::rns_bfv::keygen::keygen;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
+    use alloc::vec;
+
+    /// 이전 lifted-CRT i128 tensor (O(N²), `t·N·Q² + Q < 2^128` 한정) — HPS 와의 bit-exact 비교용 참조.
+    /// **Bound**: centered 계수 `|x| ≤ Q/2` → `|d_1| ≤ N·Q²/2`, `t·d_1 + Q/2` 가 i128 에 들어가야 함
+    /// → `t·N·Q² + Q < 2^128` 를 assert. SEAL-scale (Q ≈ 2^109) 은 HPS auxiliary basis 필요.
+    fn hom_mul_lifted_reference(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
+        assert_eq!(a.dim(), 2);
+        assert_eq!(b.dim(), 2);
+        let n = params.n;
+        let basis = &params.basis;
+        let bound_ok = basis
+            .q_total
+            .checked_mul(basis.q_total)
+            .and_then(|x| x.checked_mul(n as u128))
+            .and_then(|x| x.checked_mul(params.t as u128))
+            .and_then(|x| x.checked_add(basis.q_total))
+            .is_some();
+        assert!(
+            bound_ok,
+            "hom_mul (RNS): t·N·Q² + Q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, Q={}) — HPS needed",
+            params.t, n, basis.q_total
+        );
+
+        // 1. INTT both → coefficient domain per-prime.
+        let intt = |poly_ntt: &RnsPoly| -> RnsPoly {
+            let mut p = poly_ntt.clone();
+            p.ntt_inverse_assign(&params.ntt_tables);
+            p
+        };
+        let a0 = intt(&a.components[0]);
+        let a1 = intt(&a.components[1]);
+        let b0 = intt(&b.components[0]);
+        let b1 = intt(&b.components[1]);
+
+        // 2. Lift to u128 via CRT.
+        let a0_l = a0.to_lifted_u128(basis);
+        let a1_l = a1.to_lifted_u128(basis);
+        let b0_l = b0.to_lifted_u128(basis);
+        let b1_l = b1.to_lifted_u128(basis);
+
+        // 3. Tensor product in i128 (signed centered).
+        let q_total = basis.q_total;
+        let to_signed = |x: u128| -> i128 {
+            if x > q_total / 2 { (x as i128) - (q_total as i128) } else { x as i128 }
+        };
+        let a0_s: Vec<i128> = a0_l.iter().map(|&x| to_signed(x)).collect();
+        let a1_s: Vec<i128> = a1_l.iter().map(|&x| to_signed(x)).collect();
+        let b0_s: Vec<i128> = b0_l.iter().map(|&x| to_signed(x)).collect();
+        let b1_s: Vec<i128> = b1_l.iter().map(|&x| to_signed(x)).collect();
+
+        let mut d0 = vec![0i128; n];
+        let mut d1 = vec![0i128; n];
+        let mut d2 = vec![0i128; n];
+
+        for i in 0..n {
+            for j in 0..n {
+                let k = i + j;
+                let (kk, sign): (usize, i128) = if k < n { (k, 1) } else { (k - n, -1) };
+                d0[kk] = d0[kk].wrapping_add(sign.wrapping_mul(a0_s[i]).wrapping_mul(b0_s[j]));
+                let cross = a0_s[i].wrapping_mul(b1_s[j]).wrapping_add(a1_s[i].wrapping_mul(b0_s[j]));
+                d1[kk] = d1[kk].wrapping_add(sign.wrapping_mul(cross));
+                d2[kk] = d2[kk].wrapping_add(sign.wrapping_mul(a1_s[i]).wrapping_mul(b1_s[j]));
+            }
+        }
+
+        // 4. Scale-down: c_i = round(t · d_i / Q) mod Q (centered).
+        let q_i128 = q_total as i128;
+        let t_i128 = params.t as i128;
+        let half_q = q_i128 / 2;
+        let scale_round = |x: i128| -> u128 {
+            let prod = t_i128.wrapping_mul(x);
+            let scaled = if prod >= 0 {
+                (prod + half_q) / q_i128
+            } else {
+                (prod - half_q) / q_i128
+            };
+            let r = ((scaled % q_i128) + q_i128) % q_i128;
+            r as u128
+        };
+        let c0_l: Vec<u128> = d0.iter().map(|&x| scale_round(x)).collect();
+        let c1_l: Vec<u128> = d1.iter().map(|&x| scale_round(x)).collect();
+        let c2_l: Vec<u128> = d2.iter().map(|&x| scale_round(x)).collect();
+
+        // 5. Lift back to RNS + NTT.
+        let mut c0_rns = RnsPoly::from_lifted_u128(&c0_l, basis);
+        let mut c1_rns = RnsPoly::from_lifted_u128(&c1_l, basis);
+        let mut c2_rns = RnsPoly::from_lifted_u128(&c2_l, basis);
+        c0_rns.ntt_forward_assign(&params.ntt_tables);
+        c1_rns.ntt_forward_assign(&params.ntt_tables);
+        c2_rns.ntt_forward_assign(&params.ntt_tables);
+
+        RnsCiphertext { components: vec![c0_rns, c1_rns, c2_rns] }
+    }
 
     fn params() -> RnsBfvParams {
         RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1)
@@ -177,5 +190,29 @@ mod tests {
         let ct_prod = hom_mul(&p, &ct1, &ct2);
         let dec = decrypt(&p, &sk, &ct_prod);
         assert_eq!(dec, vec![7, 0, 0, 0]);
+    }
+
+    /// HPS 와 이전 lifted 경로가 같은 결과 (bit-exact) — lifted bound 안의 파라미터에서.
+    #[test]
+    fn hps_matches_lifted_reference() {
+        for (n, primes, t) in [
+            (4usize, vec![7681u64, 65537], 8u64),
+            (16, vec![97, 193, 257], 2),
+            (64, vec![12289, 40961], 17),
+            (1024, vec![0x3FFFFFFFFC001], 2),
+        ] {
+            let p = RnsBfvParams::new_auto_psi(n, primes, t, crate::SecretDist::UniformTernary, 1);
+            let mut rng = ChaCha20Rng::from_seed([n as u8; 32]);
+            let (_sk, pk) = keygen(&mut rng, &p);
+            for trial in 0..3u64 {
+                let m1: Vec<u64> = (0..n as u64).map(|i| (i * 7 + trial) % t).collect();
+                let m2: Vec<u64> = (0..n as u64).map(|i| (i * 3 + 1 + trial) % t).collect();
+                let ct1 = encrypt(&mut rng, &p, &pk, &m1);
+                let ct2 = encrypt(&mut rng, &p, &pk, &m2);
+                let hps = hom_mul(&p, &ct1, &ct2);
+                let lifted = hom_mul_lifted_reference(&p, &ct1, &ct2);
+                assert_eq!(hps, lifted, "n={n} trial={trial}");
+            }
+        }
     }
 }

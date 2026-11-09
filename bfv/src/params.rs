@@ -7,6 +7,7 @@ use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::NttTables;
 use lattice_math::primes::find_primitive_2n_root;
 
+use crate::rns_bfv::hps::HpsContext;
 use crate::secret::SecretDist;
 
 extern crate alloc;
@@ -30,6 +31,8 @@ pub struct BfvParams {
     pub ntt: Arc<NttTables>,
     /// Modular arithmetic context.
     pub modulus: Modulus,
+    /// HPS 곱셈 사전계산 (k = 1 인 RNS 로 취급 — [`crate::rns_bfv::hps`]).
+    pub hps: Arc<HpsContext>,
 }
 
 impl BfvParams {
@@ -68,7 +71,8 @@ impl BfvParams {
         let delta = q / t;
         let ntt = Arc::new(NttTables::build(n, q, psi));
         let modulus = Modulus::new(q);
-        Self { n, q, t, delta, secret_dist, cbd_eta, ntt, modulus }
+        let hps = Arc::new(HpsContext::new(n, &[q], t));
+        Self { n, q, t, delta, secret_dist, cbd_eta, ntt, modulus, hps }
     }
 
     /// HE Standard 표로 주장 가능한 보안 수준 (128/192/256), 없으면 `None` — [`crate::security`].

@@ -6,6 +6,7 @@ use lattice_math::ntt::NttTables;
 use lattice_math::primes::find_primitive_2n_root;
 use lattice_math::rns::RnsBasis;
 
+use super::hps::HpsContext;
 use crate::secret::SecretDist;
 
 extern crate alloc;
@@ -29,6 +30,8 @@ pub struct RnsBfvParams {
     pub secret_dist: SecretDist,
     /// CBD η for error sampler.
     pub cbd_eta: usize,
+    /// HPS 곱셈 / RNS-native decrypt 사전계산 (보조 basis P 포함).
+    pub hps: Arc<HpsContext>,
 }
 
 impl RnsBfvParams {
@@ -61,6 +64,7 @@ impl RnsBfvParams {
             .map(|&q| (delta_int % q as u128) as u64)
             .collect();
 
+        let hps = Arc::new(HpsContext::new(n, &primes, t));
         Self {
             n,
             basis,
@@ -70,6 +74,7 @@ impl RnsBfvParams {
             delta_rns,
             secret_dist,
             cbd_eta: eta,
+            hps,
         }
     }
 

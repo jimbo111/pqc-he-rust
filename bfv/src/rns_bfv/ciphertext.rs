@@ -7,7 +7,7 @@ use zeroize::Zeroize;
 extern crate alloc;
 
 /// RNS ciphertext — typically 2 components (post-encrypt) or 3 (post-HomMul, pre-relin).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RnsCiphertext {
     /// `components[i]` is the i-th polynomial, stored in RNS NTT-domain.
     pub components: Vec<RnsPoly>,

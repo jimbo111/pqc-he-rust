@@ -10,8 +10,8 @@ use super::params::RnsBfvParams;
 
 extern crate alloc;
 
-/// phase `m̃ = Σ ct[i] · s^i mod Q` 를 CRT 로 u128 lift (coefficient domain). secret → `Zeroizing`.
-fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Zeroizing<Vec<u128>> {
+/// phase `m̃ = Σ ct[i] · s^i mod Q` (coefficient domain, RNS). secret → `Zeroizing`.
+fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Zeroizing<RnsPoly> {
     assert_eq!(ct.n(), params.n);
     assert_eq!(ct.k(), params.k());
 
@@ -34,30 +34,22 @@ fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) ->
     // INTT → coefficient domain per prime.
     let mut m_tilde_rns = acc_ntt;
     m_tilde_rns.ntt_inverse_assign(&params.ntt_tables);
+    m_tilde_rns
+}
 
-    Zeroizing::new(m_tilde_rns.to_lifted_u128(basis))
+/// phase 를 CRT 로 u128 lift — noise budget (진단) 전용.
+fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Zeroizing<Vec<u128>> {
+    Zeroizing::new(phase_rns(params, sk, ct).to_lifted_u128(&params.basis))
 }
 
 /// Decrypt `ct` using `sk`. Output: plaintext coefficients ∈ [0, t).
 ///
-/// 알고리즘:
-/// 1. `Σ ct[i] · s^i` (in NTT domain per prime) → INTT → coefficient domain per prime
-/// 2. For each coefficient j: CRT reconstruct to u128 in [0, Q)
-/// 3. Round to nearest multiple of Δ: m_j = ⌊(t · m̃_j + Q/2) / Q⌋ mod t
+/// **RNS-native** (REVIEW R-29): `round(t·m̃/Q) ≡ −[t·m̃]_Q · Q⁻¹ (mod t)` — centered `[t·m̃]_Q` 의
+/// mod t 를 HPS exact base extension (Q → {t}) 으로 구한다. u128 CRT lift 와 `(t+1)·Q < 2^128`
+/// 제약이 없다 ([`super::hps`]).
 pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Vec<u64> {
-    let m_tilde_lifted = phase_lifted(params, sk, ct);
-    let q = params.basis.q_total;
-    let t = params.t as u128;
-    let half_q = q / 2;
-    // c < Q → t·c + Q/2 < (t+1)·Q. u128 wrap 방지.
-    assert!(q.checked_mul(t + 1).is_some(), "decrypt (RNS): (t+1)·Q must fit in u128");
-    m_tilde_lifted
-        .iter()
-        .map(|&c| {
-            let num = t * c + half_q;
-            ((num / q) % t) as u64
-        })
-        .collect()
+    let phase = phase_rns(params, sk, ct);
+    params.hps.decrypt_scale(&phase)
 }
 
 /// RNS 판 invariant noise budget (bits) — 정의는 [`crate::decrypt::invariant_noise_budget`] 와 같음.
@@ -129,6 +121,28 @@ mod tests {
             let ct = encrypt(&mut rng, &params, &pk, m);
             let dec = decrypt(&params, &sk, &ct);
             assert_eq!(&dec, m);
+        }
+    }
+
+    /// RNS-native decrypt == 이전 u128 lift 공식 `⌊(t·m̃ + ⌊Q/2⌋)/Q⌋ mod t` (잡음이 큰 암호문 포함).
+    #[test]
+    fn rns_native_decrypt_matches_lifted_formula() {
+        let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
+        let mut rng = ChaCha20Rng::from_seed([0x5D; 32]);
+        let (sk, pk) = keygen(&mut rng, &params);
+        let q = params.basis.q_total;
+        let t = params.t as u128;
+        for trial in 0..50u64 {
+            let m: Vec<u64> = (0..16).map(|i| (i * trial + 3) % 5).collect();
+            let mut ct = encrypt(&mut rng, &params, &pk, &m);
+            // 잡음을 키워 반올림 경계 근처 계수도 생기게: c0 에 임의 다항식 더하기.
+            let junk: Vec<u128> = (0..16u128).map(|i| (i * 0x9E37_79B9 + trial as u128 * 77_777) % q).collect();
+            let mut junk = lattice_math::rns_poly::RnsPoly::from_lifted_u128(&junk, &params.basis);
+            junk.ntt_forward_assign(&params.ntt_tables);
+            ct.components[0].add_assign(&junk, &params.basis);
+            let expected: Vec<u64> =
+                phase_lifted(&params, &sk, &ct).iter().map(|&c| (((t * c + q / 2) / q) % t) as u64).collect();
+            assert_eq!(decrypt(&params, &sk, &ct), expected, "trial {trial}");
         }
     }
 }

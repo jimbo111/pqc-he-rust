@@ -1,17 +1,15 @@
 //! Homomorphic operations — HomAdd, HomMul.
 //!
 //! - **HomAdd**: pointwise add in NTT domain. Output: same-dim ciphertext.
-//! - **HomMul**: tensor product → 3-component ciphertext + `(t/q)` scale-down.
-//!     - INTT both operands (coeff domain needed for lifted tensor)
-//!     - Lifted tensor product in `i128` (handles negacyclic sign + bounded magnitude)
-//!     - Per-coefficient `round(t/q · x)` scale-down
-//!     - NTT back
+//! - **HomMul**: tensor product → 3-component ciphertext + `(t/q)` scale-down. single prime 을 k = 1 RNS 로
+//!   보고 HPS ([`crate::rns_bfv::hps`]) 를 그대로 쓴다 — O(N log N), q 크기 bound 없음 (REVIEW R-26).
+//!   이전 lifted-i128 O(N²) 구현은 테스트의 bit-exact 참조로만 남는다.
 //!
 //! ⚠️ HomMul output 은 3-component. Phase 8 relinearization 으로 2 로 축소.
 
 use alloc::vec;
 use alloc::vec::Vec;
-use lattice_math::ntt::{ntt_forward, ntt_inverse};
+use lattice_math::rns_poly::RnsPoly;
 
 use crate::ciphertext::Ciphertext;
 use crate::params::BfvParams;
@@ -41,95 +39,24 @@ pub fn hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
     Ciphertext { components_ntt: out }
 }
 
-/// Homomorphic mult of two 2-component ciphertexts → 3-component result.
+/// Homomorphic mult of two 2-component ciphertexts → 3-component result (HPS).
 ///
 /// Output `c''` 은 `c''[0] + c''[1]·s + c''[2]·s² ≈ Δ · (m_1 · m_2)`.
 /// Decrypt 는 이미 3-component 지원 (loop 1..dim).
-///
-/// 계수를 **centered** `(−q/2, q/2]` 로 i128 lift (RNS 판과 동일). 이전 uncentered `[0, q)`
-/// lift 는 tensor 값을 ~4 배 키워 bound 를 낭비했다 (REVIEW R-29).
-///
-/// **Bound**: `|x| ≤ q/2` → `|d_1| ≤ N·q²/2`, `t·d_1 ± q/2` 가 i128 에 들어가야 함
-/// → `t·N·q² + q < 2^128` 를 assert (silent wrap 방지).
 pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
     assert_eq!(a.dim(), 2, "HomMul requires 2-component inputs");
     assert_eq!(b.dim(), 2);
     assert_eq!(a.n(), params.n);
     assert_eq!(b.n(), params.n);
-
-    let n = params.n;
-    let bound_ok = (params.t as u128)
-        .checked_mul(n as u128)
-        .and_then(|x| x.checked_mul(params.q as u128))
-        .and_then(|x| x.checked_mul(params.q as u128))
-        .and_then(|x| x.checked_add(params.q as u128))
-        .is_some();
-    assert!(
-        bound_ok,
-        "hom_mul: t·N·q² + q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, q={})",
-        params.t, n, params.q
+    let wrap = |c: &[u64]| RnsPoly::from_single_prime(vec![c.to_vec()]);
+    let (a0, a1, b0, b1) = (
+        wrap(&a.components_ntt[0]),
+        wrap(&a.components_ntt[1]),
+        wrap(&b.components_ntt[0]),
+        wrap(&b.components_ntt[1]),
     );
-    let q = params.q as i128;
-    let t = params.t as i128;
-    let modulus = &params.modulus;
-
-    // 1. INTT to coeff domain, centered lift to (−q/2, q/2].
-    let half = params.q / 2;
-    let intt = |c_ntt: &[u64]| -> Vec<i128> {
-        let mut tmp = c_ntt.to_vec();
-        ntt_inverse(&mut tmp, &params.ntt);
-        tmp.into_iter()
-            .map(|c| if c > half { c as i128 - q } else { c as i128 })
-            .collect()
-    };
-    let a0 = intt(&a.components_ntt[0]);
-    let a1 = intt(&a.components_ntt[1]);
-    let b0 = intt(&b.components_ntt[0]);
-    let b1 = intt(&b.components_ntt[1]);
-
-    // 2. Tensor product, lifted to i128 (handles negacyclic sign + accumulation).
-    // d[0] = a0*b0, d[1] = a0*b1 + a1*b0, d[2] = a1*b1.
-    // For X^N=-1, coefficients at index k = i+j ≥ n get negated and placed at k-n.
-    let mut d0 = vec![0i128; n];
-    let mut d1 = vec![0i128; n];
-    let mut d2 = vec![0i128; n];
-
-    for i in 0..n {
-        for j in 0..n {
-            let k = i + j;
-            let (kk, sign): (usize, i128) = if k < n { (k, 1) } else { (k - n, -1) };
-            let (a0_i, a1_i, b0_j, b1_j) = (a0[i], a1[i], b0[j], b1[j]);
-            // bound assert 가 overflow 불가를 보장 → 일반 산술 (debug 에선 overflow 시 panic).
-            d0[kk] += sign * a0_i * b0_j;
-            d1[kk] += sign * (a0_i * b1_j + a1_i * b0_j);
-            d2[kk] += sign * a1_i * b1_j;
-        }
-    }
-
-    // 3. Scale-down: c_i = round(t·d_i / q) mod q. d_i is signed; q is positive.
-    let scale_round = |x: i128| -> u64 {
-        // round(t*x / q) — rounded division.
-        let prod = t * x;
-        let half_q = q / 2;
-        let scaled = if prod >= 0 {
-            (prod + half_q) / q
-        } else {
-            (prod - half_q) / q
-        };
-        let scaled_mod = ((scaled % q) + q) % q;
-        scaled_mod as u64
-    };
-    let mut c0: Vec<u64> = d0.iter().map(|&x| scale_round(x)).collect();
-    let mut c1: Vec<u64> = d1.iter().map(|&x| scale_round(x)).collect();
-    let mut c2: Vec<u64> = d2.iter().map(|&x| scale_round(x)).collect();
-    let _ = modulus; // silence unused warning at this scope
-
-    // 4. NTT back.
-    ntt_forward(&mut c0, &params.ntt);
-    ntt_forward(&mut c1, &params.ntt);
-    ntt_forward(&mut c2, &params.ntt);
-
-    Ciphertext { components_ntt: vec![c0, c1, c2] }
+    let out = params.hps.hom_mul(core::slice::from_ref(&*params.ntt), [&a0, &a1], [&b0, &b1]);
+    Ciphertext { components_ntt: out.into_iter().map(|p| p.residues.into_iter().next().expect("k = 1")).collect() }
 }
 
 #[cfg(test)]
@@ -138,8 +65,100 @@ mod tests {
     use crate::decrypt::decrypt;
     use crate::encrypt::encrypt;
     use crate::keygen::keygen;
+    use lattice_math::ntt::{ntt_forward, ntt_inverse};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
+
+    /// 이전 lifted-i128 O(N²) tensor — HPS 판과의 bit-exact 비교용 참조.
+    ///
+    /// Output `c''` 은 `c''[0] + c''[1]·s + c''[2]·s² ≈ Δ · (m_1 · m_2)`.
+    /// Decrypt 는 이미 3-component 지원 (loop 1..dim).
+    ///
+    /// 계수를 **centered** `(−q/2, q/2]` 로 i128 lift (RNS 판과 동일). 이전 uncentered `[0, q)`
+    /// lift 는 tensor 값을 ~4 배 키워 bound 를 낭비했다 (REVIEW R-29).
+    ///
+    /// **Bound**: `|x| ≤ q/2` → `|d_1| ≤ N·q²/2`, `t·d_1 ± q/2` 가 i128 에 들어가야 함
+    /// → `t·N·q² + q < 2^128` 를 assert (silent wrap 방지).
+    fn hom_mul_lifted_reference(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
+        assert_eq!(a.dim(), 2, "HomMul requires 2-component inputs");
+        assert_eq!(b.dim(), 2);
+        assert_eq!(a.n(), params.n);
+        assert_eq!(b.n(), params.n);
+
+        let n = params.n;
+        let bound_ok = (params.t as u128)
+            .checked_mul(n as u128)
+            .and_then(|x| x.checked_mul(params.q as u128))
+            .and_then(|x| x.checked_mul(params.q as u128))
+            .and_then(|x| x.checked_add(params.q as u128))
+            .is_some();
+        assert!(
+            bound_ok,
+            "hom_mul: t·N·q² + q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, q={})",
+            params.t, n, params.q
+        );
+        let q = params.q as i128;
+        let t = params.t as i128;
+        let modulus = &params.modulus;
+
+        // 1. INTT to coeff domain, centered lift to (−q/2, q/2].
+        let half = params.q / 2;
+        let intt = |c_ntt: &[u64]| -> Vec<i128> {
+            let mut tmp = c_ntt.to_vec();
+            ntt_inverse(&mut tmp, &params.ntt);
+            tmp.into_iter()
+                .map(|c| if c > half { c as i128 - q } else { c as i128 })
+                .collect()
+        };
+        let a0 = intt(&a.components_ntt[0]);
+        let a1 = intt(&a.components_ntt[1]);
+        let b0 = intt(&b.components_ntt[0]);
+        let b1 = intt(&b.components_ntt[1]);
+
+        // 2. Tensor product, lifted to i128 (handles negacyclic sign + accumulation).
+        // d[0] = a0*b0, d[1] = a0*b1 + a1*b0, d[2] = a1*b1.
+        // For X^N=-1, coefficients at index k = i+j ≥ n get negated and placed at k-n.
+        let mut d0 = vec![0i128; n];
+        let mut d1 = vec![0i128; n];
+        let mut d2 = vec![0i128; n];
+
+        for i in 0..n {
+            for j in 0..n {
+                let k = i + j;
+                let (kk, sign): (usize, i128) = if k < n { (k, 1) } else { (k - n, -1) };
+                let (a0_i, a1_i, b0_j, b1_j) = (a0[i], a1[i], b0[j], b1[j]);
+                // bound assert 가 overflow 불가를 보장 → 일반 산술 (debug 에선 overflow 시 panic).
+                d0[kk] += sign * a0_i * b0_j;
+                d1[kk] += sign * (a0_i * b1_j + a1_i * b0_j);
+                d2[kk] += sign * a1_i * b1_j;
+            }
+        }
+
+        // 3. Scale-down: c_i = round(t·d_i / q) mod q. d_i is signed; q is positive.
+        let scale_round = |x: i128| -> u64 {
+            // round(t*x / q) — rounded division.
+            let prod = t * x;
+            let half_q = q / 2;
+            let scaled = if prod >= 0 {
+                (prod + half_q) / q
+            } else {
+                (prod - half_q) / q
+            };
+            let scaled_mod = ((scaled % q) + q) % q;
+            scaled_mod as u64
+        };
+        let mut c0: Vec<u64> = d0.iter().map(|&x| scale_round(x)).collect();
+        let mut c1: Vec<u64> = d1.iter().map(|&x| scale_round(x)).collect();
+        let mut c2: Vec<u64> = d2.iter().map(|&x| scale_round(x)).collect();
+        let _ = modulus; // silence unused warning at this scope
+
+        // 4. NTT back.
+        ntt_forward(&mut c0, &params.ntt);
+        ntt_forward(&mut c1, &params.ntt);
+        ntt_forward(&mut c2, &params.ntt);
+
+        Ciphertext { components_ntt: vec![c0, c1, c2] }
+    }
 
     #[test]
     fn hom_add_basic_n4() {
@@ -277,6 +296,27 @@ mod tests {
                 "HomMul mismatch: m1={:?}, m2={:?}, expected={:?}, got={:?}",
                 m1, m2, expected.coeffs, dec
             );
+        }
+    }
+
+    /// HPS (k = 1) 와 이전 lifted-i128 경로가 bit-exact.
+    #[test]
+    fn hps_matches_lifted_reference_single_prime() {
+        for p in [BfvParams::toy_n4(), BfvParams::toy_n1024(), BfvParams::toy_n1024_q50()] {
+            let mut rng = ChaCha20Rng::from_seed([p.n as u8 ^ 0x3C; 32]);
+            let (_sk, pk) = keygen(&mut rng, &p);
+            for trial in 0..3u64 {
+                let m1: Vec<u64> = (0..p.n as u64).map(|i| (i * 5 + trial) % p.t).collect();
+                let m2: Vec<u64> = (0..p.n as u64).map(|i| (i + 2 * trial) % p.t).collect();
+                let c1 = encrypt(&mut rng, &p, &pk, &m1);
+                let c2 = encrypt(&mut rng, &p, &pk, &m2);
+                assert_eq!(
+                    hom_mul(&p, &c1, &c2).components_ntt,
+                    hom_mul_lifted_reference(&p, &c1, &c2).components_ntt,
+                    "n={} trial={trial}",
+                    p.n
+                );
+            }
         }
     }
 }

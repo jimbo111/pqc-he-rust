@@ -1,8 +1,7 @@
 //! SEAL `BFVDefault(4096)` 파라미터 (n = 4096, Q ≈ 2^109, 3 prime) 에서의 회귀 테스트 (REVIEW R-19).
 //!
-//! 지금 되는 것 (keygen / encrypt / decrypt / HomAdd / RNS-native mod switch) 과
-//! 아직 안 되는 것 (HomMul — lifted-i128 bound, HPS 필요) 을 둘 다 고정한다.
-//! HPS 가 들어오면 `hom_mul_needs_hps_at_seal_scale` 를 정확성 테스트로 바꿀 것.
+//! keygen / encrypt / decrypt / HomAdd / RNS-native mod switch / **HPS HomMul** (REVIEW R-22) 을 고정한다.
+//! (이전엔 lifted-i128 tensor 의 `t·N·Q² < 2^128` 때문에 HomMul 이 assert 로 멈췄다.)
 
 use bfv::rns_bfv::{
     decrypt::{decrypt, invariant_noise_budget},
@@ -81,13 +80,38 @@ fn mod_switch_chain_at_seal_scale() {
     assert!((25..=40).contains(&(b[0] - b[1])), "drop per prime {b:?}");
 }
 
+/// 평문 공간 `Z_t[X]/(X^N+1)` 의 schoolbook 곱 (기대값).
+fn negacyclic_mul_mod_t(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let mut out = vec![0u64; N];
+    for (i, &x) in a.iter().enumerate() {
+        if x == 0 {
+            continue;
+        }
+        for (j, &y) in b.iter().enumerate() {
+            let prod = x * y % T;
+            let k = i + j;
+            if k < N {
+                out[k] = (out[k] + prod) % T;
+            } else {
+                out[k - N] = (out[k - N] + T - prod) % T;
+            }
+        }
+    }
+    out
+}
+
 #[test]
-#[should_panic(expected = "HPS needed")]
-fn hom_mul_needs_hps_at_seal_scale() {
-    // 알려진 한계: lifted-i128 tensor 는 t·N·Q² + Q < 2^128 필요 (결정 B1).
+fn hps_hom_mul_at_seal_scale() {
     let p = seal_params();
     let mut rng = ChaCha20Rng::from_seed([0x60; 32]);
-    let (_sk, pk) = keygen(&mut rng, &p);
-    let c = encrypt(&mut rng, &p, &pk, &plaintext(4));
-    let _ = hom_mul(&p, &c, &c);
+    let (sk, pk) = keygen(&mut rng, &p);
+    let (m1, m2) = (plaintext(4), plaintext(9));
+    let c1 = encrypt(&mut rng, &p, &pk, &m1);
+    let c2 = encrypt(&mut rng, &p, &pk, &m2);
+    let prod = hom_mul(&p, &c1, &c2);
+    assert_eq!(prod.dim(), 3, "relinearization 없음 (R-21) → 3 성분");
+    assert_eq!(decrypt(&p, &sk, &prod), negacyclic_mul_mod_t(&m1, &m2));
+    // fresh ≈ 79 bit, t = 2^16 에서 곱셈 1 회 ≈ log2(t·N·‖s‖) ≈ 16 + 12 + 12 → 약 40 bit 남아야 한다.
+    let budget = invariant_noise_budget(&p, &sk, &prod);
+    assert!((25..=60).contains(&budget), "budget after one mul = {budget}");
 }

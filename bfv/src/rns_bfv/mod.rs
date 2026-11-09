@@ -5,16 +5,15 @@
 //!
 //! - Keygen, encrypt, decrypt — per-prime, straightforward.
 //! - HomAdd — per-prime pointwise.
-//! - HomMul — exact CRT reconstruction → lifted i128 tensor → scale-down. **Limit**: `N · Q²< 2^127`.
-//!   SEAL-scale parameters require HPS auxiliary basis (future work).
-//! - Mod switching — drops highest prime from RNS basis (real impl).
-//!
-//! ⚠️ This is RNS-structurally compatible but uses lifted-u128 tensor (not HPS).
-//! SEAL cross-test for HomMul requires HPS impl; storage / keygen / decrypt cross-tests work.
+//! - HomMul — **HPS** ([`hps`]): 보조 basis P 위 NTT tensor + exact RNS scale-and-round. Q 크기 제한 없음
+//!   (SEAL n=4096, Q≈2^109 동작). Relinearization 은 아직 없음 → 결과는 3 성분 (decrypt 는 지원).
+//! - Decrypt — RNS-native (`[t·m̃]_Q` 를 Q → {t} 확장). noise budget 만 u128 lift (진단용).
+//! - Mod switching — drops highest prime from RNS basis (RNS-native).
 
 pub mod ciphertext;
 pub mod decrypt;
 pub mod encrypt;
+pub mod hps;
 pub mod keygen;
 pub mod mod_switch;
 pub mod ops;
