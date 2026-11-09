@@ -23,6 +23,11 @@ path = "tests/acvp_siggen_curated.rs"
 required-features = ["nist-acvp"]
 
 [[test]]
+name = "acvp_external_curated"
+path = "tests/acvp_external_curated.rs"
+required-features = ["nist-acvp"]
+
+[[test]]
 name = "cross_check_liboqs"
 path = "tests/cross_check_liboqs.rs"
 required-features = ["liboqs-interop"]
