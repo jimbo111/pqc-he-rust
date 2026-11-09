@@ -410,6 +410,35 @@ mod tests {
         assert_eq!(out, expected);
     }
 
+    /// 우리 HMAC 를 RustCrypto `hmac` 0.12 (audited) 와 대조 — 키 길이 0 / 16 / 64 / 65 / 128 / 129 / 200
+    /// (block 경계와 `K' = H(K)` 경로 포함), 메시지 여러 조각. REVIEW R-28 ③: crate 로 **교체하지 않는** 이유는
+    /// hmac 0.12 의 `new_from_slice` 가 `K' ⊕ opad` 블록을 zeroize 하지 않기 때문 (우리 구현은 함, R-14).
+    #[test]
+    fn hmac_matches_rustcrypto_hmac_oracle() {
+        use hmac::{Hmac, Mac};
+        let mut seed = 0x1234_5678_9ABC_DEF0u64;
+        let mut bytes = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    (seed >> 56) as u8
+                })
+                .collect()
+        };
+        for key_len in [0usize, 16, 32, 64, 65, 128, 129, 200] {
+            let key = bytes(key_len);
+            let (a, b) = (bytes(17), bytes(300));
+            let mut m256 = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+            m256.update(&a);
+            m256.update(&b);
+            assert_eq!(hmac_sha256_trunc(&key, &[&a, &b], 32), m256.finalize().into_bytes().to_vec(), "256 k={key_len}");
+            let mut m512 = Hmac::<Sha512>::new_from_slice(&key).unwrap();
+            m512.update(&a);
+            m512.update(&b);
+            assert_eq!(hmac_sha512_trunc(&key, &[&a, &b], 64), m512.finalize().into_bytes().to_vec(), "512 k={key_len}");
+        }
+    }
+
     // === HMAC-SHA-512 known KAT — RFC 4231 Test Case 1 ===
     #[test]
     fn hmac_sha512_rfc4231_tc1() {

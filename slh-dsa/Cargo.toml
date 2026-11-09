@@ -41,5 +41,7 @@ rand_core = { workspace = true }
 
 
 [dev-dependencies]
+# HMAC oracle 전용 — 본 구현은 키 블록을 zeroize 하지만 hmac 0.12 는 하지 않아 교체하지 않음 (REVIEW R-28 ③).
+hmac = { workspace = true }
 rand_chacha = { workspace = true }
 cross-test-harness = { path = "../cross-test-harness", features = ["acvp"] }

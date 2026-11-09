@@ -21,6 +21,7 @@ zeroize = { version = "1.8", features = ["derive"] }
 subtle = "2.5"
 sha2 = { version = "0.10", default-features = false }
 sha3 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
 rand_core = "0.6"
 rand_chacha = "0.3"
 serde = { version = "1", features = ["derive"] }
