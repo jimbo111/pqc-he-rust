@@ -46,9 +46,11 @@ pub fn hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
 /// Output `c''` 은 `c''[0] + c''[1]·s + c''[2]·s² ≈ Δ · (m_1 · m_2)`.
 /// Decrypt 는 이미 3-component 지원 (loop 1..dim).
 ///
-/// **Bound**: 계수를 `[0, q)` 그대로 (centered 아님) i128 로 lift 하므로 `|d_1| < 2·N·q²`,
-/// 이어서 `t·d_1` 이 i128 에 들어가야 함 → `t·N·q² < 2^126` 를 assert (silent wrap 방지).
-/// Uncentered 표현은 정확성에 영향 없음 (r-term noise 상수 ≤ 2배).
+/// 계수를 **centered** `(−q/2, q/2]` 로 i128 lift (RNS 판과 동일). 이전 uncentered `[0, q)`
+/// lift 는 tensor 값을 ~4 배 키워 bound 를 낭비했다 (REVIEW R-29).
+///
+/// **Bound**: `|x| ≤ q/2` → `|d_1| ≤ N·q²/2`, `t·d_1 ± q/2` 가 i128 에 들어가야 함
+/// → `t·N·q² + q < 2^128` 를 assert (silent wrap 방지).
 pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
     assert_eq!(a.dim(), 2, "HomMul requires 2-component inputs");
     assert_eq!(b.dim(), 2);
@@ -56,24 +58,29 @@ pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
     assert_eq!(b.n(), params.n);
 
     let n = params.n;
-    let bound = (params.t as u128)
+    let bound_ok = (params.t as u128)
         .checked_mul(n as u128)
         .and_then(|x| x.checked_mul(params.q as u128))
-        .and_then(|x| x.checked_mul(params.q as u128));
+        .and_then(|x| x.checked_mul(params.q as u128))
+        .and_then(|x| x.checked_add(params.q as u128))
+        .is_some();
     assert!(
-        matches!(bound, Some(b) if b < (1u128 << 126)),
-        "hom_mul: t·N·q² must be < 2^126 for the lifted-i128 tensor (t={}, N={}, q={})",
+        bound_ok,
+        "hom_mul: t·N·q² + q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, q={})",
         params.t, n, params.q
     );
     let q = params.q as i128;
     let t = params.t as i128;
     let modulus = &params.modulus;
 
-    // 1. INTT to coeff domain.
-    let intt = |c_ntt: &[u64]| -> Vec<u64> {
+    // 1. INTT to coeff domain, centered lift to (−q/2, q/2].
+    let half = params.q / 2;
+    let intt = |c_ntt: &[u64]| -> Vec<i128> {
         let mut tmp = c_ntt.to_vec();
         ntt_inverse(&mut tmp, &params.ntt);
-        tmp
+        tmp.into_iter()
+            .map(|c| if c > half { c as i128 - q } else { c as i128 })
+            .collect()
     };
     let a0 = intt(&a.components_ntt[0]);
     let a1 = intt(&a.components_ntt[1]);
@@ -91,13 +98,11 @@ pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
         for j in 0..n {
             let k = i + j;
             let (kk, sign): (usize, i128) = if k < n { (k, 1) } else { (k - n, -1) };
-            let a0_i = a0[i] as i128;
-            let a1_i = a1[i] as i128;
-            let b0_j = b0[j] as i128;
-            let b1_j = b1[j] as i128;
-            d0[kk] = d0[kk].wrapping_add(sign * a0_i * b0_j);
-            d1[kk] = d1[kk].wrapping_add(sign * (a0_i * b1_j + a1_i * b0_j));
-            d2[kk] = d2[kk].wrapping_add(sign * a1_i * b1_j);
+            let (a0_i, a1_i, b0_j, b1_j) = (a0[i], a1[i], b0[j], b1[j]);
+            // bound assert 가 overflow 불가를 보장 → 일반 산술 (debug 에선 overflow 시 panic).
+            d0[kk] += sign * a0_i * b0_j;
+            d1[kk] += sign * (a0_i * b1_j + a1_i * b0_j);
+            d2[kk] += sign * a1_i * b1_j;
         }
     }
 
