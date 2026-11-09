@@ -9,6 +9,7 @@ use bfv::rns_bfv::{
     keygen::keygen,
     mod_switch::{mod_switch, next_level_params, switch_sk},
     ops::{hom_add, hom_mul},
+    relin::{keygen_relin, relinearize},
     params::RnsBfvParams,
 };
 use bfv::SecretDist;
@@ -114,4 +115,55 @@ fn hps_hom_mul_at_seal_scale() {
     // fresh ≈ 79 bit, t = 2^16 에서 곱셈 1 회 ≈ log2(t·N·‖s‖) ≈ 16 + 12 + 12 → 약 40 bit 남아야 한다.
     let budget = invariant_noise_budget(&p, &sk, &prod);
     assert!((25..=60).contains(&budget), "budget after one mul = {budget}");
+}
+
+/// 곱셈 + RNS relin (special prime) 반복 — SEAL 파라미터에서의 실측 depth 와 단계별 budget.
+#[test]
+fn depth_with_relinearization_at_seal_scale() {
+    let p = seal_params();
+    let mut rng = ChaCha20Rng::from_seed([0x61; 32]);
+    let (sk, pk) = keygen(&mut rng, &p);
+    let rk = keygen_relin(&mut rng, &p, &sk);
+    // 상수 평문 3 → 3^(2^d) mod t.
+    let mut m = vec![0u64; N];
+    m[0] = 3;
+    let mut ct = encrypt(&mut rng, &p, &pk, &m);
+    let mut expect = 3u64;
+    let mut budgets = vec![invariant_noise_budget(&p, &sk, &ct)];
+    let mut depth = 0;
+    loop {
+        let next = relinearize(&p, &hom_mul(&p, &ct, &ct), &rk);
+        expect = expect * expect % T;
+        let b = invariant_noise_budget(&p, &sk, &next);
+        let mut want = vec![0u64; N];
+        want[0] = expect;
+        if b == 0 || decrypt(&p, &sk, &next) != want {
+            break;
+        }
+        budgets.push(b);
+        depth += 1;
+        ct = next;
+    }
+    eprintln!("SEAL n=4096 t=65537 budgets with relin: {budgets:?} → depth {depth}");
+    assert!(depth >= 2, "depth {depth}, budgets {budgets:?}");
+}
+
+/// Batching (SIMD) 은 평문 공간 연산이라 RNS 와 무관 — `BatchEncoder` + RNS HPS 곱 + relin 이
+/// slot 별 곱이 되는지 (REVIEW R-21 의 batching 절반). t = 65537 ≡ 1 (mod 2N).
+#[test]
+fn batched_slotwise_multiply_at_seal_scale() {
+    use bfv::encoder::BatchEncoder;
+    let p = seal_params();
+    let enc = BatchEncoder::new(N, T, find_primitive_2n_root(N, T));
+    let mut rng = ChaCha20Rng::from_seed([0x62; 32]);
+    let (sk, pk) = keygen(&mut rng, &p);
+    let rk = keygen_relin(&mut rng, &p, &sk);
+    let x: Vec<u64> = (0..N as u64).map(|i| (i * 31 + 7) % T).collect();
+    let y: Vec<u64> = (0..N as u64).map(|i| (i * i + 3) % T).collect();
+    let cx = encrypt(&mut rng, &p, &pk, &enc.encode(&x));
+    let cy = encrypt(&mut rng, &p, &pk, &enc.encode(&y));
+    let prod = relinearize(&p, &hom_mul(&p, &cx, &cy), &rk);
+    let got = enc.decode(&decrypt(&p, &sk, &prod));
+    let want: Vec<u64> = x.iter().zip(&y).map(|(a, b)| a * b % T).collect();
+    assert_eq!(got, want);
 }

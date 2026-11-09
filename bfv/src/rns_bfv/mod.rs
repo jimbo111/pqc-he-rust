@@ -6,7 +6,7 @@
 //! - Keygen, encrypt, decrypt — per-prime, straightforward.
 //! - HomAdd — per-prime pointwise.
 //! - HomMul — **HPS** ([`hps`]): 보조 basis P 위 NTT tensor + exact RNS scale-and-round. Q 크기 제한 없음
-//!   (SEAL n=4096, Q≈2^109 동작). Relinearization 은 아직 없음 → 결과는 3 성분 (decrypt 는 지원).
+//!   (SEAL n=4096, Q≈2^109 동작). 결과 3 성분 → [`relin`] (special prime hybrid key switching) 으로 2 성분.
 //! - Decrypt — RNS-native (`[t·m̃]_Q` 를 Q → {t} 확장). noise budget 만 u128 lift (진단용).
 //! - Mod switching — drops highest prime from RNS basis (RNS-native).
 
@@ -18,6 +18,7 @@ pub mod keygen;
 pub mod mod_switch;
 pub mod ops;
 pub mod params;
+pub mod relin;
 
 pub use ciphertext::RnsCiphertext;
 pub use keygen::{keygen, RnsPublicKey, RnsSecretKey};
