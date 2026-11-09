@@ -68,24 +68,30 @@ pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
 /// FIPS 205 Algorithm 5 — chain function. `x_in` 에서 시작해 F 를 `s` 번 적용 (`i..i+s`).
 ///
 /// 각 iteration 마다 `adrs.set_hash_address(j)` 로 chain 내 위치 명시.
-pub fn chain<H: HashFns>(x_in: &[u8], i: u32, s: u32, pk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
-    let mut tmp = x_in.to_vec();
+pub fn chain<H: HashFns>(x_in: &[u8], i: u32, s: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8> {
+    // 두 stack 버퍼를 번갈아 쓴다 — F 호출당 heap 할당 0 (REVIEW R-28). N ≤ 32.
+    let n = x_in.len();
+    let (mut buf_a, mut buf_b) = ([0u8; 32], [0u8; 32]);
+    buf_a[..n].copy_from_slice(x_in);
+    let (mut cur, mut nxt) = (&mut buf_a, &mut buf_b);
     let mut work_adrs = *adrs;
     for j in i..(i + s) {
         work_adrs.set_hash_address(j);
-        let next = H::f(pk_seed, &work_adrs, &tmp);
-        // 첫 iteration 의 `tmp` 는 WOTS+ secret element 사본 — 교체 전에 zeroize.
-        tmp.zeroize();
-        tmp = next;
+        H::f_into(pk_seed, &work_adrs, &cur[..n], &mut nxt[..n]);
+        core::mem::swap(&mut cur, &mut nxt);
     }
-    tmp
+    let out = cur[..n].to_vec();
+    // 첫 값은 WOTS+ secret element 사본 — 두 버퍼 모두 zeroize.
+    buf_a.zeroize();
+    buf_b.zeroize();
+    out
 }
 
 /// FIPS 205 Algorithm 6 — `wots_pkGen`. WOTS+ keypair 의 public key 생성.
 ///
 /// Input: `sk_seed`, `pk_seed`, `adrs` (WOTS+ keypair context — type/keypair_address 설정).
 /// Output: WOTS+ public key (`n` bytes).
-pub fn wots_pkgen<H, P>(sk_seed: &[u8], pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+pub fn wots_pkgen<H, P>(sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
@@ -123,7 +129,7 @@ where
 ///
 /// Input: `msg` (n bytes), `sk_seed`, `pk_seed`, `adrs` (WOTS+ keypair context).
 /// Output: WOTS+ signature (`LEN * N` bytes).
-pub fn wots_sign<H, P>(msg: &[u8], sk_seed: &[u8], pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+pub fn wots_sign<H, P>(msg: &[u8], sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
@@ -155,7 +161,7 @@ where
 /// FIPS 205 Algorithm 8 — `wots_pkFromSig`. Verify path 의 public key 복구.
 ///
 /// 각 chain 을 `(w-1 - d_i)` 만큼 추가 적용 → T_len 압축.
-pub fn wots_pk_from_sig<H, P>(sig: &[u8], msg: &[u8], pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+pub fn wots_pk_from_sig<H, P>(sig: &[u8], msg: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
@@ -247,7 +253,7 @@ mod tests {
         let x = [0xAAu8; 16];
         let pk_seed = [0xBBu8; 16];
         let adrs = Adrs::new();
-        let out = chain::<ShakeHash<16>>(&x, 0, 0, &pk_seed, &adrs);
+        let out = chain::<ShakeHash<16>>(&x, 0, 0, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_eq!(out, x);
     }
 
@@ -257,11 +263,11 @@ mod tests {
         let pk_seed = [0xBBu8; 16];
         let mut adrs = Adrs::new();
         adrs.set_hash_address(7);     // initial value 무시되어야 (chain 이 i 로 재설정)
-        let chained = chain::<ShakeHash<16>>(&x, 5, 1, &pk_seed, &adrs);
+        let chained = chain::<ShakeHash<16>>(&x, 5, 1, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         // chain(i=5, s=1) → set_hash_address(5), F(pk, adrs, x).
         let mut expected_adrs = adrs;
         expected_adrs.set_hash_address(5);
-        let expected = ShakeHash::<16>::f(&pk_seed, &expected_adrs, &x);
+        let expected = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk_seed), &expected_adrs, &x);
         assert_eq!(chained, expected);
     }
 
@@ -270,14 +276,14 @@ mod tests {
         let x = [0xAAu8; 16];
         let pk_seed = [0xBBu8; 16];
         let adrs = Adrs::new();
-        let chained = chain::<ShakeHash<16>>(&x, 0, 2, &pk_seed, &adrs);
+        let chained = chain::<ShakeHash<16>>(&x, 0, 2, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         // 수동 verify: chain(0, 2) = F(set(1), F(set(0), x))
         let mut a0 = adrs;
         a0.set_hash_address(0);
-        let h0 = ShakeHash::<16>::f(&pk_seed, &a0, &x);
+        let h0 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk_seed), &a0, &x);
         let mut a1 = adrs;
         a1.set_hash_address(1);
-        let h1 = ShakeHash::<16>::f(&pk_seed, &a1, &h0);
+        let h1 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk_seed), &a1, &h0);
         assert_eq!(chained, h1);
     }
 
@@ -300,15 +306,15 @@ mod tests {
         let adrs = shake_128f_wots_adrs(0, 0, 0);
 
         // pkgen → pk
-        let pk = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &adrs);
+        let pk = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_eq!(pk.len(), 16);
 
         // sign → sig
-        let sig = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &pk_seed, &adrs);
+        let sig = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_eq!(sig.len(), 35 * 16); // LEN * N
 
         // verify: pk_from_sig(sig, msg) == pk
-        let pk_recovered = wots_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &msg, &pk_seed, &adrs);
+        let pk_recovered = wots_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &msg, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_eq!(pk_recovered, pk, "WOTS+ verify: pk_from_sig 가 pkgen 과 일치해야");
     }
 
@@ -320,8 +326,8 @@ mod tests {
         let msg1 = [0x33u8; 16];
         let msg2 = [0x34u8; 16];
 
-        let sig1 = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg1, &sk_seed, &pk_seed, &adrs);
-        let sig2 = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg2, &sk_seed, &pk_seed, &adrs);
+        let sig1 = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg1, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let sig2 = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg2, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_ne!(sig1, sig2);
     }
 
@@ -332,11 +338,11 @@ mod tests {
         let msg = [0x33u8; 16];
         let adrs = shake_128f_wots_adrs(0, 0, 0);
 
-        let pk = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &adrs);
-        let mut sig = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &pk_seed, &adrs);
+        let pk = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let mut sig = wots_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         sig[0] ^= 1; // flip 1 bit
 
-        let pk_recovered = wots_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &msg, &pk_seed, &adrs);
+        let pk_recovered = wots_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &msg, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_ne!(pk_recovered, pk, "변조된 sig 는 다른 pk 로 복구되어야");
     }
 
@@ -347,8 +353,8 @@ mod tests {
         let a0 = shake_128f_wots_adrs(0, 0, 0);
         let a1 = shake_128f_wots_adrs(0, 0, 1);
 
-        let pk0 = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &a0);
-        let pk1 = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &a1);
+        let pk0 = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &a0);
+        let pk1 = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &a1);
         assert_ne!(pk0, pk1, "다른 keypair_address → 다른 WOTS+ pk");
     }
 }

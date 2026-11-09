@@ -46,7 +46,7 @@ pub fn fors_msg_to_indices<P: SlhParam>(md: &[u8]) -> Vec<u32> {
 /// ⚠️ `ForsPrf` (type=6) ADRS 사용 (FIPS 205 신규).
 pub fn fors_sk_gen<H: HashFns>(
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &H::Ctx,
     adrs: &Adrs,
     idx: u32,
 ) -> Vec<u8> {
@@ -62,7 +62,7 @@ pub fn fors_sk_gen<H: HashFns>(
 ///
 /// `i` = node horizontal index at height `z`. Leaves = `2^a`.
 /// `z = 0` 의 leaf 값 = `F(PK.seed, ADRS, fors_sk_gen(i))`.
-pub fn fors_node<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+pub fn fors_node<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
@@ -96,7 +96,7 @@ where
 /// FIPS 205 Algorithm 14 — `fors_sign`. k 개 tree 각각: sk leaf || auth path.
 ///
 /// Output length = `K * (A + 1) * N` bytes.
-pub fn fors_sign<H, P>(md: &[u8], sk_seed: &[u8], pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+pub fn fors_sign<H, P>(md: &[u8], sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
@@ -130,7 +130,7 @@ where
 /// FIPS 205 Algorithm 15 — `fors_pk_from_sig`. Auth path 로 FORS public key 복구.
 ///
 /// Output = `T_k(PK.seed, FORS_ROOTS ADRS, root_0 || ... || root_{k-1})` (N bytes).
-pub fn fors_pk_from_sig<H, P>(sig_fors: &[u8], md: &[u8], pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+pub fn fors_pk_from_sig<H, P>(sig_fors: &[u8], md: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
@@ -265,7 +265,7 @@ mod tests {
         let pk_seed = [0x22u8; 16];
         let md = [0x33u8; 32];
         let adrs = fresh_fors_adrs();
-        let sig = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &pk_seed, &adrs);
+        let sig = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_eq!(sig.len(), 3696);
     }
 
@@ -276,12 +276,12 @@ mod tests {
         let md = [0xCCu8; 32];
         let adrs = fresh_fors_adrs();
 
-        let sig = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &pk_seed, &adrs);
-        let pk1 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &md, &pk_seed, &adrs);
+        let sig = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let pk1 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &md, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
 
         // 같은 (sk_seed, pk_seed, md, adrs) 두 번 → 같은 pk.
-        let sig2 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &pk_seed, &adrs);
-        let pk2 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig2, &md, &pk_seed, &adrs);
+        let sig2 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let pk2 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig2, &md, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_eq!(pk1, pk2);
         assert_eq!(sig, sig2);
     }
@@ -292,8 +292,8 @@ mod tests {
         let pk_seed = [0xBBu8; 16];
         let adrs = fresh_fors_adrs();
 
-        let sig1 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&[0x11; 32], &sk_seed, &pk_seed, &adrs);
-        let sig2 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&[0x12; 32], &sk_seed, &pk_seed, &adrs);
+        let sig1 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&[0x11; 32], &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let sig2 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&[0x12; 32], &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_ne!(sig1, sig2);
     }
 
@@ -304,18 +304,18 @@ mod tests {
         let md = [0xCCu8; 32];
         let adrs = fresh_fors_adrs();
 
-        let mut sig = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &pk_seed, &adrs);
-        let original_pk = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &md, &pk_seed, &adrs);
+        let mut sig = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let original_pk = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &md, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
 
         // 변조 — secret leaf (첫 N byte)
         sig[0] ^= 1;
-        let tampered_pk = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &md, &pk_seed, &adrs);
+        let tampered_pk = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &md, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_ne!(original_pk, tampered_pk);
 
         // 변조 복원, auth path 변조
         sig[0] ^= 1;
         sig[16] ^= 1; // first auth path node
-        let tampered_pk2 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &md, &pk_seed, &adrs);
+        let tampered_pk2 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig, &md, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_ne!(original_pk, tampered_pk2);
     }
 
@@ -334,12 +334,12 @@ mod tests {
         let mut adrs2 = adrs1;
         adrs2.set_keypair_address(1);
 
-        let sig1 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &pk_seed, &adrs1);
-        let sig2 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &pk_seed, &adrs2);
+        let sig1 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs1);
+        let sig2 = fors_sign::<ShakeHash<16>, SlhDsaShake128f>(&md, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &adrs2);
         assert_ne!(sig1, sig2);
 
-        let pk1 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig1, &md, &pk_seed, &adrs1);
-        let pk2 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig2, &md, &pk_seed, &adrs2);
+        let pk1 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig1, &md, &ShakeHash::<16>::ctx(&pk_seed), &adrs1);
+        let pk2 = fors_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(&sig2, &md, &ShakeHash::<16>::ctx(&pk_seed), &adrs2);
         assert_ne!(pk1, pk2);
     }
 }

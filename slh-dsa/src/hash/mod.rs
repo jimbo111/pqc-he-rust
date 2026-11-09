@@ -20,21 +20,37 @@ pub trait HashFns {
     /// 보안 파라미터 / hash output 길이 (bytes). 16/24/32 중 하나.
     const N: usize;
 
+    /// `PK.seed` 에 대한 사전계산 context (REVIEW R-28).
+    ///
+    /// F/H/T_l/PRF 의 입력은 항상 `PK.seed` 로 시작한다. SHA-2 는 `PK.seed ‖ 0^(64−n)` 이 정확히
+    /// SHA-256 1 block (SHA-512 는 128-byte block) 이라 키당 1 회 압축한 midstate 를 복제하면 호출당
+    /// 압축이 1 회 줄어든다 (F 는 2 → 1) — SPHINCS+ 참조 구현의 표준 최적화. SHAKE 는 흡수 상태를 복제.
+    type Ctx;
+
+    /// `PK.seed` → context. 서명 / 검증 / keygen 1 회당 1 번.
+    fn ctx(pk_seed: &[u8]) -> Self::Ctx;
+
     /// `F(PK.seed, ADRS, M_1)` — WOTS+ chain step.
     /// SHAKE: `SHAKE256(PK.seed || ADRS || M_1, 8n)`.
     /// SHA-2: `SHA-256(PK.seed || toByte(0, 64-n) || ADRSc || M_1) [trunc n]` (모든 n 에서 SHA-256).
-    fn f(pk_seed: &[u8], adrs: &Adrs, m_1: &[u8]) -> Vec<u8>;
+    fn f(ctx: &Self::Ctx, adrs: &Adrs, m_1: &[u8]) -> Vec<u8>;
+
+    /// [`Self::f`] 를 `out` (N bytes) 에 할당 없이 기록 — WOTS+ chain hot loop 용 (REVIEW R-28).
+    /// `m_1` 과 `out` 은 겹치면 안 된다 (borrow 규칙이 보장).
+    fn f_into(ctx: &Self::Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
+        out.copy_from_slice(&Self::f(ctx, adrs, m_1));
+    }
 
     /// `H(PK.seed, ADRS, M_1, M_2)` — tree node (2-input).
-    fn h(pk_seed: &[u8], adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8>;
+    fn h(ctx: &Self::Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8>;
 
     /// `T_l(PK.seed, ADRS, M)` — l-input tweak. M 은 가변 길이.
     /// WOTS+ PK 압축 (len*n bytes), FORS roots 압축 (k*n bytes) 에서 사용.
-    fn t_l(pk_seed: &[u8], adrs: &Adrs, m: &[u8]) -> Vec<u8>;
+    fn t_l(ctx: &Self::Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8>;
 
     /// `PRF(PK.seed, SK.seed, ADRS)` — 비밀 원소 유도.
     /// ADRS 의 type 은 WOTS_PRF (5) 또는 FORS_PRF (6) — caller 가 설정.
-    fn prf(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8>;
+    fn prf(ctx: &Self::Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8>;
 
     /// `PRF_msg(SK.prf, opt_rand, M)` — message randomizer `R`.
     /// SHAKE: `SHAKE256(SK.prf || opt_rand || M, 8n)`.

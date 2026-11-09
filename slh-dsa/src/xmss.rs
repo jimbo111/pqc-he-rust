@@ -20,7 +20,7 @@ use crate::wots::{wots_pk_from_sig, wots_pkgen, wots_sign};
 /// `z` = target height (0 = leaf = WOTS+ pk).
 ///
 /// `adrs` 는 XMSS tree 외부 context (layer + tree address 설정됨).
-pub fn xmss_node<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &[u8], adrs: &Adrs) -> Vec<u8>
+pub fn xmss_node<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
@@ -50,7 +50,7 @@ pub fn xmss_sign<H, P>(
     msg: &[u8],
     sk_seed: &[u8],
     idx: u32,
-    pk_seed: &[u8],
+    pk_seed: &H::Ctx,
     adrs: &Adrs,
 ) -> Vec<u8>
 where
@@ -86,7 +86,7 @@ pub fn xmss_pk_from_sig<H, P>(
     idx: u32,
     sig_xmss: &[u8],
     msg: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &H::Ctx,
     adrs: &Adrs,
 ) -> Vec<u8>
 where
@@ -149,12 +149,12 @@ mod tests {
         let pk_seed = [0x22u8; 16];
         let adrs = fresh_adrs();
 
-        let leaf_via_node = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 5, 0, &pk_seed, &adrs);
+        let leaf_via_node = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 5, 0, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
 
         let mut wots_adrs = adrs;
         wots_adrs.set_type_and_clear(AdrsType::WotsHash);
         wots_adrs.set_keypair_address(5);
-        let leaf_direct = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed, &wots_adrs);
+        let leaf_direct = wots_pkgen::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed), &wots_adrs);
 
         assert_eq!(leaf_via_node, leaf_direct, "z=0 인 xmss_node 는 wots_pkgen 과 같아야");
     }
@@ -165,16 +165,16 @@ mod tests {
         let pk_seed = [0x22u8; 16];
         let adrs = fresh_adrs();
 
-        let node_z1_i0 = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 1, &pk_seed, &adrs);
+        let node_z1_i0 = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 1, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
 
         // 수동 verify:
-        let leaf_0 = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 0, &pk_seed, &adrs);
-        let leaf_1 = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 1, 0, &pk_seed, &adrs);
+        let leaf_0 = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 0, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let leaf_1 = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 1, 0, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         let mut h_adrs = adrs;
         h_adrs.set_type_and_clear(AdrsType::Tree);
         h_adrs.set_tree_height(1);
         h_adrs.set_tree_index(0);
-        let expected = ShakeHash::<16>::h(&pk_seed, &h_adrs, &leaf_0, &leaf_1);
+        let expected = ShakeHash::<16>::h(&ShakeHash::<16>::ctx(&pk_seed), &h_adrs, &leaf_0, &leaf_1);
 
         assert_eq!(node_z1_i0, expected);
     }
@@ -187,7 +187,7 @@ mod tests {
         let msg = [0x33u8; 16];
         let adrs = fresh_adrs();
 
-        let sig = xmss_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, 0, &pk_seed, &adrs);
+        let sig = xmss_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, 0, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         assert_eq!(sig.len(), 608);
     }
 
@@ -200,12 +200,12 @@ mod tests {
         let adrs = fresh_adrs();
 
         // Root from treehash directly.
-        let expected_root = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 3, &pk_seed, &adrs);
+        let expected_root = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 3, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
 
         for idx in 0..8u32 {
-            let sig = xmss_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, idx, &pk_seed, &adrs);
+            let sig = xmss_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, idx, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
             let recovered_root = xmss_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(
-                idx, &sig, &msg, &pk_seed, &adrs,
+                idx, &sig, &msg, &ShakeHash::<16>::ctx(&pk_seed), &adrs,
             );
             assert_eq!(recovered_root, expected_root, "idx {} root 복구 실패", idx);
         }
@@ -218,12 +218,12 @@ mod tests {
         let msg = [0xCCu8; 16];
         let adrs = fresh_adrs();
 
-        let expected_root = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 3, &pk_seed, &adrs);
-        let mut sig = xmss_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, 0, &pk_seed, &adrs);
+        let expected_root = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 3, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let mut sig = xmss_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, 0, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         sig[0] ^= 1; // flip first byte of WOTS+ sig
 
         let recovered = xmss_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(
-            0, &sig, &msg, &pk_seed, &adrs,
+            0, &sig, &msg, &ShakeHash::<16>::ctx(&pk_seed), &adrs,
         );
         assert_ne!(recovered, expected_root);
     }
@@ -235,13 +235,13 @@ mod tests {
         let msg = [0xCCu8; 16];
         let adrs = fresh_adrs();
 
-        let expected_root = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 3, &pk_seed, &adrs);
-        let mut sig = xmss_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, 0, &pk_seed, &adrs);
+        let expected_root = xmss_node::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, 0, 3, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
+        let mut sig = xmss_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, 0, &ShakeHash::<16>::ctx(&pk_seed), &adrs);
         // auth path 시작 위치 = LEN*N = 560
         sig[560] ^= 1;
 
         let recovered = xmss_pk_from_sig::<ShakeHash<16>, SlhDsaShake128f>(
-            0, &sig, &msg, &pk_seed, &adrs,
+            0, &sig, &msg, &ShakeHash::<16>::ctx(&pk_seed), &adrs,
         );
         assert_ne!(recovered, expected_root);
     }

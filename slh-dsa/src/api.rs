@@ -53,7 +53,7 @@ where
     let mut adrs = Adrs::new();
     adrs.set_layer_address((P::D - 1) as u32);
     adrs.set_tree_address(0);
-    let pk_root = xmss_node::<H, P>(sk_seed, 0, P::HP as u32, pk_seed, &adrs);
+    let pk_root = xmss_node::<H, P>(sk_seed, 0, P::HP as u32, &H::ctx(pk_seed), &adrs);
 
     // SK = SK.seed || SK.prf || PK.seed || PK.root
     let mut sk = Vec::with_capacity(P::SK_BYTES);
@@ -113,11 +113,12 @@ where
     adrs.set_type_and_clear(AdrsType::ForsTree);
     adrs.set_keypair_address(idx_leaf);
 
-    let sig_fors = fors_sign::<H, P>(md, sk_seed, pk_seed, &adrs);
-    let pk_fors = fors_pk_from_sig::<H, P>(&sig_fors, md, pk_seed, &adrs);
+    let ctx = H::ctx(pk_seed);
+    let sig_fors = fors_sign::<H, P>(md, sk_seed, &ctx, &adrs);
+    let pk_fors = fors_pk_from_sig::<H, P>(&sig_fors, md, &ctx, &adrs);
 
     // HT sign on PK_FORS
-    let sig_ht = ht_sign::<H, P>(&pk_fors, sk_seed, pk_seed, idx_tree, idx_leaf);
+    let sig_ht = ht_sign::<H, P>(&pk_fors, sk_seed, &ctx, idx_tree, idx_leaf);
 
     let mut sig = Vec::with_capacity(P::sig_bytes());
     sig.extend_from_slice(&r);
@@ -156,10 +157,11 @@ where
     adrs.set_tree_address(idx_tree);
     adrs.set_type_and_clear(AdrsType::ForsTree);
     adrs.set_keypair_address(idx_leaf);
-    let pk_fors = fors_pk_from_sig::<H, P>(sig_fors, md, pk_seed, &adrs);
+    let ctx = H::ctx(pk_seed);
+    let pk_fors = fors_pk_from_sig::<H, P>(sig_fors, md, &ctx, &adrs);
 
     // HT verify with PK.root
-    ht_verify::<H, P>(&pk_fors, sig_ht, pk_seed, idx_tree, idx_leaf, pk_root)
+    ht_verify::<H, P>(&pk_fors, sig_ht, &ctx, idx_tree, idx_leaf, pk_root)
 }
 
 /// FIPS 205 §10.2 — H_msg digest 의 split.

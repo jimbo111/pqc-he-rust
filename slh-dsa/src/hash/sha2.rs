@@ -30,26 +30,47 @@ pub struct Sha2Hash<const N: usize>;
 const SHA256_BLOCK: usize = 64;
 const SHA512_BLOCK: usize = 128;
 
-/// SHA-256 zero-pad 후 hash, n bytes 잘라 반환.
-fn sha256_trunc(parts: &[&[u8]], pk_seed_len: usize, n: usize) -> Vec<u8> {
-    let mut h = Sha256::new();
-    h.update(parts[0]); // PK.seed
-    // toByte(0, BlockSize - n) zero padding — SHA-256 block = 64 bytes
-    let pad = SHA256_BLOCK - pk_seed_len;
-    h.update(alloc::vec![0u8; pad]);
-    for p in &parts[1..] {
+/// `PK.seed ‖ 0^(64−n)` / `PK.seed ‖ 0^(128−n)` 를 압축해 둔 SHA-256 / SHA-512 midstate (REVIEW R-28).
+#[derive(Clone)]
+pub struct Sha2Ctx {
+    s256: Sha256,
+    s512: Sha512,
+}
+
+impl Sha2Ctx {
+    fn new(pk_seed: &[u8]) -> Self {
+        let mut s256 = Sha256::new();
+        s256.update(pk_seed);
+        s256.update(&[0u8; SHA256_BLOCK][..SHA256_BLOCK - pk_seed.len()]);
+        let mut s512 = Sha512::new();
+        s512.update(pk_seed);
+        s512.update(&[0u8; SHA512_BLOCK][..SHA512_BLOCK - pk_seed.len()]);
+        Self { s256, s512 }
+    }
+}
+
+/// midstate 에서 이어서 SHA-256, n bytes 절단.
+fn sha256_trunc(ctx: &Sha2Ctx, parts: &[&[u8]], n: usize) -> Vec<u8> {
+    let mut h = ctx.s256.clone();
+    for p in parts {
         h.update(p);
     }
     h.finalize()[..n].to_vec()
 }
 
-/// SHA-512 zero-pad 후 hash, n bytes 잘라 반환.
-fn sha512_trunc(parts: &[&[u8]], pk_seed_len: usize, n: usize) -> Vec<u8> {
-    let mut h = Sha512::new();
-    h.update(parts[0]); // PK.seed
-    let pad = SHA512_BLOCK - pk_seed_len;
-    h.update(alloc::vec![0u8; pad]);
-    for p in &parts[1..] {
+/// F (모든 n 에서 SHA-256) 를 할당 없이 `out` 에.
+fn sha256_f_into(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
+    let mut h = ctx.s256.clone();
+    h.update(adrs.compressed_22());
+    h.update(m_1);
+    let n = out.len();
+    out.copy_from_slice(&h.finalize()[..n]);
+}
+
+/// midstate 에서 이어서 SHA-512, n bytes 절단.
+fn sha512_trunc(ctx: &Sha2Ctx, parts: &[&[u8]], n: usize) -> Vec<u8> {
+    let mut h = ctx.s512.clone();
+    for p in parts {
         h.update(p);
     }
     h.finalize()[..n].to_vec()
@@ -158,22 +179,31 @@ fn mgf1_sha512(seed: &[u8], out_len: usize) -> Vec<u8> {
 
 impl HashFns for Sha2Hash<16> {
     const N: usize = 16;
+    type Ctx = Sha2Ctx;
 
-    fn f(pk_seed: &[u8], adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha256_trunc(&[pk_seed, &c, m_1], 16, 16)
+    fn ctx(pk_seed: &[u8]) -> Sha2Ctx {
+        Sha2Ctx::new(pk_seed)
     }
-    fn h(pk_seed: &[u8], adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha256_trunc(&[pk_seed, &c, m_left, m_right], 16, 16)
+
+    fn f_into(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
+        sha256_f_into(ctx, adrs, m_1, out);
     }
-    fn t_l(pk_seed: &[u8], adrs: &Adrs, m: &[u8]) -> Vec<u8> {
+
+    fn f(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
         let c = adrs.compressed_22();
-        sha256_trunc(&[pk_seed, &c, m], 16, 16)
+        sha256_trunc(ctx, &[&c, m_1], 16)
     }
-    fn prf(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
+    fn h(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
         let c = adrs.compressed_22();
-        sha256_trunc(&[pk_seed, &c, sk_seed], 16, 16)
+        sha256_trunc(ctx, &[&c, m_left, m_right], 16)
+    }
+    fn t_l(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8> {
+        let c = adrs.compressed_22();
+        sha256_trunc(ctx, &[&c, m], 16)
+    }
+    fn prf(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
+        let c = adrs.compressed_22();
+        sha256_trunc(ctx, &[&c, sk_seed], 16)
     }
     fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {
         hmac_sha256_trunc(sk_prf, &[opt_rand, msg], 16)
@@ -201,24 +231,33 @@ impl HashFns for Sha2Hash<16> {
 
 impl HashFns for Sha2Hash<24> {
     const N: usize = 24;
+    type Ctx = Sha2Ctx;
 
-    fn f(pk_seed: &[u8], adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
+    fn ctx(pk_seed: &[u8]) -> Sha2Ctx {
+        Sha2Ctx::new(pk_seed)
+    }
+
+    fn f_into(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
+        sha256_f_into(ctx, adrs, m_1, out);
+    }
+
+    fn f(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
         // F always SHA-256 — even for n≥24 (FIPS 205 §11.2.2).
         let c = adrs.compressed_22();
-        sha256_trunc(&[pk_seed, &c, m_1], 24, 24)
+        sha256_trunc(ctx, &[&c, m_1], 24)
     }
-    fn h(pk_seed: &[u8], adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
+    fn h(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
         let c = adrs.compressed_22();
-        sha512_trunc(&[pk_seed, &c, m_left, m_right], 24, 24)
+        sha512_trunc(ctx, &[&c, m_left, m_right], 24)
     }
-    fn t_l(pk_seed: &[u8], adrs: &Adrs, m: &[u8]) -> Vec<u8> {
+    fn t_l(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8> {
         let c = adrs.compressed_22();
-        sha512_trunc(&[pk_seed, &c, m], 24, 24)
+        sha512_trunc(ctx, &[&c, m], 24)
     }
-    fn prf(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
+    fn prf(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
         // PRF always SHA-256 — same as F, regardless of n (FIPS 205 §11.2.2 + slhdsa-c).
         let c = adrs.compressed_22();
-        sha256_trunc(&[pk_seed, &c, sk_seed], 24, 24)
+        sha256_trunc(ctx, &[&c, sk_seed], 24)
     }
     fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {
         hmac_sha512_trunc(sk_prf, &[opt_rand, msg], 24)
@@ -244,23 +283,32 @@ impl HashFns for Sha2Hash<24> {
 
 impl HashFns for Sha2Hash<32> {
     const N: usize = 32;
+    type Ctx = Sha2Ctx;
 
-    fn f(pk_seed: &[u8], adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha256_trunc(&[pk_seed, &c, m_1], 32, 32)
+    fn ctx(pk_seed: &[u8]) -> Sha2Ctx {
+        Sha2Ctx::new(pk_seed)
     }
-    fn h(pk_seed: &[u8], adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha512_trunc(&[pk_seed, &c, m_left, m_right], 32, 32)
+
+    fn f_into(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
+        sha256_f_into(ctx, adrs, m_1, out);
     }
-    fn t_l(pk_seed: &[u8], adrs: &Adrs, m: &[u8]) -> Vec<u8> {
+
+    fn f(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
         let c = adrs.compressed_22();
-        sha512_trunc(&[pk_seed, &c, m], 32, 32)
+        sha256_trunc(ctx, &[&c, m_1], 32)
     }
-    fn prf(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
+    fn h(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
+        let c = adrs.compressed_22();
+        sha512_trunc(ctx, &[&c, m_left, m_right], 32)
+    }
+    fn t_l(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8> {
+        let c = adrs.compressed_22();
+        sha512_trunc(ctx, &[&c, m], 32)
+    }
+    fn prf(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
         // PRF always SHA-256 — same as F.
         let c = adrs.compressed_22();
-        sha256_trunc(&[pk_seed, &c, sk_seed], 32, 32)
+        sha256_trunc(ctx, &[&c, sk_seed], 32)
     }
     fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {
         hmac_sha512_trunc(sk_prf, &[opt_rand, msg], 32)
@@ -290,10 +338,10 @@ mod tests {
         let pk = [0u8; 16];
         let adrs = Adrs::new();
         let m = [0u8; 16];
-        assert_eq!(Sha2Hash::<16>::f(&pk, &adrs, &m).len(), 16);
-        assert_eq!(Sha2Hash::<16>::h(&pk, &adrs, &m, &m).len(), 16);
-        assert_eq!(Sha2Hash::<16>::t_l(&pk, &adrs, &m).len(), 16);
-        assert_eq!(Sha2Hash::<16>::prf(&pk, &m, &adrs).len(), 16);
+        assert_eq!(Sha2Hash::<16>::f(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m).len(), 16);
+        assert_eq!(Sha2Hash::<16>::h(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m, &m).len(), 16);
+        assert_eq!(Sha2Hash::<16>::t_l(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m).len(), 16);
+        assert_eq!(Sha2Hash::<16>::prf(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &m, &adrs).len(), 16);
         assert_eq!(Sha2Hash::<16>::prf_msg(&m, &m, &m).len(), 16);
         assert_eq!(Sha2Hash::<16>::h_msg(&m, &pk, &pk, &m, 34).len(), 34);
     }
@@ -303,10 +351,10 @@ mod tests {
         let pk = [0u8; 24];
         let adrs = Adrs::new();
         let m = [0u8; 24];
-        assert_eq!(Sha2Hash::<24>::f(&pk, &adrs, &m).len(), 24);
-        assert_eq!(Sha2Hash::<24>::h(&pk, &adrs, &m, &m).len(), 24);
-        assert_eq!(Sha2Hash::<24>::t_l(&pk, &adrs, &m).len(), 24);
-        assert_eq!(Sha2Hash::<24>::prf(&pk, &m, &adrs).len(), 24);
+        assert_eq!(Sha2Hash::<24>::f(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m).len(), 24);
+        assert_eq!(Sha2Hash::<24>::h(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m, &m).len(), 24);
+        assert_eq!(Sha2Hash::<24>::t_l(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m).len(), 24);
+        assert_eq!(Sha2Hash::<24>::prf(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &m, &adrs).len(), 24);
         assert_eq!(Sha2Hash::<24>::prf_msg(&m, &m, &m).len(), 24);
         assert_eq!(Sha2Hash::<24>::h_msg(&m, &pk, &pk, &m, 40).len(), 40);
     }
@@ -316,10 +364,10 @@ mod tests {
         let pk = [0u8; 32];
         let adrs = Adrs::new();
         let m = [0u8; 32];
-        assert_eq!(Sha2Hash::<32>::f(&pk, &adrs, &m).len(), 32);
-        assert_eq!(Sha2Hash::<32>::h(&pk, &adrs, &m, &m).len(), 32);
-        assert_eq!(Sha2Hash::<32>::t_l(&pk, &adrs, &m).len(), 32);
-        assert_eq!(Sha2Hash::<32>::prf(&pk, &m, &adrs).len(), 32);
+        assert_eq!(Sha2Hash::<32>::f(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m).len(), 32);
+        assert_eq!(Sha2Hash::<32>::h(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m, &m).len(), 32);
+        assert_eq!(Sha2Hash::<32>::t_l(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m).len(), 32);
+        assert_eq!(Sha2Hash::<32>::prf(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &m, &adrs).len(), 32);
         assert_eq!(Sha2Hash::<32>::prf_msg(&m, &m, &m).len(), 32);
         assert_eq!(Sha2Hash::<32>::h_msg(&m, &pk, &pk, &m, 49).len(), 49);
     }
@@ -332,9 +380,9 @@ mod tests {
         let adrs = Adrs::new();
         let m = [0xBBu8; 24];
 
-        let f_out = Sha2Hash::<24>::f(&pk, &adrs, &m);
+        let f_out = Sha2Hash::<24>::f(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m);
         // H 의 2-입력 == concat 으로 호출 시
-        let h_out = Sha2Hash::<24>::h(&pk, &adrs, &m, &[]);
+        let h_out = Sha2Hash::<24>::h(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m, &[]);
         assert_ne!(f_out, h_out, "F(SHA-256) vs H(SHA-512) 가 같은 결과면 안됨");
     }
 
@@ -345,8 +393,8 @@ mod tests {
         let adrs = Adrs::new();
         let m = [0x22u8; 16];
         assert_eq!(
-            Sha2Hash::<16>::f(&pk, &adrs, &m),
-            Sha2Hash::<16>::f(&pk, &adrs, &m)
+            Sha2Hash::<16>::f(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m),
+            Sha2Hash::<16>::f(&crate::hash::sha2::Sha2Hash::<16>::ctx(&pk), &adrs, &m)
         );
     }
 

@@ -31,22 +31,37 @@ fn shake256(out_bytes: usize, parts: &[&[u8]]) -> Vec<u8> {
 
 impl<const N: usize> HashFns for ShakeHash<N> {
     const N: usize = N;
+    /// SHAKE 는 `PK.seed` 바이트 그대로 — 16–32 byte 흡수는 permutation 을 일으키지 않아,
+    /// 흡수 상태 (200 + 136 bytes) 를 복제하는 것보다 다시 흡수하는 쪽이 빠르다 (실측).
+    type Ctx = [u8; N];
 
-    fn f(pk_seed: &[u8], adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
-        shake256(N, &[pk_seed, adrs.as_bytes(), m_1])
+    fn ctx(pk_seed: &[u8]) -> [u8; N] {
+        pk_seed.try_into().expect("PK.seed must be N bytes")
     }
 
-    fn h(pk_seed: &[u8], adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
-        shake256(N, &[pk_seed, adrs.as_bytes(), m_left, m_right])
+    fn f(ctx: &[u8; N], adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
+        shake256(N, &[ctx, adrs.as_bytes(), m_1])
     }
 
-    fn t_l(pk_seed: &[u8], adrs: &Adrs, m: &[u8]) -> Vec<u8> {
-        shake256(N, &[pk_seed, adrs.as_bytes(), m])
+    fn f_into(ctx: &[u8; N], adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
+        let mut hasher = Shake256::default();
+        hasher.update(ctx);
+        hasher.update(adrs.as_bytes());
+        hasher.update(m_1);
+        hasher.finalize_xof().read(out);
     }
 
-    fn prf(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
+    fn h(ctx: &[u8; N], adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
+        shake256(N, &[ctx, adrs.as_bytes(), m_left, m_right])
+    }
+
+    fn t_l(ctx: &[u8; N], adrs: &Adrs, m: &[u8]) -> Vec<u8> {
+        shake256(N, &[ctx, adrs.as_bytes(), m])
+    }
+
+    fn prf(ctx: &[u8; N], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
         // FIPS 205 §11.1: PRF(PK.seed, SK.seed, ADRS) = SHAKE256(PK.seed || ADRS || SK.seed, 8n)
-        shake256(N, &[pk_seed, adrs.as_bytes(), sk_seed])
+        shake256(N, &[ctx, adrs.as_bytes(), sk_seed])
     }
 
     fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -73,7 +88,7 @@ mod tests {
         let pk = [0u8; 16];
         let adrs = Adrs::new();
         let m = [0u8; 16];
-        assert_eq!(ShakeHash::<16>::f(&pk, &adrs, &m).len(), 16);
+        assert_eq!(ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &adrs, &m).len(), 16);
     }
 
     #[test]
@@ -81,7 +96,7 @@ mod tests {
         let pk = [0u8; 24];
         let adrs = Adrs::new();
         let m = [0u8; 24];
-        assert_eq!(ShakeHash::<24>::f(&pk, &adrs, &m).len(), 24);
+        assert_eq!(ShakeHash::<24>::f(&ShakeHash::<24>::ctx(&pk), &adrs, &m).len(), 24);
     }
 
     #[test]
@@ -89,7 +104,7 @@ mod tests {
         let pk = [0u8; 32];
         let adrs = Adrs::new();
         let m = [0u8; 32];
-        assert_eq!(ShakeHash::<32>::f(&pk, &adrs, &m).len(), 32);
+        assert_eq!(ShakeHash::<32>::f(&ShakeHash::<32>::ctx(&pk), &adrs, &m).len(), 32);
     }
 
     #[test]
@@ -111,8 +126,8 @@ mod tests {
         let mut adrs = Adrs::new();
         adrs.set_layer_address(1);
         let m = [0xBBu8; 16];
-        let h1 = ShakeHash::<16>::f(&pk, &adrs, &m);
-        let h2 = ShakeHash::<16>::f(&pk, &adrs, &m);
+        let h1 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &adrs, &m);
+        let h2 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &adrs, &m);
         assert_eq!(h1, h2);
     }
 
@@ -128,8 +143,8 @@ mod tests {
         let mut a2 = Adrs::new();
         a2.set_type_and_clear(AdrsType::WotsPrf);
 
-        let h1 = ShakeHash::<16>::f(&pk, &a1, &m);
-        let h2 = ShakeHash::<16>::f(&pk, &a2, &m);
+        let h1 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &a1, &m);
+        let h2 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &a2, &m);
         assert_ne!(h1, h2, "WotsHash vs WotsPrf 의 ADRS 가 같은 hash 를 내면 안됨");
     }
 
@@ -140,8 +155,8 @@ mod tests {
         let adrs = Adrs::new();
         let m = [0x33u8; 16];
 
-        let h1 = ShakeHash::<16>::f(&pk1, &adrs, &m);
-        let h2 = ShakeHash::<16>::f(&pk2, &adrs, &m);
+        let h1 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk1), &adrs, &m);
+        let h2 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk2), &adrs, &m);
         assert_ne!(h1, h2);
     }
 
@@ -155,8 +170,8 @@ mod tests {
         let mut a2 = Adrs::new();
         a2.set_chain_address(1);
 
-        let h1 = ShakeHash::<16>::f(&pk, &a1, &m);
-        let h2 = ShakeHash::<16>::f(&pk, &a2, &m);
+        let h1 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &a1, &m);
+        let h2 = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &a2, &m);
         assert_ne!(h1, h2);
     }
 
@@ -171,12 +186,12 @@ mod tests {
         let m_left = [0xAAu8; 16];
         let m_right = [0xBBu8; 16];
 
-        let h_result = ShakeHash::<16>::h(&pk, &adrs, &m_left, &m_right);
+        let h_result = ShakeHash::<16>::h(&ShakeHash::<16>::ctx(&pk), &adrs, &m_left, &m_right);
 
         let mut concat = alloc::vec::Vec::with_capacity(32);
         concat.extend_from_slice(&m_left);
         concat.extend_from_slice(&m_right);
-        let f_result = ShakeHash::<16>::f(&pk, &adrs, &concat);
+        let f_result = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &adrs, &concat);
 
         assert_eq!(h_result, f_result, "H 와 F (concat input) 가 같은 SHAKE 호출이어야");
     }

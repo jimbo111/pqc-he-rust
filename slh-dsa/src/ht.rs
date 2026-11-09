@@ -21,7 +21,7 @@ use crate::xmss::{xmss_pk_from_sig, xmss_sign};
 pub fn ht_sign<H, P>(
     msg: &[u8],
     sk_seed: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &H::Ctx,
     mut idx_tree: u64,
     mut idx_leaf: u32,
 ) -> Vec<u8>
@@ -70,7 +70,7 @@ where
 pub fn ht_verify<H, P>(
     msg: &[u8],
     sig_ht: &[u8],
-    pk_seed: &[u8],
+    pk_seed: &H::Ctx,
     mut idx_tree: u64,
     mut idx_leaf: u32,
     expected_pk_root: &[u8],
@@ -123,13 +123,13 @@ mod tests {
         let sk_seed = [0x11u8; 16];
         let pk_seed = [0x22u8; 16];
         let msg = [0x33u8; 16];
-        let sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &pk_seed, 0, 0);
+        let sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), 0, 0);
         assert_eq!(sig.len(), 13_376);
     }
 
     /// HT 의 최상위 root = top-layer XMSS tree 의 treehash root.
     /// 본 함수는 `ht_sign + ht_verify` 가 일관되는지 검증할 때 expected_pk_root 로 사용.
-    fn compute_top_root<H, P>(sk_seed: &[u8], pk_seed: &[u8]) -> Vec<u8>
+    fn compute_top_root<H, P>(sk_seed: &[u8], pk_seed: &H::Ctx) -> Vec<u8>
     where
         H: HashFns,
         P: SlhParam,
@@ -146,10 +146,10 @@ mod tests {
         let pk_seed = [0xBBu8; 16];
         let msg = [0xCCu8; 16];
 
-        let top_root = compute_top_root::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed);
-        let sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &pk_seed, 0, 0);
+        let top_root = compute_top_root::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed));
+        let sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), 0, 0);
         let ok = ht_verify::<ShakeHash<16>, SlhDsaShake128f>(
-            &msg, &sig, &pk_seed, 0, 0, &top_root,
+            &msg, &sig, &ShakeHash::<16>::ctx(&pk_seed), 0, 0, &top_root,
         );
         assert!(ok, "HT roundtrip 실패 — idx_tree=0, idx_leaf=0");
     }
@@ -159,16 +159,16 @@ mod tests {
         let sk_seed = [0xAAu8; 16];
         let pk_seed = [0xBBu8; 16];
         let msg = [0xCCu8; 16];
-        let top_root = compute_top_root::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed);
+        let top_root = compute_top_root::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed));
 
         // D=22, HP=3 — full h=66 bits. idx 는 64-bit 안에서 자유.
         // 임의 위치 3개 검증.
         for (idx_tree, idx_leaf) in [(0u64, 0u32), (1, 0), (42, 5), (0xABCDEF, 7)] {
             let sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(
-                &msg, &sk_seed, &pk_seed, idx_tree, idx_leaf,
+                &msg, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), idx_tree, idx_leaf,
             );
             let ok = ht_verify::<ShakeHash<16>, SlhDsaShake128f>(
-                &msg, &sig, &pk_seed, idx_tree, idx_leaf, &top_root,
+                &msg, &sig, &ShakeHash::<16>::ctx(&pk_seed), idx_tree, idx_leaf, &top_root,
             );
             assert!(ok, "HT roundtrip 실패 — idx_tree={}, idx_leaf={}", idx_tree, idx_leaf);
         }
@@ -179,12 +179,12 @@ mod tests {
         let sk_seed = [0xAAu8; 16];
         let pk_seed = [0xBBu8; 16];
         let msg = [0xCCu8; 16];
-        let top_root = compute_top_root::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed);
+        let top_root = compute_top_root::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed));
 
-        let mut sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &pk_seed, 0, 0);
+        let mut sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), 0, 0);
         sig[100] ^= 1;
         let ok = ht_verify::<ShakeHash<16>, SlhDsaShake128f>(
-            &msg, &sig, &pk_seed, 0, 0, &top_root,
+            &msg, &sig, &ShakeHash::<16>::ctx(&pk_seed), 0, 0, &top_root,
         );
         assert!(!ok, "변조된 HT sig 가 verify 통과하면 안됨");
     }
@@ -195,11 +195,11 @@ mod tests {
         let pk_seed = [0xBBu8; 16];
         let msg = [0xCCu8; 16];
         let other_msg = [0xDDu8; 16];
-        let top_root = compute_top_root::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &pk_seed);
+        let top_root = compute_top_root::<ShakeHash<16>, SlhDsaShake128f>(&sk_seed, &ShakeHash::<16>::ctx(&pk_seed));
 
-        let sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &pk_seed, 0, 0);
+        let sig = ht_sign::<ShakeHash<16>, SlhDsaShake128f>(&msg, &sk_seed, &ShakeHash::<16>::ctx(&pk_seed), 0, 0);
         let ok = ht_verify::<ShakeHash<16>, SlhDsaShake128f>(
-            &other_msg, &sig, &pk_seed, 0, 0, &top_root,
+            &other_msg, &sig, &ShakeHash::<16>::ctx(&pk_seed), 0, 0, &top_root,
         );
         assert!(!ok);
     }
