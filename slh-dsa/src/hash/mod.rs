@@ -56,7 +56,7 @@ pub const fn h_msg_out_bytes(k: usize, a: usize, h: usize, d: usize) -> usize {
     let md_bits = k * a;
     let tree_bits = h - h / d;
     let leaf_bits = h / d;
-    ((md_bits + 7) / 8) + ((tree_bits + 7) / 8) + ((leaf_bits + 7) / 8)
+    md_bits.div_ceil(8) + tree_bits.div_ceil(8) + leaf_bits.div_ceil(8)
 }
 
 #[cfg(test)]

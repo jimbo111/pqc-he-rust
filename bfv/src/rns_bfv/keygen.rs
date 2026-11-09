@@ -1,6 +1,5 @@
 //! Multi-prime BFV keygen.
 
-use alloc::vec::Vec;
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw, sample_uniform_poly};
 use rand_core::RngCore;

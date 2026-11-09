@@ -116,15 +116,16 @@ impl RnsPoly {
     /// Forward NTT per prime.
     pub fn ntt_forward_assign(&mut self, tables: &[NttTables]) {
         assert_eq!(self.k(), tables.len());
-        for i in 0..self.k() {
-            ntt_forward(&mut self.residues[i], &tables[i]);
+        for (r, tab) in self.residues.iter_mut().zip(tables) {
+            ntt_forward(r, tab);
         }
     }
 
     /// Inverse NTT per prime.
     pub fn ntt_inverse_assign(&mut self, tables: &[NttTables]) {
-        for i in 0..self.k() {
-            ntt_inverse(&mut self.residues[i], &tables[i]);
+        assert_eq!(self.k(), tables.len());
+        for (r, tab) in self.residues.iter_mut().zip(tables) {
+            ntt_inverse(r, tab);
         }
     }
 }

@@ -36,6 +36,12 @@ impl Poly {
         self.coeffs.len()
     }
 
+    /// 계수가 하나도 없는지 (N = 0). 정상 파라미터에선 항상 false.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.coeffs.is_empty()
+    }
+
     /// `self += other` (점별 add mod q).
     pub fn add_assign(&mut self, other: &Self, m: &Modulus) {
         assert_eq!(self.len(), other.len());

@@ -152,11 +152,11 @@ where
 ///
 /// Returns `(md, idx_tree, idx_leaf)`. `md` 는 FORS 입력, 인덱스는 HT 의 시작 위치.
 fn split_digest<P: SlhParam>(digest: &[u8]) -> (&[u8], u64, u32) {
-    let md_bytes = (P::K * P::A + 7) / 8;
+    let md_bytes = (P::K * P::A).div_ceil(8);
     let tree_bits = P::H - P::H / P::D;
-    let tree_bytes = (tree_bits + 7) / 8;
+    let tree_bytes = tree_bits.div_ceil(8);
     let leaf_bits = P::H / P::D;
-    let leaf_bytes = (leaf_bits + 7) / 8;
+    let leaf_bytes = leaf_bits.div_ceil(8);
 
     let md = &digest[..md_bytes];
     let tmp_tree = &digest[md_bytes..md_bytes + tree_bytes];

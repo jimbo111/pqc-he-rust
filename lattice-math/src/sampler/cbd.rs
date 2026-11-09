@@ -14,11 +14,11 @@ extern crate alloc;
 
 /// CBD(η) — n samples in mod-q representation. `η ≤ 32` (u32 byte budget).
 pub fn sample_cbd_poly<R: RngCore>(rng: &mut R, n: usize, eta: usize, q: u64) -> Vec<u64> {
-    assert!(eta >= 1 && eta <= 32, "η must be in [1, 32]");
+    assert!((1..=32).contains(&eta), "η must be in [1, 32]");
     let mut out = vec![0u64; n];
     for c in out.iter_mut() {
         // 2η bits = a (η bits) || b (η bits).
-        let need_bytes = (2 * eta + 7) / 8;
+        let need_bytes = (2 * eta).div_ceil(8);
         let mut buf = [0u8; 8];
         rng.fill_bytes(&mut buf[..need_bytes]);
         let raw = u64::from_le_bytes(buf);
@@ -50,7 +50,7 @@ mod tests {
         let s = sample_cbd_poly(&mut rng, 10_000, 1, q);
         for &v in &s {
             let sv = signed_value(v, q);
-            assert!(sv >= -1 && sv <= 1, "η=1 sample out of range: {}", sv);
+            assert!((-1..=1).contains(&sv), "η=1 sample out of range: {}", sv);
         }
     }
 
@@ -61,7 +61,7 @@ mod tests {
         let s = sample_cbd_poly(&mut rng, 10_000, 20, q);
         for &v in &s {
             let sv = signed_value(v, q);
-            assert!(sv >= -20 && sv <= 20, "η=20 sample out of range: {}", sv);
+            assert!((-20..=20).contains(&sv), "η=20 sample out of range: {}", sv);
         }
     }
 

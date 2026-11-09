@@ -59,9 +59,9 @@ impl RnsBasis {
     pub fn from_rns_u128(&self, residues: &[u64]) -> u128 {
         assert_eq!(residues.len(), self.primes.len());
         let mut acc: u128 = 0;
-        for i in 0..self.primes.len() {
+        for (i, &res) in residues.iter().enumerate() {
             // term_i = (r_i · M_i^{-1} mod q_i) · M_i — coeff < q_i, M_i = Q/q_i → term < Q (overflow 없음).
-            let r = residues[i] % self.primes[i];
+            let r = res % self.primes[i];
             let coeff = self.moduli[i].mul(r, self.m_i_inv[i]) as u128;
             let term = (coeff * self.m_i[i]) % self.q_total;
             // acc, term < Q < 2^127 → acc + term < 2^128. 매 step reduce 로 wrap 원천 차단.
@@ -88,9 +88,9 @@ impl RnsBasis {
         for (j, &target_p) in target.primes.iter().enumerate() {
             let tm = &target.moduli[j];
             let mut acc: u64 = 0;
-            for i in 0..k {
-                let mi_mod_pj = (self.m_i[i] % target_p as u128) as u64;
-                let term = tm.mul(xi[i], mi_mod_pj);
+            for (&xi_i, &m_i) in xi.iter().zip(&self.m_i) {
+                let mi_mod_pj = (m_i % target_p as u128) as u64;
+                let term = tm.mul(xi_i, mi_mod_pj);
                 acc = tm.add(acc, term);
             }
             out[j] = acc;

@@ -40,7 +40,7 @@ pub fn base_w(x: &[u8], w: usize, out_len: usize) -> Vec<u8> {
 
 /// WOTS+ message digits + checksum digits (총 LEN 개) 계산.
 ///
-/// FIPS 205 §5.3 — checksum = Σ(w-1 - msg[i]), left-shifted, then base_w over LEN2 digits.
+/// FIPS 205 §5.3 — checksum = `Σ(w-1 - msg[i])`, left-shifted, then base_w over LEN2 digits.
 pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
     assert_eq!(msg.len(), P::N, "WOTS+ message length must equal n");
     let mut digits = base_w(msg, P::W, P::LEN1);
@@ -55,7 +55,7 @@ pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
     let lg_w = (P::W as u32).trailing_zeros() as usize;
     let shift = (8 - ((P::LEN2 * lg_w) % 8)) % 8;
     csum <<= shift;
-    let csum_bytes_len = (P::LEN2 * lg_w + 7) / 8;
+    let csum_bytes_len = (P::LEN2 * lg_w).div_ceil(8);
     let csum_be = csum.to_be_bytes();
     // Take last `csum_bytes_len` bytes of u64 big-endian repr.
     let csum_slice = &csum_be[8 - csum_bytes_len..];

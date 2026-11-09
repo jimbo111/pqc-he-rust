@@ -29,14 +29,11 @@ pub fn hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
     let mut out = Vec::with_capacity(max_dim);
     for i in 0..max_dim {
         let mut row = vec![0u64; n];
-        if i < a.dim() {
-            for j in 0..n {
-                row[j] = m.add(row[j], a.components_ntt[i][j]);
-            }
-        }
-        if i < b.dim() {
-            for j in 0..n {
-                row[j] = m.add(row[j], b.components_ntt[i][j]);
+        for src in [a, b] {
+            if let Some(c) = src.components_ntt.get(i) {
+                for (r, &x) in row.iter_mut().zip(c) {
+                    *r = m.add(*r, x);
+                }
             }
         }
         out.push(row);

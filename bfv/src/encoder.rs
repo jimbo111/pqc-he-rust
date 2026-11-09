@@ -8,7 +8,6 @@
 //! 본 구현은 raw INTT/NTT — slot 순서가 SEAL 와 다를 수 있음 (cross-test 시 권장은 inner-product correctness).
 
 use alloc::vec::Vec;
-use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 
 extern crate alloc;
@@ -62,22 +61,13 @@ mod tests {
     use crate::ops::hom_mul;
     use crate::params::BfvParams;
     use crate::relin::{keygen_relin, relinearize};
+    use lattice_math::mod_arith::Modulus;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
     fn n4_t17_encoder() -> BatchEncoder {
         // n=4, t=17 (17 ≡ 1 mod 8). ψ_t = 9 (primitive 8-th root mod 17).
         BatchEncoder::new(4, 17, 9)
-    }
-
-    fn find_psi(n: usize, q: u64) -> u64 {
-        let m = Modulus::new(q);
-        for c in 2u64..q {
-            if m.pow(c, n as u64) == q - 1 {
-                return c;
-            }
-        }
-        panic!("no primitive 2n root")
     }
 
     #[test]

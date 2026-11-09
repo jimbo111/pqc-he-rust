@@ -3,7 +3,7 @@
 //! Hash function 분기 (FIPS 205 §11.2 + pq-code-package/slhdsa-c 참조):
 //! - n=16: F/H/T_l/PRF 모두 SHA-256, PRF_msg = HMAC-SHA-256, H_msg = MGF1-SHA-256
 //! - n=24, 32: F **와 PRF** 만 SHA-256. H/T_l 는 SHA-512.
-//!             PRF_msg = HMAC-SHA-512, H_msg = MGF1-SHA-512
+//!   PRF_msg = HMAC-SHA-512, H_msg = MGF1-SHA-512
 //!
 //! ⚠️ **PRF 는 모든 n 에서 SHA-256** — round-3 / round-4 후속 spec 에서 흔히 헷갈리는 부분.
 //! 참조: pq-code-package/slhdsa-c slh_sha2.c 의 `slh_dsa_sha2_192f` 등 param 표.
@@ -32,7 +32,7 @@ fn sha256_trunc(parts: &[&[u8]], pk_seed_len: usize, n: usize) -> Vec<u8> {
     h.update(parts[0]); // PK.seed
     // toByte(0, BlockSize - n) zero padding — SHA-256 block = 64 bytes
     let pad = SHA256_BLOCK - pk_seed_len;
-    h.update(&alloc::vec![0u8; pad]);
+    h.update(alloc::vec![0u8; pad]);
     for p in &parts[1..] {
         h.update(p);
     }
@@ -44,7 +44,7 @@ fn sha512_trunc(parts: &[&[u8]], pk_seed_len: usize, n: usize) -> Vec<u8> {
     let mut h = Sha512::new();
     h.update(parts[0]); // PK.seed
     let pad = SHA512_BLOCK - pk_seed_len;
-    h.update(&alloc::vec![0u8; pad]);
+    h.update(alloc::vec![0u8; pad]);
     for p in &parts[1..] {
         h.update(p);
     }

@@ -1,4 +1,4 @@
-//! Lattice math foundation — R_q = Z_q[X]/(X^n+1) 산술, negacyclic NTT, RNS/FastBconv, samplers.
+//! Lattice math foundation — `R_q = Z_q[X]/(X^n+1)` 산술, negacyclic NTT, RNS/FastBconv, samplers.
 //!
 //! Samplers: uniform (rejection), ternary fixed-HW (Fisher-Yates, **variable-time**),
 //! CBD(η) Gaussian 근사 (per-sample constant-time). CDT discrete Gaussian 은 미구현.

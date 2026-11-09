@@ -37,17 +37,14 @@ pub fn keygen_relin<R: RngCore>(
     sk: &SecretKey,
     base_bits: u32,
 ) -> RelinKey {
-    assert!(base_bits >= 1 && base_bits <= 32);
+    assert!((1..=32).contains(&base_bits));
     let n = params.n;
     let m = &params.modulus;
     let q_bits = 64 - params.q.leading_zeros();
-    let k = ((q_bits as usize) + (base_bits as usize) - 1) / (base_bits as usize);
+    let k = (q_bits as usize).div_ceil(base_bits as usize);
 
     // s² in NTT domain.
-    let mut s2_ntt = vec![0u64; n];
-    for j in 0..n {
-        s2_ntt[j] = m.mul(sk.s_ntt[j], sk.s_ntt[j]);
-    }
+    let s2_ntt: Vec<u64> = sk.s_ntt.iter().map(|&s| m.mul(s, s)).collect();
 
     let mut keys = Vec::with_capacity(k);
     for i in 0..k {

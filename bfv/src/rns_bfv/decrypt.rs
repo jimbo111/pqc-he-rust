@@ -12,7 +12,7 @@ extern crate alloc;
 /// Decrypt `ct` using `sk`. Output: plaintext coefficients ∈ [0, t).
 ///
 /// 알고리즘:
-/// 1. Σ ct[i] · s^i (in NTT domain per prime) → INTT → coefficient domain per prime
+/// 1. `Σ ct[i] · s^i` (in NTT domain per prime) → INTT → coefficient domain per prime
 /// 2. For each coefficient j: CRT reconstruct to u128 in [0, Q)
 /// 3. Round to nearest multiple of Δ: m_j = ⌊(t · m̃_j + Q/2) / Q⌋ mod t
 pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Vec<u64> {

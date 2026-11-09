@@ -3,7 +3,7 @@
 //! sk 는 coefficient 도메인 (decrypt 직관성 위해), pk 는 NTT 도메인 (encrypt mul 빠르게).
 
 use alloc::vec::Vec;
-use lattice_math::ntt::{ntt_forward, NttTables};
+use lattice_math::ntt::ntt_forward;
 use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw, sample_uniform_poly};
 use rand_core::RngCore;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -100,11 +100,9 @@ mod tests {
         let (sk, pk) = keygen(&mut rng, &params);
 
         // Compute (b + a*s)_ntt
-        let mut t = vec![0u64; params.n];
-        for i in 0..params.n {
-            let as_term = params.modulus.mul(pk.a_ntt[i], sk.s_ntt[i]);
-            t[i] = params.modulus.add(pk.b_ntt[i], as_term);
-        }
+        let mut t: Vec<u64> = (0..params.n)
+            .map(|i| params.modulus.add(pk.b_ntt[i], params.modulus.mul(pk.a_ntt[i], sk.s_ntt[i])))
+            .collect();
         ntt_inverse(&mut t, &params.ntt);
 
         // |t|_∞ should be ≤ cbd_eta (since e ∈ [-η, η]).

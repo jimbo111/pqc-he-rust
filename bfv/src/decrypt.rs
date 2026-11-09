@@ -12,7 +12,6 @@ extern crate alloc;
 /// Decrypt `ct` using `sk`. Output: plaintext coefficients ∈ [0, t).
 pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> {
     assert_eq!(ct.n(), params.n);
-    let n = params.n;
     let modulus = &params.modulus;
 
     // Σ ct[i] · s^i  in NTT domain.
@@ -21,14 +20,13 @@ pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> 
 
     for i in 1..ct.dim() {
         let term = &ct.components_ntt[i];
-        for j in 0..n {
-            let t = modulus.mul(term[j], s_pow_ntt[j]);
-            acc_ntt[j] = modulus.add(acc_ntt[j], t);
+        for ((acc, &c), &sp) in acc_ntt.iter_mut().zip(term).zip(&s_pow_ntt) {
+            *acc = modulus.add(*acc, modulus.mul(c, sp));
         }
         // Next power: s^(i+1) = s^i · s. Only compute if needed.
         if i + 1 < ct.dim() {
-            for j in 0..n {
-                s_pow_ntt[j] = modulus.mul(s_pow_ntt[j], sk.s_ntt[j]);
+            for (sp, &s) in s_pow_ntt.iter_mut().zip(&sk.s_ntt) {
+                *sp = modulus.mul(*sp, s);
             }
         }
     }
@@ -106,10 +104,7 @@ mod tests {
         let (sk, pk) = keygen(&mut rng, &params);
 
         for trial in 0..3 {
-            let mut m = vec![0u64; params.n];
-            for i in 0..params.n {
-                m[i] = ((i + trial) as u64) & 1;
-            }
+            let m: Vec<u64> = (0..params.n).map(|i| ((i + trial) as u64) & 1).collect();
             let ct = encrypt(&mut rng, &params, &pk, &m);
             let decoded = decrypt(&params, &sk, &ct);
             assert_eq!(decoded, m, "trial {} failed", trial);
