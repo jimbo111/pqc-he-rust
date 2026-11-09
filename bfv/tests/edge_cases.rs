@@ -45,7 +45,7 @@ fn hom_add_identity_with_zero_ct() {
 
 #[test]
 fn hom_add_chain_noise_growth() {
-    // 100 HomAdd operations — verify noise budget holds up.
+    // 7 회 연속 HomAdd (t=8 → 1+7 = 8 ≡ 0 으로 한 바퀴 wrap) — noise 누적이 복호화를 깨지 않는지.
     let params = BfvParams::toy_n4();
     let mut rng = ChaCha20Rng::from_seed([0xA3; 32]);
     let (sk, pk) = keygen(&mut rng, &params);
@@ -59,20 +59,20 @@ fn hom_add_chain_noise_growth() {
         let dec = decrypt(&params, &sk, &ct_acc);
         let expected = (i + 1) % params.t;
         assert_eq!(dec[0], expected, "after {} adds, expected {} got {}", i, expected, dec[0]);
-        // Higher counts overflow t=8 modular, which is correct.
-        if i == 7 { break; }
     }
 }
 
 #[test]
 fn cross_key_decryption_fails() {
     // Encrypt under pk_A, attempt decrypt with sk_B → should not produce m.
-    let params = BfvParams::toy_n4();
+    // n=1024, t=2: 잘못된 키 복호화가 우연히 m 과 일치할 확률 ≈ 2^-1024.
+    // (이전 n=4, t=8 은 8^-4 = 1/4096 로 seed 를 바꾸면 flaky 할 수 있었음 — REVIEW R-24.)
+    let params = BfvParams::toy_n1024();
     let mut rng = ChaCha20Rng::from_seed([0xA4; 32]);
     let (sk_a, pk_a) = keygen(&mut rng, &params);
     let (sk_b, _pk_b) = keygen(&mut rng, &params);
 
-    let m = vec![3u64, 1, 4, 1];
+    let m: Vec<u64> = (0..params.n as u64).map(|i| (i * 7 + 3) % params.t).collect();
     let ct = encrypt(&mut rng, &params, &pk_a, &m);
 
     // Correct key
@@ -81,7 +81,6 @@ fn cross_key_decryption_fails() {
 
     // Wrong key
     let dec_b = decrypt(&params, &sk_b, &ct);
-    // 거의 100% 확률로 m 와 다름 (noise overflow due to wrong key).
     assert_ne!(dec_b, m, "wrong sk should not decrypt to original (would be a key-binding bug)");
 }
 
