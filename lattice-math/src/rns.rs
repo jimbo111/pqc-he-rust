@@ -4,7 +4,9 @@
 //!
 //! - [`RnsBasis`] holds primes + precomputed `M_i = Q/q_i` factors.
 //! - [`RnsBasis::to_rns`] / [`RnsBasis::from_rns_u128`] — exact for small Q ≤ 2^128.
-//! - [`RnsBasis::fast_bconv`] — approximate basis extension (used in BFV HomMul).
+//! - [`RnsBasis::fast_bconv`] — approximate basis extension (`x + αQ`, α ∈ [0, k)).
+//! - [`BaseConverter`] — **exact centered** basis extension (HPS float 보정). basis 곱 크기 제한 없음 —
+//!   BFV HPS HomMul / RNS-native decrypt 의 primitive (REVIEW R-22, R-29).
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -101,6 +103,109 @@ impl RnsBasis {
         }
 
         out
+    }
+}
+
+/// Exact centered basis extension `A = ∏ a_i → {b_j}` (Halevi–Polyakov–Shoup 2018, §2.3).
+///
+/// 입력 `x mod a_i` 로부터 **centered 대표값** `x̄ ∈ [−A/2, A/2)` 의 `x̄ mod b_j` 를 계산:
+///
+/// ```text
+/// y_i = [x_i · (A/a_i)^{-1}]_{a_i}
+/// x̄   = Σ y_i · (A/a_i) − v · A,   v = round(Σ y_i / a_i)      (Σ y_i/a_i 는 f64 로)
+/// ```
+///
+/// FastBconv 의 오차 `αA` 를 v 로 정확히 제거한다. f64 오차는 `k·2^-52` 수준이라 x̄ 가 `±A/2` 에
+/// 그만큼 가까울 때만 `x̄ ± A` (다른 대표값) 를 낼 수 있다 — BFV 에서는 무해 (반올림 경계와 같은 상황).
+///
+/// `A` 의 크기에 제한이 없다 (u128 재구성을 하지 않으므로 Q·P ≈ 2^290 같은 basis 도 가능).
+/// 원소 모듈러스는 pairwise coprime 이어야 하고 (검사), 대상 `b_j` 는 소수가 아니어도 된다 (예: `t`).
+#[derive(Clone, Debug)]
+pub struct BaseConverter {
+    from: Vec<Modulus>,
+    to: Vec<Modulus>,
+    /// `(A/a_i)^{-1} mod a_i` 와 Shoup 상수.
+    a_hat_inv: Vec<(u64, u64)>,
+    /// `a_hat_mod_b[j][i] = (A/a_i) mod b_j`.
+    a_hat_mod_b: Vec<Vec<u64>>,
+    /// `A mod b_j`.
+    a_mod_b: Vec<u64>,
+    /// `1 / a_i` (f64).
+    inv_a: Vec<f64>,
+}
+
+impl BaseConverter {
+    /// 원본 basis 의 최대 원소 수 — `Σ_i y_i·(A/a_i mod b_j)` 를 u128 에 지연 누적 (각 항 < 2^124).
+    pub const MAX_FROM: usize = 16;
+
+    /// `from` (pairwise coprime) → `to`. 각 원소 `2 ≤ m < 2^62`.
+    pub fn new(from: &[u64], to: &[u64]) -> Self {
+        assert!(!from.is_empty() && from.len() <= Self::MAX_FROM, "BaseConverter: 1..=16 source moduli");
+        let from_m: Vec<Modulus> = from.iter().map(|&a| Modulus::new(a)).collect();
+        let to_m: Vec<Modulus> = to.iter().map(|&b| Modulus::new(b)).collect();
+        // (A/a_i) mod a_i 의 역원 — 없으면 (a 들이 coprime 이 아님) inv 가 panic.
+        let a_hat_inv = from_m
+            .iter()
+            .enumerate()
+            .map(|(i, mi)| {
+                let hat = from.iter().enumerate().filter(|&(l, _)| l != i).fold(1u64, |acc, (_, &a)| mi.mul(acc, a));
+                let inv = mi.inv(hat);
+                (inv, mi.shoup(inv))
+            })
+            .collect();
+        let a_hat_mod_b = to_m
+            .iter()
+            .map(|mb| {
+                (0..from.len())
+                    .map(|i| {
+                        from.iter().enumerate().filter(|&(l, _)| l != i).fold(1u64, |acc, (_, &a)| mb.mul(acc, a))
+                    })
+                    .collect()
+            })
+            .collect();
+        let a_mod_b = to_m.iter().map(|mb| from.iter().fold(1u64, |acc, &a| mb.mul(acc, a))).collect();
+        let inv_a = from.iter().map(|&a| 1.0 / a as f64).collect();
+        Self { from: from_m, to: to_m, a_hat_inv, a_hat_mod_b, a_mod_b, inv_a }
+    }
+
+    /// 원본 basis 크기.
+    pub fn from_len(&self) -> usize {
+        self.from.len()
+    }
+
+    /// 대상 basis 크기.
+    pub fn to_len(&self) -> usize {
+        self.to.len()
+    }
+
+    /// 다항식 단위 변환: `input[i][c] = x_c mod a_i` (∈ [0, a_i)) → `output[j][c] = x̄_c mod b_j`.
+    pub fn convert<I: AsRef<[u64]>, O: AsMut<[u64]>>(&self, input: &[I], output: &mut [O]) {
+        assert_eq!(input.len(), self.from.len());
+        assert_eq!(output.len(), self.to.len());
+        let n = input[0].as_ref().len();
+        let k = self.from.len();
+        let mut y = [0u64; Self::MAX_FROM];
+        for c in 0..n {
+            let mut frac = 0.0f64;
+            for i in 0..k {
+                let (inv, inv_shoup) = self.a_hat_inv[i];
+                let xi = input[i].as_ref()[c];
+                debug_assert!(xi < self.from[i].q);
+                y[i] = self.from[i].mul_shoup(xi, inv, inv_shoup);
+                frac += y[i] as f64 * self.inv_a[i];
+            }
+            // v = round(Σ y_i/a_i) ∈ [0, k]. frac ≥ 0 → `as u64` 는 floor.
+            let v = (frac + 0.5) as u64;
+            for (j, mb) in self.to.iter().enumerate() {
+                let row = &self.a_hat_mod_b[j];
+                let mut acc: u128 = 0;
+                for i in 0..k {
+                    acc += y[i] as u128 * row[i] as u128;
+                }
+                let s = mb.reduce_u128(acc);
+                output[j].as_mut()[c] = mb.sub(s, mb.mul(v, self.a_mod_b[j]));
+            }
+        }
     }
 }
 
@@ -218,5 +323,49 @@ mod tests {
         // r_tgt[0] (= mod 113) 은 x mod 113 + δ * Q_src mod 113.
         // Q_src = 113*127*131 → mod 113 = 0. So δ*Q_src mod 113 = 0. → r_tgt[0] == x mod 113.
         assert_eq!(r_tgt[0], (x % 113) as u64);
+    }
+
+    /// 작은 basis 에서 정수로 직접 비교: 출력 = centered 대표값 mod b_j.
+    #[test]
+    fn base_converter_is_exact_and_centered() {
+        let from = [113u64, 127, 131];
+        let a: i128 = 113 * 127 * 131;
+        let to = [137u64, 139, 2, 65537];
+        let conv = BaseConverter::new(&from, &to);
+        let xs: Vec<i128> = (0..a).step_by(97).chain([0, 1, a / 2, a / 2 + 1, a - 1]).collect();
+        let input: Vec<Vec<u64>> = from.iter().map(|&p| xs.iter().map(|&x| (x % p as i128) as u64).collect()).collect();
+        let mut out = vec![vec![0u64; xs.len()]; to.len()];
+        conv.convert(&input, &mut out);
+        for (c, &x) in xs.iter().enumerate() {
+            let centered = if x > a / 2 { x - a } else { x };
+            for (j, &b) in to.iter().enumerate() {
+                assert_eq!(out[j][c] as i128, centered.rem_euclid(b as i128), "x={x} b={b}");
+            }
+        }
+    }
+
+    /// A ≈ 2^180 (u128 재구성 불가 크기) — 알려진 작은 centered 값 (음수 포함) 이 정확히 복원되는지.
+    #[test]
+    fn base_converter_handles_basis_beyond_u128() {
+        let mut from = alloc::vec::Vec::new();
+        let mut p = (1u64 << 61) - 1;
+        while from.len() < 3 {
+            if crate::primes::is_prime_u64(p) {
+                from.push(p);
+            }
+            p -= 2;
+        }
+        let to = [0xFFFFEE001u64, 0xFFFFC4001, 1 << 16];
+        let conv = BaseConverter::new(&from, &to);
+        let xs: [i128; 6] = [0, 1, -1, 123_456_789_012_345, -(1i128 << 120), (1i128 << 126) - 7];
+        let input: Vec<Vec<u64>> =
+            from.iter().map(|&p| xs.iter().map(|&x| x.rem_euclid(p as i128) as u64).collect()).collect();
+        let mut out = vec![vec![0u64; xs.len()]; to.len()];
+        conv.convert(&input, &mut out);
+        for (c, &x) in xs.iter().enumerate() {
+            for (j, &b) in to.iter().enumerate() {
+                assert_eq!(out[j][c] as i128, x.rem_euclid(b as i128), "x={x} b={b}");
+            }
+        }
     }
 }
