@@ -7,6 +7,7 @@ use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::NttTables;
 use lattice_math::primes::find_primitive_2n_root;
 
+use crate::error::ParamError;
 use crate::rns_bfv::hps::HpsContext;
 use crate::secret::SecretDist;
 
@@ -36,7 +37,28 @@ pub struct BfvParams {
 }
 
 impl BfvParams {
-    /// 생성자. `q ≡ 1 mod 2N` + `gcd(t, q) = 1` assert.
+    /// 검증 후 생성 — 실패하면 [`ParamError`] (결정 A3). 하위 계층 (NTT, `Modulus`, HPS) 의 assert 조건을
+    /// 모두 미리 검사한다: N 2 의 거듭제곱, q 소수 ∈ [3, 2^62), `2N | q − 1`, ψ primitive, gcd(t, q) = 1,
+    /// Δ = ⌊q/t⌋ ≥ 2, 2η < q, sparse weight.
+    pub fn try_new(
+        n: usize,
+        q: u64,
+        t: u64,
+        psi: u64,
+        secret_dist: SecretDist,
+        cbd_eta: usize,
+    ) -> Result<Self, ParamError> {
+        crate::error::validate(n, &[q], Some(&[psi]), t, secret_dist, cbd_eta)?;
+        Ok(Self::build(n, q, t, psi, secret_dist, cbd_eta))
+    }
+
+    /// [`Self::try_new`] + ψ 자동 탐색 (최소 primitive root).
+    pub fn try_new_auto_psi(n: usize, q: u64, t: u64, secret_dist: SecretDist, eta: usize) -> Result<Self, ParamError> {
+        let psi = crate::error::validate(n, &[q], None, t, secret_dist, eta)?[0];
+        Ok(Self::build(n, q, t, psi, secret_dist, eta))
+    }
+
+    /// 생성자 — [`Self::try_new`] 가 `Err` 면 그 메시지로 panic.
     pub fn new(
         n: usize,
         q: u64,
@@ -45,29 +67,10 @@ impl BfvParams {
         secret_dist: SecretDist,
         cbd_eta: usize,
     ) -> Self {
-        assert!(n.is_power_of_two(), "N must be power of 2");
-        assert!(q > 1 && t > 1, "q and t must be > 1");
-        // q ≡ 1 mod 2N — NTT prerequisite.
-        assert_eq!(
-            (q - 1) % (2 * n as u64),
-            0,
-            "q-1 must be divisible by 2N for NTT"
-        );
-        // gcd(t, q) = 1
-        let mut a = q;
-        let mut b = t;
-        while b != 0 {
-            let tmp = b;
-            b = a % b;
-            a = tmp;
-        }
-        assert_eq!(a, 1, "gcd(t, q) must be 1");
-        // Δ = ⌊q/t⌋ ≥ 2 — t ≥ q 이면 Δ = 0 이 되어 모든 평문이 0 으로 복호화됨 (REVIEW R-04).
-        // (실사용 하한은 noise 를 고려하면 훨씬 크다 — noise budget 으로 별도 확인.)
-        assert!(q / t >= 2, "t = {t} too large for q = {q}: Δ = ⌊q/t⌋ must be ≥ 2");
-        // signed 오차 [−η, η] 를 [0, q) 로 옮길 때 양쪽이 겹치지 않아야 함.
-        assert!(2 * (cbd_eta as u64) < q, "CBD η = {cbd_eta} too large for q = {q}");
+        Self::try_new(n, q, t, psi, secret_dist, cbd_eta).unwrap_or_else(|e| panic!("BfvParams: {e}"))
+    }
 
+    fn build(n: usize, q: u64, t: u64, psi: u64, secret_dist: SecretDist, cbd_eta: usize) -> Self {
         let delta = q / t;
         let ntt = Arc::new(NttTables::build(n, q, psi));
         let modulus = Modulus::new(q);
@@ -88,8 +91,7 @@ impl BfvParams {
 
     /// Auto-search primitive 2n-th root variant of `new`.
     pub fn new_auto_psi(n: usize, q: u64, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
-        let psi = find_primitive_2n_root(n, q);
-        Self::new(n, q, t, psi, secret_dist, eta)
+        Self::try_new_auto_psi(n, q, t, secret_dist, eta).unwrap_or_else(|e| panic!("BfvParams: {e}"))
     }
 
     /// n=1024, q=12289 (14-bit), t=2 (binary plaintext), uniform ternary, CBD η = 21 (결정 B5).
@@ -153,6 +155,25 @@ mod tests {
         // 같은 파라미터라도 η = 20 (σ ≈ 3.16 < 3.19) 이면 표 적용 불가.
         let p = BfvParams::new_auto_psi(1024, 12289, 2, SecretDist::UniformTernary, 20);
         assert_eq!(p.security_level(), None);
+    }
+
+    #[test]
+    fn try_new_reports_errors_instead_of_panicking() {
+        use crate::error::ParamError as E;
+        let u = SecretDist::UniformTernary;
+        assert_eq!(BfvParams::try_new_auto_psi(6, 7681, 8, u, 1).err(), Some(E::DegreeNotPowerOfTwo(6)));
+        assert_eq!(BfvParams::try_new_auto_psi(4, 697, 8, u, 1).err(), Some(E::BadModulus(697))); // 17·41
+        assert_eq!(BfvParams::try_new_auto_psi(4, 13, 2, u, 1).err(), Some(E::NotNttFriendly { q: 13, n: 4 }));
+        assert_eq!(BfvParams::try_new(4, 7681, 8, 1, u, 1).err(), Some(E::NotPrimitiveRoot { q: 7681, psi: 1 }));
+        assert_eq!(BfvParams::try_new_auto_psi(4, 17, 17, u, 1).err(), Some(E::BadPlaintextModulus(17)));
+        assert_eq!(BfvParams::try_new_auto_psi(4, 17, 9, u, 1).err(), Some(E::DeltaTooSmall { t: 9 }));
+        assert_eq!(BfvParams::try_new_auto_psi(4, 17, 2, u, 9).err(), Some(E::EtaOutOfRange { eta: 9, min_q: 17 }));
+        assert_eq!(
+            BfvParams::try_new_auto_psi(4, 7681, 8, SecretDist::SparseTernary(5), 1).err(),
+            Some(E::SparseWeight(5))
+        );
+        assert_eq!(BfvParams::try_new_auto_psi(1 << 2, 0xFFFF_FFFF_FFFF_FFC5, 2, u, 1).err(), Some(E::BadModulus(0xFFFF_FFFF_FFFF_FFC5)));
+        assert!(BfvParams::try_new_auto_psi(4, 7681, 8, u, 1).is_ok());
     }
 
     #[test]

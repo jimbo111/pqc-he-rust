@@ -27,6 +27,7 @@
 
 extern crate alloc;
 
+pub mod error;
 pub mod params;
 pub mod secret;
 pub mod security;
@@ -42,6 +43,7 @@ pub mod encoder;
 pub mod rns_bfv;
 
 pub use ciphertext::Ciphertext;
+pub use error::ParamError;
 pub use keygen::{keygen, PublicKey, SecretKey};
 pub use params::BfvParams;
 pub use secret::SecretDist;
