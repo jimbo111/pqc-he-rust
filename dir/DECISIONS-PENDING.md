@@ -7,7 +7,9 @@
 > **2026-11-09 갱신 (Task 9) — 권고안 일괄 적용 (잠정)**: `/goal "patch them and improve"` 지시에 따라 B1, B3, B4, B6,
 > B7, B8(이식), B9, B11, B12 를 **권고안대로 적용**했다. 사용자가 명시적으로 고른 것은 아니므로 각 항목에
 > `[x] 잠정` 으로 표시하고 맨 아래 "결정됨 (잠정)" 표에 되돌릴 커밋을 적었다 — 다르게 결정하면 해당 커밋을
-> `git revert`. **아직 열린 것**: A1–A5 (확인만), **B2 (SEAL shim — SEAL 4.3.2 clone·build 권한 필요)**, B5 (η), B10, C1, C2.
+> `git revert`. 같은 날 후속으로 A1–A5, B5, B10, C1, C2 도 권고안 적용.
+> **아직 열린 것 (사용자만 결정 가능)**: **B2 (SEAL shim — SEAL 4.3.2 clone·build 권한/환경)**, B8 의 마지막 선택지
+> (single-prime 모듈 **삭제** 여부 — 되돌리기 어려운 코드 삭제라 임의로 하지 않음), 그리고 위 잠정 항목 전부의 확인.
 >
 > **2026-11-09 갱신 (Task 8)**: REVIEW Batch 1–4 + R-06 패치 완료 (232 tests, clippy/rustdoc 0 warning, MSRV 1.85 ✅). A3·A5·B2·B8 에 결과 반영. 남은 패치는 전부 이 파일의 결정에 걸려 있음 — REVIEW §4 체크리스트 참조.
 >
@@ -18,7 +20,7 @@
 ## A. 이미 적용됨 — 확인 또는 되돌림 결정 (1순위: 로컬에서 `cargo test --workspace` 먼저)
 
 ### A1. `oqs-sys` 의존성 제거 + `slh-dsa/build.rs` 재작성
-- [ ] 결정: **유지** / 되돌림
+- [x] 잠정 — **유지**. 남은 확인은 liboqs link 1 회: macOS CI job `liboqs-interop` (`f61fa92`) 이 녹색이 되면 확정 (Actions minutes 소진 중이라 미실행).
 - **배경**: `oqs-sys` 는 feature 에 선언만 되고 코드에서 미사용 (test 가 raw `extern "C"`). 제거 시 bindgen/cmake/libclang 빌드 요구 사라짐. `build.rs` 는 `LIBOQS_PREFIX` env 우선, macOS 만 brew fallback.
 - **위험**: macOS 에서 `cargo test -p slh-dsa --features liboqs-interop` 이 link 실패할 가능성 (이전엔 oqs-sys 의 build script 가 link flag 를 일부 제공했을 수 있음).
 - **확인 명령**: `cargo test -p slh-dsa --release --features liboqs-interop` (brew liboqs 설치 머신).
@@ -27,13 +29,13 @@
 - **2026-11-09**: default / `nist-acvp` 빌드는 oqs-sys 없이 정상 확인. **liboqs link 경로는 여전히 미검증** (리뷰 머신에 liboqs 없음) — macOS 에서 위 확인 명령 1 회 필요.
 
 ### A2. `crypto-bigint` 의존성 제거 (lattice-math)
-- [ ] 결정: **유지** / 재추가
+- [x] 잠정 — **유지 (제거)**. HPS (`f5137a0`) 이후 큰 정수가 필요한 경로 자체가 없다 (`BaseConverter` 가 basis 크기 무제한).
 - **배경**: plan 은 "RNS prime trial / verify" 용도로 예정했으나 코드 참조 0. 현재 u128 산술로 충분 (Q < 2^127 assert).
 - **재추가 시점**: SEAL n=8192 (Q ≈ 2^218) 이상을 lifted 방식으로 다루려 할 때 — 단, 그 시점엔 HPS(B1) 로 가야 하므로 사실상 불필요.
 - **권고**: 유지 (제거).
 
 ### A3. Bound 위반 처리 = `assert!` (panic) 로 통일
-- [ ] 결정: **panic 유지** / `Result<_, BfvError>` 로 전환
+- [x] 잠정 — **혼합**: 파라미터 생성은 `try_new` / `try_new_auto_psi` → `Result<_, ParamError>` (`48bbbf6`), `new` 는 같은 메시지로 panic 하는 wrapper 로 유지. 연산 함수의 assert (성분 수 불일치 등 프로그래머 오류) 는 panic. SLH-DSA 타입 API 는 `Result` (`b761c5a`).
 - **배경**: `hom_mul` ×2, `rns_bfv::mod_switch`, `rns_bfv::decrypt`, `RnsBasis::new` 에 bound assert 추가. 파라미터가 bound 밖이면 **조용한 오답 → 즉시 panic**. R&D crate 에선 panic 이 정직하지만, 라이브러리 API 로 노출할 계획이면 `Result` 가 맞음.
 - **영향**: Result 전환 시 모든 호출부 + 테스트 시그니처 변경 (bfv 전체).
 - **권고**: HPS(B1) 완료 전까지 panic 유지. HPS 후 bound 자체가 사라지므로 그때 API 정리.
@@ -41,14 +43,14 @@
 - **2026-11-09 (Task 8) 적용 현황**: panic 관례 그대로 유지하며 검사 추가 — `Modulus` q < 2^62, 소수 / 중복 prime, t < q, CBD η, SLH-DSA 길이 (keygen/sign 은 panic, **verify 는 false**). 나중에 `Result` 로 전환하면 이 assert 들이 그대로 `Err` variant 후보 목록이 된다 (`grep -rn "assert" lattice-math/src bfv/src slh-dsa/src/api.rs`).
 
 ### A4. `bfv/benches/bfv_ops.rs` (빈 placeholder) 삭제
-- [ ] 결정: **삭제 유지** / criterion 도입해 복구
+- [x] 잠정 — **삭제 유지**. 성능 수치는 커밋 메시지 / REVIEW §7 에 측정 방법과 함께 기록 (criterion 미도입).
 - **배경**: 파일 내용이 주석 8줄뿐. `cargo bench` 가 빈 target 을 컴파일하던 상태. perf 는 `tests/perf_smoke.rs` 로 측정 중.
 - **권고**: 삭제 유지. B6 (perf) 결정 시 criterion dev-dep 와 함께 정식 bench 추가.
 
 ### A5. CI 구성 (`.github/workflows/ci.yml`)
-- [ ] 결정: release 모드 테스트 **유지** / debug 로 변경
-- [ ] 결정: clippy job `continue-on-error` **유지** / blocking 으로
-- [ ] 결정: macOS + brew liboqs job 추가 여부 (러너 시간 ↑, interop 자동 검증 ↑)
+- [x] release 유지 (`9b5f2ff`, Task 8).
+- [x] blocking (`9b5f2ff`, Task 8).
+- [x] 잠정 — **추가** (`f61fa92`, B3 과 함께라는 권고대로).
 - **배경**: 저장소에 CI 가 없었음. SLH-DSA fast 변종 sign 이 debug 에서 느려 release 로 설정. clippy 클린 여부는 미확인이라 informational.
 - **권고**: 로컬 `cargo clippy --workspace --all-targets -- -D warnings` 가 클린이면 blocking 으로 전환. liboqs job 은 B3 (s 변종 확장) 와 함께.
 - **2026-11-09**: clippy 는 error 0, warning ~30 (REVIEW R-30 — 대부분 `--fix` 로 자동). R-30 처리 후 blocking 전환 가능. `--all-features` 는 liboqs 없는 머신에서 build.rs panic (R-33) → CI/문서는 feature 를 명시 나열할 것.
@@ -99,7 +101,7 @@
 - **권고**: `SecretKey<P>` 도입 (Deref<Target=[u8]> 로 기존 slicing 유지). Alg 21 은 `rand_core::CryptoRngCore` generic 으로 제공 — 단일 3N 호출 후 순차 split (KAT 관례).
 
 ### B5. Error / secret 분포 — CBD vs CDT, fixed-HW vs uniform ternary
-- [ ] 결정: CBD 유지 (η=20) / CBD η=21 로 SEAL 정합 / CDT discrete Gaussian 구현
+- [x] 잠정 — **CBD η = 21** (preset 기본, `258b372`) + CBD χ² 적합도 test (10^6 sample). CDT 는 보류.
 - [ ] ~~결정: fixed-Hamming-weight ternary 유지 / SEAL 식 uniform ternary 추가~~ → **B11 로 이동** (보안 근거 포함해 독립 항목화, 2026-11-09). B5 는 error 분포 (CBD η / CDT) 만 다룸.
 - **배경**: plan = CDT σ=3.19 + χ² gate. 코드 = CBD(20), σ≈3.16. SEAL 4.x 는 CBD(21) σ≈3.24, secret 은 uniform ternary (HW 고정 아님). black-box 등가성(같은 pk/sk 로 enc↔dec)엔 분포가 무관하지만, noise budget 비교나 보안 파라미터 주장엔 유관.
 - **권고**: η=21 로 맞추고 CDT 는 보류. χ² test 는 CBD 에 대해서도 추가 가능 (이론 pmf 가 닫힌 형태) — 10^6 sample, p>0.05.
@@ -127,7 +129,7 @@
 - **권고**: 헬퍼로 채움 (dev-dependency 로 각 crate 에서 사용). 삭제해도 무방.
 
 ### B10. `no_std` 주장 유지 여부
-- [ ] 결정: `#![no_std]` + `alloc` 실제 적용 / plan 의 "no_std 가능" 문구 삭제
+- [x] 잠정 — **문구 삭제** (`59aabc9`).
 - **배경**: 세 crate 모두 `extern crate alloc` 은 쓰지만 `#![no_std]` 아님. `rns_bfv/params.rs` 의 `Arc` 는 alloc 에 있음. std 의존은 `tests/perf_smoke.rs` (`std::time`) 와 build.rs 뿐.
 - **권고**: 문구 삭제. KCMVP root 통합 시 필요하면 그때.
 
@@ -163,12 +165,12 @@
 ## C. 문서 정책
 
 ### C1. Plan 문서 (track-1/2, cross-test-harness) 의 원 계획 본문 처리
-- [ ] 결정: 원문 유지 + 상단 편차표 (현행) / 본문 자체를 코드 기준으로 재작성
+- [x] 잠정 — **원문 유지 + 편차표** (권고). 코드 변경 없음.
 - **배경**: Task 6 은 헤더·§0 편차표·§6 완료 기준만 수정하고 Phase 본문(코드 블록 포함)은 원 계획대로 남김. 일부 코드 블록은 실제 구현과 다름 (예: track-1 Phase 11 의 oqs-sys 예제).
 - **권고**: 유지. plan 은 "왜 이렇게 설계했나" 의 기록, 편차표가 diff 역할.
 
 ### C2. `dir/PROGRESS.md` 의 과거 오기 (Task 2 의 "WotsPrf = 6, ForsPrf = 8")
-- [ ] 결정: 그대로 (역사 기록, Task 3 Bug 1 이 정정 사실 기록) / 각주 추가
+- [x] 잠정 — **그대로** (권고). 코드 변경 없음.
 - **권고**: 그대로.
 
 ---
@@ -192,3 +194,9 @@
 | B8 | RNS relin (special prime) + batching on `rns_bfv` | `966d093` |
 | B4 / B12 | `SigningKey<P>` / `VerifyingKey<P>`, hedged 기본, verify-before-release, Alg 21 | `b761c5a` |
 | (R-28) | SHA-2 midstate, 할당 없는 chain — B4 와 같은 trait 변경 | `c4770f9` |
+| B5 | preset CBD η = 21 + χ² test | `258b372` |
+| (R-28 ③) | HMAC 은 교체하지 않고 `hmac` crate 를 test oracle 로 (hmac 0.12 는 키 블록 미-zeroize) | `5476298` |
+| A3 | `try_new` → `Result<_, ParamError>` | `48bbbf6` |
+| A5 / A1 | macOS liboqs CI job (A1 확인 수단) | `f61fa92` |
+| B10 | no_std 문구 삭제 | `59aabc9` |
+| A2, A4, C1, C2 | 현행 유지 (코드 변경 없음) | — |

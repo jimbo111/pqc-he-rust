@@ -584,11 +584,16 @@ REVIEW-2026-11 의 결정 불필요 항목을 finding 1 개 = commit 1 개로 21
 - SHAKE midstate 는 역효과 (N9) — 측정 후 되돌림.
 - `SlhParam` × `HashFns` 의 N 불일치 조합이 컴파일됐음 (N11).
 
+### 후속 (같은 날) — 남은 결정 권고안 적용
+`258b372` B5 (η = 21 + CBD χ²), `5476298` R-28 ③ (hmac 은 oracle 로만 — 0.12.1 이 키 블록 미-zeroize, N12),
+`48bbbf6` A3 (`try_new` → `Result<_, ParamError>`), `f61fa92` A5 (macOS liboqs job), `59aabc9` B10 (no_std 문구 삭제).
+A2/A4/C1/C2 는 현행 유지로 표시. 테스트 268 (default) / 273 (모든 feature).
+
 ### Next
 1. **B2 / R-23 SEAL shim** — SEAL 4.3.2 clone·build 가 빌드 환경의 네트워크 정책에 막혔다. 사용자 결정: 로컬 빌드
    (`SEAL_PREFIX`) / cloud 에서 명시 허용 / 다른 oracle. 시나리오 1–4 모두 우리 쪽 준비 완료 (2-prime data level 주의).
 2. 잠정 결정 확인 (DECISIONS-PENDING 하단 표) — 다르게 정하면 해당 커밋 revert.
-3. A1–A5 확인, B5 (η 기본값 20 → 21?), B10, C1, C2, B8 완전 통합 여부.
+3. B8 마지막 선택지 (single-prime 삭제 여부), A1 확인 (macOS CI job 녹색).
 4. Track 1 Phase 12 (fuzz / CT smoke), R-28 항목 3 (audited `hmac`).
 
 ---
@@ -600,9 +605,9 @@ REVIEW-2026-11 의 결정 불필요 항목을 finding 1 개 = commit 1 개로 21
 | 총 Task 수 | 9 |
 | 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–9, 11, 12 + RNS infra (10 stub) |
 | 실 Rust 코드 라인 | ~9,800 |
-| 테스트 | **264 pass** (release, default) / **269** 모든 feature (+6 `#[ignore]` s 변종, 6/6 pass) |
+| 테스트 | **268 pass** (release, default) / **273** 모든 feature (+6 `#[ignore]` s 변종, 6/6 pass) |
 | 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
 | 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **0** (SEAL stub — 권한 대기) |
-| REVIEW-2026-11 | R-23 (SEAL) 외 전부 패치/부분 패치. 9 개 결정은 잠정 적용 (DECISIONS-PENDING 하단) |
+| REVIEW-2026-11 | R-23 (SEAL) 외 전부 패치/부분 패치. B2 외 모든 결정 잠정 적용 (DECISIONS-PENDING 하단) |
 
 **다음 마일스톤**: B2 — SEAL 빌드 환경 → shim 시나리오 1–4 → Track 2 의 첫 외부 oracle.
