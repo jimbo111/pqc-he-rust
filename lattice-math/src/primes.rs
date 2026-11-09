@@ -17,6 +17,9 @@ pub const SEAL_N4096_Q_PRIMES: [u64; 3] = [
     0x1FFFFE0001, // 37-bit (137_438_822_401)
 ];
 
+/// 50-bit NTT prime for n ≤ 8192 (`q ≡ 1 mod 2^14`) — 2^50 미만 최대. `bfv::BfvParams::toy_n1024_q50` 용.
+pub const N1024_Q50: u64 = 0x3FFFFFFFFC001;
+
 // ===========================================================================
 // 소수 판정 — deterministic Miller-Rabin (u64 전 범위)
 // ===========================================================================
@@ -123,6 +126,7 @@ const _: () = {
     assert!(is_prime_u64(SEAL_N4096_Q_PRIMES[0]));
     assert!(is_prime_u64(SEAL_N4096_Q_PRIMES[1]));
     assert!(is_prime_u64(SEAL_N4096_Q_PRIMES[2]));
+    assert!(is_prime_u64(N1024_Q50));
 };
 
 #[cfg(test)]

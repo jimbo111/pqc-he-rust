@@ -80,16 +80,54 @@ impl BfvParams {
         Self::new(n, q, t, psi, hw, eta)
     }
 
-    /// 작은 production-style parameter — n=1024, q=12289 (14-bit), t=2 (binary plaintext).
-    /// 보안 안전하지 않음 — correctness 검증용.
+    /// n=1024, q=12289 (14-bit), t=2 (binary plaintext). 보안 안전하지 않음 — correctness 검증용.
+    ///
+    /// ⚠️ **곱셈 불가**: fresh noise budget ≈ 5 bit, HomMul 1 회 후 0 (REVIEW R-18,
+    /// 테스트 `toy_n1024_has_no_room_for_a_multiplication`). 덧셈 / round-trip 전용.
+    /// 곱셈이 필요하면 [`BfvParams::toy_n1024_q50`].
     pub fn toy_n1024() -> Self {
         Self::new(1024, 12289, 2, find_primitive_2n_root(1024, 12289), 64, 20)
+    }
+
+    /// n=1024, q = 50-bit prime, t=2 — **곱셈 depth 실험용** (REVIEW R-18).
+    ///
+    /// 측정 (relin base 2^16): budget 41 → 24 → 16 → 9 → 1 → depth **4**. relin base 2^4 면 depth 5.
+    /// 자세한 표는 `dir/noise-notes.md` §3.
+    ///
+    /// ⚠️ **보안 없음**: HE Standard 는 n=1024 에 log q ≤ 27 (128-bit) 만 허용. depth 를 얻으려고
+    /// q 를 키웠으므로 correctness / noise 실험에만 쓸 것.
+    pub fn toy_n1024_q50() -> Self {
+        let q = lattice_math::primes::N1024_Q50;
+        Self::new(1024, q, 2, find_primitive_2n_root(1024, q), 64, 20)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toy_n1024_q50_supports_depth_four() {
+        use crate::{decrypt::decrypt, encrypt::encrypt, keygen::keygen, ops::hom_mul, relin::*};
+        use rand_chacha::rand_core::SeedableRng;
+        let p = BfvParams::toy_n1024_q50();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x18; 32]);
+        let (sk, pk) = keygen(&mut rng, &p);
+        let rk = keygen_relin(&mut rng, &p, &sk, 16);
+        let mut x = vec![0u64; p.n];
+        x[0] = 1;
+        x[1] = 1; // 1 + X → (1 + X)^5 mod (X^1024 + 1, 2) = 1 + X + X^4 + X^5
+        let mut ct = encrypt(&mut rng, &p, &pk, &x);
+        for _ in 0..4 {
+            let f = encrypt(&mut rng, &p, &pk, &x);
+            ct = relinearize(&p, &hom_mul(&p, &ct, &f), &rk);
+        }
+        let mut want = vec![0u64; p.n];
+        for k in [0, 1, 4, 5] {
+            want[k] = 1;
+        }
+        assert_eq!(decrypt(&p, &sk, &ct), want);
+    }
 
     #[test]
     #[should_panic(expected = "Δ = ⌊q/t⌋ must be ≥ 2")]
