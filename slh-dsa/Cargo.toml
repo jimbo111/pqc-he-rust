@@ -9,8 +9,8 @@ description = "SLH-DSA / SPHINCS+ (FIPS 205) pure-Rust 구현 — KCMVP 검증�
 
 [features]
 default = []
-# NIST ACVP curated JSON KAT cross-check. dep-free except serde_json.
-nist-acvp = ["dep:serde", "dep:serde_json"]
+# NIST ACVP curated JSON KAT cross-check (test-only gate; JSON 파싱은 dev-dep cross-test-harness).
+nist-acvp = []
 # liboqs 0.15.0 양방향 wire-format interop. system liboqs 필요 (build.rs 참조):
 #   macOS: brew install liboqs   /   Linux: LIBOQS_PREFIX=/path/to/prefix
 # Rust dep 없음 — tests/cross_check_liboqs.rs 가 raw `extern "C"` 로 직접 선언.
@@ -32,6 +32,7 @@ sha2 = { workspace = true }
 sha3 = { workspace = true }
 zeroize = { workspace = true }
 subtle = { workspace = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 
+
+[dev-dependencies]
+cross-test-harness = { path = "../cross-test-harness", features = ["acvp"] }

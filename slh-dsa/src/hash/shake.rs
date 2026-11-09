@@ -63,6 +63,7 @@ impl<const N: usize> HashFns for ShakeHash<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cross_test_harness::hex;
     use crate::adrs::AdrsType;
 
     // === Output length 검증 ===
@@ -219,16 +220,10 @@ mod tests {
         // 46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f
         // (from sha3 reference test vectors)
         let out = shake256(32, &[]);
-        let expected = hex_to_bytes(
+        let expected = hex::decode(
             "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
         );
         assert_eq!(out, expected);
     }
 
-    fn hex_to_bytes(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
-    }
 }

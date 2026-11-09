@@ -5,14 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "외부 oracle (liboqs / SEAL / OpenFHE / NIST ACVP) 통합 test utility"
+description = "외부 oracle (NIST ACVP / liboqs / SEAL) cross-check 용 공용 test helper — dev-dependency 전용"
 
 [features]
 default = []
-# 각 oracle 별 feature — 현재 모두 marker only (실 헬퍼 코드 0). Track 별 cross-check 는
-# 각 crate 의 tests/ 에 존재 (slh-dsa: ACVP + liboqs / bfv: SEAL stub).
-liboqs-interop = []
-seal-interop = []
-openfhe-interop = []
+# NIST ACVP JSON vector loader (serde_json). dep-free 가 아닌 유일한 helper.
+acvp = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }

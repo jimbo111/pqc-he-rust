@@ -283,6 +283,7 @@ impl HashFns for Sha2Hash<32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cross_test_harness::hex;
 
     #[test]
     fn sha2_n16_output_lengths() {
@@ -355,7 +356,7 @@ mod tests {
         let key = [0x0bu8; 20];
         let msg = b"Hi There";
         let out = hmac_sha256_trunc(&key, &[msg.as_slice()], 32);
-        let expected = hex_to_bytes(
+        let expected = hex::decode(
             "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
         );
         assert_eq!(out, expected);
@@ -367,16 +368,10 @@ mod tests {
         let key = [0x0bu8; 20];
         let msg = b"Hi There";
         let out = hmac_sha512_trunc(&key, &[msg.as_slice()], 64);
-        let expected = hex_to_bytes(
+        let expected = hex::decode(
             "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
         );
         assert_eq!(out, expected);
     }
 
-    fn hex_to_bytes(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
-    }
 }

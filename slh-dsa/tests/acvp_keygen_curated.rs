@@ -8,16 +8,11 @@
 //! - SHA-2 변종은 처음 검증 — `compressed_22` ADRS + SHA-256 (n=16) / SHA-512 (n≥24) 분기
 //! - SHAKE 변종은 32-byte raw ADRS + SHAKE256
 
+use cross_test_harness::hex;
 use slh_dsa::api::slh_keygen_internal;
 use slh_dsa::hash::{sha2::Sha2Hash, shake::ShakeHash};
 use slh_dsa::params::*;
 
-fn hex_to_bytes(s: &str) -> Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect()
-}
 
 /// 공통 keygen check — sk_seed/sk_prf/pk_seed → expected pk byte-exact 일치.
 fn check_keygen<H, P>(
@@ -29,10 +24,10 @@ fn check_keygen<H, P>(
     H: slh_dsa::hash::HashFns,
     P: SlhParam,
 {
-    let sk_seed = hex_to_bytes(sk_seed_hex);
-    let sk_prf = hex_to_bytes(sk_prf_hex);
-    let pk_seed = hex_to_bytes(pk_seed_hex);
-    let expected_pk = hex_to_bytes(expected_pk_hex);
+    let sk_seed = hex::decode(sk_seed_hex);
+    let sk_prf = hex::decode(sk_prf_hex);
+    let pk_seed = hex::decode(pk_seed_hex);
+    let expected_pk = hex::decode(expected_pk_hex);
 
     assert_eq!(sk_seed.len(), P::N);
     assert_eq!(sk_prf.len(), P::N);

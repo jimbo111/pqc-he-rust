@@ -255,15 +255,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cross_test_harness::hex;
     use crate::hash::shake::ShakeHash;
     use crate::params::SlhDsaShake128f;
 
-    fn hex_to_bytes(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
-    }
 
     // ===========================================================================
     // 🎯 ACVP KAT GATE — NIST ACVP-Server tcId 31 (SLH-DSA-SHAKE-128f keyGen)
@@ -281,17 +276,17 @@ mod tests {
     #[test]
     fn acvp_slh_dsa_shake_128f_keygen_tc31() {
         // ACVP-Server v1.1.0.37, SLH-DSA-keyGen-FIPS205, tgId=4 (SHAKE-128f), tcId=31.
-        let sk_seed = hex_to_bytes("3956AB391B4D22FC907AF0740326D061");
-        let sk_prf = hex_to_bytes("AB0EB206436F2B86EBE086D77739B3E4");
-        let pk_seed = hex_to_bytes("56505C229F4E7FA6B201714C7DCC9DA3");
-        let expected_pk_root = hex_to_bytes("66578F1F24C3FE371C97C14CE0E79CDC");
-        let expected_sk = hex_to_bytes(
+        let sk_seed = hex::decode("3956AB391B4D22FC907AF0740326D061");
+        let sk_prf = hex::decode("AB0EB206436F2B86EBE086D77739B3E4");
+        let pk_seed = hex::decode("56505C229F4E7FA6B201714C7DCC9DA3");
+        let expected_pk_root = hex::decode("66578F1F24C3FE371C97C14CE0E79CDC");
+        let expected_sk = hex::decode(
             "3956AB391B4D22FC907AF0740326D061\
              AB0EB206436F2B86EBE086D77739B3E4\
              56505C229F4E7FA6B201714C7DCC9DA3\
              66578F1F24C3FE371C97C14CE0E79CDC",
         );
-        let expected_pk = hex_to_bytes(
+        let expected_pk = hex::decode(
             "56505C229F4E7FA6B201714C7DCC9DA3\
              66578F1F24C3FE371C97C14CE0E79CDC",
         );

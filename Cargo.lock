@@ -39,6 +39,10 @@ dependencies = [
 [[package]]
 name = "cross-test-harness"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "crypto-common"
@@ -217,8 +221,7 @@ dependencies = [
 name = "slh-dsa"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
+ "cross-test-harness",
  "sha2",
  "sha3",
  "subtle",
