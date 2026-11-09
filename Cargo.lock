@@ -9,7 +9,6 @@ dependencies = [
  "lattice-math",
  "rand_chacha",
  "rand_core",
- "subtle",
  "zeroize",
 ]
 
@@ -92,7 +91,6 @@ version = "0.1.0"
 dependencies = [
  "rand_chacha",
  "rand_core",
- "subtle",
  "zeroize",
 ]
 

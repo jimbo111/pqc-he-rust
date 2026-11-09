@@ -3,8 +3,6 @@
 //! 본 단계 — `u128` 기반 보수적 구현. q < 2^62 가정으로 `a * b < 2^124 < 2^128` 안전.
 //! NTT butterfly hot path 의 perf 최적화 (Barrett / Montgomery / lazy) 는 Phase 11 후속.
 
-use subtle::ConstantTimeEq;
-
 /// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q).
 #[derive(Clone, Copy, Debug)]
 pub struct Modulus {
@@ -63,12 +61,6 @@ impl Modulus {
     pub fn neg(&self, a: u64) -> u64 {
         if a == 0 { 0 } else { self.q - a }
     }
-}
-
-/// Constant-time equality of two u64 values.
-#[inline]
-pub fn ct_eq_u64(a: u64, b: u64) -> bool {
-    a.ct_eq(&b).into()
 }
 
 #[cfg(test)]

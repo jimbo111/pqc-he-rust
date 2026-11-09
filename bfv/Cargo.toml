@@ -17,7 +17,6 @@ seal-interop = []
 [dependencies]
 lattice-math = { path = "../lattice-math" }
 zeroize = { workspace = true }
-subtle = { workspace = true }
 rand_core = { workspace = true }
 
 [dev-dependencies]

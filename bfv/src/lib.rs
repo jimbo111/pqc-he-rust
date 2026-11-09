@@ -23,7 +23,6 @@ pub mod decrypt;
 pub mod ops;
 pub mod relin;
 pub mod encoder;
-pub mod mod_switch;
 
 // Multi-prime RNS BFV (Phase 10/12 prerequisite).
 pub mod rns_bfv;
