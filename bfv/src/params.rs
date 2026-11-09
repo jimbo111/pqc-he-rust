@@ -57,6 +57,11 @@ impl BfvParams {
             a = tmp;
         }
         assert_eq!(a, 1, "gcd(t, q) must be 1");
+        // Δ = ⌊q/t⌋ ≥ 2 — t ≥ q 이면 Δ = 0 이 되어 모든 평문이 0 으로 복호화됨 (REVIEW R-04).
+        // (실사용 하한은 noise 를 고려하면 훨씬 크다 — noise budget 으로 별도 확인.)
+        assert!(q / t >= 2, "t = {t} too large for q = {q}: Δ = ⌊q/t⌋ must be ≥ 2");
+        // signed 오차 [−η, η] 를 [0, q) 로 옮길 때 양쪽이 겹치지 않아야 함.
+        assert!(2 * (cbd_eta as u64) < q, "CBD η = {cbd_eta} too large for q = {q}");
 
         let delta = q / t;
         let ntt = Arc::new(NttTables::build(n, q, psi));
@@ -85,6 +90,13 @@ impl BfvParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "Δ = ⌊q/t⌋ must be ≥ 2")]
+    fn rejects_t_not_smaller_than_q() {
+        // 이전엔 Δ = 0 으로 조용히 생성됨.
+        let _ = BfvParams::new_auto_psi(4, 17, 101, 2, 1);
+    }
 
     #[test]
     fn toy_n4_params_valid() {

@@ -49,6 +49,11 @@ impl RnsBfvParams {
 
         // Δ = floor(Q / t). For RNS: compute as integer, then RNS.
         let delta_int = basis.q_total / t as u128;
+        assert!(delta_int >= 2, "t = {t} too large for Q = {}: Δ = ⌊Q/t⌋ must be ≥ 2", basis.q_total);
+        // keygen/encrypt 는 signed 오차를 가장 작은 prime 기준으로 샘플한 뒤 각 prime 으로 옮긴다
+        // → 2η < min q_i 여야 음수/양수 표현이 겹치지 않음.
+        let min_q = *primes.iter().min().expect("non-empty basis");
+        assert!(2 * (eta as u64) < min_q, "CBD η = {eta} too large for smallest prime {min_q}");
         let delta_rns: Vec<u64> = primes
             .iter()
             .map(|&q| (delta_int % q as u128) as u64)
@@ -94,6 +99,18 @@ fn gcd_u64(a: u64, b: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "must be ≥ 2")]
+    fn rejects_t_not_smaller_than_q() {
+        let _ = RnsBfvParams::new_auto_psi(4, vec![17, 41], 1000, 2, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "too large for smallest prime")]
+    fn rejects_eta_too_large_for_smallest_prime() {
+        let _ = RnsBfvParams::new_auto_psi(4, vec![17, 7681], 3, 2, 9);
+    }
 
     #[test]
     fn build_two_prime_basis() {
