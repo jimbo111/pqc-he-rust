@@ -94,7 +94,7 @@ ternary secret, σ=3.19, max log₂(q):
 
 **Plaintext modulus t**: batching 사용 시 `t prime, t ≡ 1 (mod 2n)` 필요. 일반 `t = 65537` 은 n=4096 batching 호환 (충분 조건은 `2n | (t-1)`).
 
-**Phase 0 default (개발 편의)**: `n=4096, q = {0x3FFFFFFFFA001, 0x3FFFFFFFFC001, 0x7FFFFFFFFE001}` (36+36+37 bit, SEAL `CoeffModulus::BFVDefault(4096)`), `t=65537`, hamming weight `h=64`.
+**Phase 0 default (개발 편의)**: `n=4096, q = {0xFFFFEE001, 0xFFFFC4001, 0x1FFFFE0001}` (36+36+37 bit, SEAL `CoeffModulus::BFVDefault(4096)` = `lattice_math::primes::SEAL_N4096_Q_PRIMES`) — ⚠️ 2026-11-09 정정: 이전 목록 `{0x3FFFFFFFFA001, 0x3FFFFFFFFC001, 0x7FFFFFFFFE001}` 은 비트 수가 50/51 이고 첫째·셋째가 **합성수**였음 (REVIEW R-03), `t=65537`, hamming weight `h=64`.
 
 ### 1.3 NTT — negacyclic, 2n-th root of unity
 
@@ -332,7 +332,7 @@ impl Barrett {
 }
 ```
 
-- [ ] **1.2** Test: 1M random `(x, q)` with `q ∈ {7681, 0x3FFFFFFFFA001}` → `barrett.reduce(x) == (x % q as u128)`. CT smoke: timing variance < 10% across uniform x.
+- [ ] **1.2** Test: 1M random `(x, q)` with `q ∈ {7681, 0x3FFFFFFFFC001}` → `barrett.reduce(x) == (x % q as u128)`. CT smoke: timing variance < 10% across uniform x.
 - [ ] **1.3** `pow_mod`, `inv_mod` (Fermat's little 또는 ext-Euclid) — `q^{-1} mod 2^64` 등 setup 용.
 - [ ] **1.4** Commit: `feat(lattice-math): Barrett mod reduction + pow/inv`
 
@@ -387,7 +387,7 @@ impl<const N: usize> Poly<N> {
 
 ```rust
 pub const TOY_N4_Q7681: (usize, u64, u64) = (4, 7681, 1925);   // (n, q, ψ)
-pub const SEAL_BFV_4096_Q0: (usize, u64, u64) = (4096, 0x3FFFFFFFFA001, /*precomputed ψ*/ 0xDEAD_BEEF);
+pub const SEAL_BFV_4096_Q0: (usize, u64, u64) = (4096, 0xFFFFEE001, /*precomputed ψ*/ 0xDEAD_BEEF);
 // ... 더 추가
 ```
 
@@ -396,7 +396,7 @@ pub const SEAL_BFV_4096_Q0: (usize, u64, u64) = (4096, 0x3FFFFFFFFA001, /*precom
 ```rust
 // build.rs
 fn main() {
-    let primes = [(4u64, 7681u64), (4096, 0x3FFFFFFFFA001), /*...*/];
+    let primes = [(4u64, 7681u64), (4096, 0xFFFFEE001), /*...*/];
     let mut src = String::new();
     for (n, q) in primes {
         let psi = find_primitive_2n_root(q, n);
@@ -467,7 +467,7 @@ fn ntt_multiply_matches_schoolbook() {
 }
 ```
 
-- [ ] **3.6** SEAL prime KAT: `q = 0x3FFFFFFFFA001, n=4096` 한 sample 로 round-trip GREEN.
+- [ ] **3.6** SEAL prime KAT: `q = 0xFFFFEE001, n=4096` 한 sample 로 round-trip GREEN.
 - [ ] **3.7** Commit: `feat(lattice-math): negacyclic NTT + KAT (q=7681 + SEAL prime)`
 
 ### Phase 4 — RNS / FastBconv

@@ -68,7 +68,8 @@ mod tests {
     use super::*;
 
     const Q_SMALL: u64 = 7681; // n=4 NTT 친화 prime
-    const Q_LARGE: u64 = 0x3FFFFFFFFA001; // 50-bit prime (used in BFV n=4096)
+    // 50-bit prime ≡ 1 (mod 2^14). ⚠️ 이전 값 0x3FFFFFFFFA001 은 합성수였음 (REVIEW R-03).
+    const Q_LARGE: u64 = 0x3FFFFFFFFC001;
 
     #[test]
     fn add_no_overflow() {
@@ -98,8 +99,11 @@ mod tests {
     #[test]
     fn mul_large_prime() {
         let m = Modulus::new(Q_LARGE);
-        // (q-1)² mod q = 1
+        // (q-1)² ≡ 1 은 모든 q 에서 참이라 소수성을 검증하지 못함 → 역원 round-trip 을 함께 확인.
         assert_eq!(m.mul(Q_LARGE - 1, Q_LARGE - 1), 1);
+        for a in [2u64, 3, 12345, Q_LARGE - 2] {
+            assert_eq!(m.mul(a, m.inv(a)), 1, "inv({a}) mod Q_LARGE");
+        }
     }
 
     #[test]
