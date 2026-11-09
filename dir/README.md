@@ -118,6 +118,8 @@
 
 ## 다음 액션
 
+> **2026-11-09 전체 리뷰 (Task 7)**: 203/203 pass 실측. 패치 대기 37 건 → [`REVIEW-2026-11.md`](./REVIEW-2026-11.md) §4 batch 표. 그중 S1 (조용히 틀린 결과) 5 건은 결정 없이 바로 패치 가능 (Batch 2).
+
 **2026-09-15 코드 리뷰 후 우선순위** (상세: `PROGRESS.md` Task 6, `../CONTRIBUTING.md` "알려진 gap"). ⚠️ 아래 1–4 는 각각 **사용자 결정 필요** — [`DECISIONS-PENDING.md`](./DECISIONS-PENDING.md) B1/B2/B3/B4 를 먼저 확정할 것:
 
 1. 🔴 **Track 2 — HPS auxiliary-basis HomMul** (`bfv/src/rns_bfv/ops.rs`). `RnsBasis::fast_bconv` 는 있음; q→B 확장 → `(t/q)` scale-down → B→q 로 lifted-i128 경로 대체. 이게 없으면 SEAL-scale 파라미터 자체가 불가.

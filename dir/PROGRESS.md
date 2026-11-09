@@ -459,15 +459,52 @@ cargo test -p slh-dsa --release --features all-cross-checks # macOS (brew liboqs
 
 ---
 
+## Task 7 — 첫 실컴파일 검증 + 전체 코드 리뷰 (2026-11-09)
+
+### When
+2026-11-09. Task 6 에 이어서. 이번에는 crates.io 접근 가능 → **처음으로 cargo 실행**.
+
+### Why
+Task 6 커밋 4 개가 미컴파일 상태였고, 사용자가 (1) 신규 결정 2 건 (uniform ternary, SLH-DSA fault 대책) 을 register 에 추가, (2) repo 전체 재리뷰 후 패치 가능한 수준으로 상세 기록을 요청.
+
+### What
+- **검증**: `cargo test --workspace --release` 203/203, ACVP sigGen 6/6, `s` 변종 6/6 (4.6 s), clippy error 0 / warning ~30, rustdoc warning 3. liboqs 는 미설치라 미실행.
+- **Empirical probe**: repo 밖 scratch crate 에서 의심 사항 13 개를 실행으로 확인/반증. 재현 코드는 `REVIEW-2026-11.md` §5.
+- **`dir/REVIEW-2026-11.md` 신설** — finding 37 건 (S1 5, S2 8, S3 12, S4 3, S5 9), 각 항목에 위치·evidence·patch sketch·test·결정 연결·작업량. 7 개 patch batch.
+- **`dir/DECISIONS-PENDING.md`**: B11 (secret 분포), B12 (서명 기본 모드 + fault 대책) 신규; A1/A3/A5/B1/B2/B3/B7 에 실측 근거 추가; B5 의 중복 질문을 B11 로 이관.
+- **코드 변경 없음** (사용자 요청: 기록 후 나중에 패치).
+
+### Bugs (확인됨, 미수정 — REVIEW 참조)
+- **R-01** `Modulus` q ≥ 2^63 에서 `add` silent wrap (release).
+- **R-02** 합성수 modulus 가 NTT / 역원 / CRT 전부 통과 → 697 에서 NTT round-trip 오답.
+- **R-03** plan 문서의 "SEAL BFVDefault(4096)" prime 3 개 중 2 개 합성수 (비트 수도 틀림), 테스트 상수 `Q_LARGE` 합성수, 해당 테스트는 vacuous. (`primes.rs` 의 실제 SEAL prime 은 정확.)
+- **R-04** t > q 허용 → Δ = 0.
+- **R-05** SLH-DSA 길이 검사가 debug 전용 → release 에서 15-byte seed 로 63-byte SK.
+- **R-06** RNS mod_switch 가 SEAL scale 에서 bound assert (RNS-native 공식으로 해결 가능).
+- **R-18** `toy_n1024` preset 은 HomMul 0 회.
+
+### Retraction
+이전 답변의 "XMSS sign 이 subtree 를 2 배 재계산" 주장은 틀림 — Σ2^z = 2^h' − 1 로 거의 최적. FORS 도 동일.
+
+### Positive findings
+- SEAL 파라미터 (n=4096, Q≈2^109, t=65537) 로 RNS keygen/encrypt/decrypt/HomAdd 정상 → SEAL 시나리오 1·2 는 HPS 없이 지금 가능 (B2 갱신).
+- SEAL 3 prime 에서 n=4096 NTT round-trip + NTT-mul == schoolbook.
+- SLH-DSA 는 secret 의존 분기·인덱스가 없음 (구조적 CT) — CT 선언 범위를 BFV 로 좁힐 수 있음 (B7 갱신).
+
+### Next
+`REVIEW-2026-11.md` §4 의 Batch 1 → 2 → 3 → 4 (결정 불필요). 그동안 사용자가 B1/B2/B4/B11/B12 결정 → Batch 5/6.
+
+---
+
 ## 작업 진행 통계
 
 | 항목 | 값 (2026-09-15) |
 |---|---|
-| 총 Task 수 | 6 |
+| 총 Task 수 | 7 |
 | 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–9, 12 + RNS infra (10 stub, 11 부분) |
 | 작성된 plan 페이지 | 5 |
 | 실 Rust 코드 라인 | ~6,900 (slh-dsa ~3,400 + lattice-math ~1,250 + bfv ~1,700 + tests) |
-| 테스트 (static count) | **203** default / **216** all-cross-checks (+6 `#[ignore]` s 변종). Task 6 커밋 후 GREEN 재확인 필요 |
+| 테스트 | **203 / 203 pass** (2026-11-09 실측, release) / 216 all-cross-checks (+6 `#[ignore]` s 변종, 별도 실행 시 6/6 pass) |
 | Git 커밋 | 14 |
 | 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP, liboqs 0.15.0 — fast 6 변종) · BFV **0** (SEAL stub) |
 | 발견한 bug | Task 3–5: 3 + 1 test bug · Task 6: silent overflow 4, zeroize 누락, ψ 재탐색, vacuous test, dead deps 2 |
