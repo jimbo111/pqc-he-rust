@@ -294,6 +294,56 @@ mod tests {
         assert_eq!(a, expected.coeffs);
     }
 
+    // === Production size — SEAL BFVDefault(4096) primes (REVIEW R-16) ===
+
+    /// 음순환 convolution 의 k 번째 계수를 직접 계산 (O(N)): c_k = Σ_{i+j=k} a_i b_j − Σ_{i+j=k+N} a_i b_j.
+    fn negacyclic_coeff(a: &[u64], b: &[u64], k: usize, m: &Modulus) -> u64 {
+        let n = a.len();
+        let mut acc = 0u64;
+        for i in 0..n {
+            if i <= k {
+                acc = m.add(acc, m.mul(a[i], b[k - i]));
+            } else {
+                acc = m.sub(acc, m.mul(a[i], b[k + n - i]));
+            }
+        }
+        acc
+    }
+
+    #[test]
+    fn seal_primes_n4096_round_trip_and_mul() {
+        use crate::primes::SEAL_N4096_Q_PRIMES;
+        let n = 4096;
+        for (pi, &q) in SEAL_N4096_Q_PRIMES.iter().enumerate() {
+            let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
+            let m = Modulus::new(q);
+            let mut seed = 0x5EA1_0000 + pi as u64;
+            let mut rnd = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (seed >> 1) % q
+            };
+            let a: Vec<u64> = (0..n).map(|_| rnd()).collect();
+            let b: Vec<u64> = (0..n).map(|_| rnd()).collect();
+
+            let mut x = a.clone();
+            ntt_forward(&mut x, &tab);
+            ntt_inverse(&mut x, &tab);
+            assert_eq!(x, a, "round-trip q={q:#x}");
+
+            let (mut ah, mut bh) = (a.clone(), b.clone());
+            ntt_forward(&mut ah, &tab);
+            ntt_forward(&mut bh, &tab);
+            for i in 0..n {
+                ah[i] = m.mul(ah[i], bh[i]);
+            }
+            ntt_inverse(&mut ah, &tab);
+            // 경계 (0, N−1) 와 내부 몇 개 계수를 직접 계산값과 비교 — wrap-around 부호 포함.
+            for k in [0, 1, 2047, 2048, 4094, n - 1] {
+                assert_eq!(ah[k], negacyclic_coeff(&a, &b, k, &m), "q={q:#x} coeff {k}");
+            }
+        }
+    }
+
     #[test]
     fn bit_reverse_basics() {
         assert_eq!(bit_reverse(0, 2), 0);
