@@ -82,6 +82,12 @@ impl RnsBfvParams {
         Self::new(n, primes, psis, t, secret_dist, eta)
     }
 
+    /// HE Standard 표로 주장 가능한 보안 수준 (128/192/256), 없으면 `None` — [`crate::security`].
+    pub fn security_level(&self) -> Option<u32> {
+        let bits = crate::security::total_bit_count(&self.basis.primes);
+        crate::security::he_standard_level(self.n, bits, self.secret_dist, self.cbd_eta)
+    }
+
     /// k = number of RNS primes.
     pub fn k(&self) -> usize {
         self.basis.primes.len()

@@ -71,7 +71,13 @@ impl BfvParams {
         Self { n, q, t, delta, secret_dist, cbd_eta, ntt, modulus }
     }
 
-    /// 토이 parameter set — n=4, q=7681, t=8. correctness 테스트용.
+    /// HE Standard 표로 주장 가능한 보안 수준 (128/192/256), 없으면 `None` — [`crate::security`].
+    pub fn security_level(&self) -> Option<u32> {
+        let bits = crate::security::total_bit_count(&[self.q]);
+        crate::security::he_standard_level(self.n, bits, self.secret_dist, self.cbd_eta)
+    }
+
+    /// 토이 parameter set — n=4, q=7681, t=8. correctness 테스트용. **보안 없음** (`security_level() == None`).
     pub fn toy_n4() -> Self {
         Self::new(4, 7681, 8, 1925, SecretDist::UniformTernary, 1)
     }
@@ -130,6 +136,17 @@ mod tests {
             want[k] = 1;
         }
         assert_eq!(decrypt(&p, &sk, &ct), want);
+    }
+
+    #[test]
+    fn presets_claim_no_security() {
+        // n=4 는 표 밖, n=1024 preset 은 η = 20 (σ < 3.19) 이고 q50 은 log q > 27.
+        assert_eq!(BfvParams::toy_n4().security_level(), None);
+        assert_eq!(BfvParams::toy_n1024().security_level(), None);
+        assert_eq!(BfvParams::toy_n1024_q50().security_level(), None);
+        // 같은 n=1024, q=12289 (14 bit) 라도 η = 21 이면 256-bit (≤ 14 bit).
+        let p = BfvParams::new_auto_psi(1024, 12289, 2, SecretDist::UniformTernary, 21);
+        assert_eq!(p.security_level(), Some(256));
     }
 
     #[test]

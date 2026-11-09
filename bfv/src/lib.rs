@@ -28,6 +28,7 @@ extern crate alloc;
 
 pub mod params;
 pub mod secret;
+pub mod security;
 pub mod keygen;
 pub mod ciphertext;
 pub mod encrypt;

@@ -31,6 +31,15 @@ fn plaintext(seed: u64) -> Vec<u64> {
 }
 
 #[test]
+fn seal_parameters_are_128_bit_and_levels_rise_as_primes_drop() {
+    let top = seal_params();
+    assert_eq!(top.security_level(), Some(128));
+    let mid = next_level_params(&top); // 72 bit
+    assert_eq!(mid.security_level(), Some(192));
+    assert_eq!(next_level_params(&mid).security_level(), Some(256)); // 36 bit
+}
+
+#[test]
 fn encrypt_decrypt_and_add_at_seal_scale() {
     let p = seal_params();
     let mut rng = ChaCha20Rng::from_seed([0x5E; 32]);
