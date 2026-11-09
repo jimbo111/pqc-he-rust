@@ -2,8 +2,8 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::NttTables;
+use lattice_math::primes::find_primitive_2n_root;
 use lattice_math::rns::RnsBasis;
 
 extern crate alloc;
@@ -89,16 +89,6 @@ fn gcd_u64(a: u64, b: u64) -> u64 {
         a = tmp;
     }
     a
-}
-
-fn find_primitive_2n_root(n: usize, q: u64) -> u64 {
-    let m = Modulus::new(q);
-    for c in 2u64..q {
-        if m.pow(c, n as u64) == q - 1 {
-            return c;
-        }
-    }
-    panic!("no primitive 2n root for q={}", q);
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 use alloc::sync::Arc;
 use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::NttTables;
+use lattice_math::primes::find_primitive_2n_root;
 
 extern crate alloc;
 
@@ -77,25 +78,8 @@ impl BfvParams {
     /// 작은 production-style parameter — n=1024, q=12289 (14-bit), t=2 (binary plaintext).
     /// 보안 안전하지 않음 — correctness 검증용.
     pub fn toy_n1024() -> Self {
-        // ψ for q=12289 with n=1024 = primitive 2048-th root of unity mod 12289.
-        // 12289 - 1 = 12288 = 2^12 * 3. The 2048-th root = g^(12288/2048) = g^6 where g is primitive.
-        // Known primitive root: 11. So ψ = 11^6 mod 12289 = ?
-        // 11^2 = 121, 11^4 = 14641 mod 12289 = 2352, 11^6 = 11^4 * 11^2 = 2352 * 121 = 284592 mod 12289.
-        // 284592 / 12289 ≈ 23.16. 23 * 12289 = 282647. 284592 - 282647 = 1945. So ψ = 1945? Verify ψ^1024 == -1 (mod q).
-        // Skip hand verification — Self::new will assert.
         Self::new(1024, 12289, 2, find_primitive_2n_root(1024, 12289), 64, 20)
     }
-}
-
-/// 작은 q, n 에 대한 primitive 2n-th root 찾기 (개발용).
-fn find_primitive_2n_root(n: usize, q: u64) -> u64 {
-    let m = Modulus::new(q);
-    for candidate in 2u64..q {
-        if m.pow(candidate, n as u64) == q - 1 {
-            return candidate;
-        }
-    }
-    panic!("no primitive 2n-th root found");
 }
 
 #[cfg(test)]

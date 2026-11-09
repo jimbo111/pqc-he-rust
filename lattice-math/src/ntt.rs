@@ -131,7 +131,7 @@ fn bit_reverse(mut x: u32, log_n: usize) -> u32 {
 mod tests {
     use super::*;
     use crate::poly::Poly;
-    use crate::primes::{TOY_N4_PSI, TOY_N4_Q};
+    use crate::primes::{find_primitive_2n_root, TOY_N4_PSI, TOY_N4_Q};
 
     fn toy_tables() -> NttTables {
         NttTables::build(4, TOY_N4_Q, TOY_N4_PSI)
@@ -255,17 +255,6 @@ mod tests {
     }
 
     // === Larger N — SEAL-style prime q ≡ 1 (mod 2N) for N=1024 ===
-
-    fn find_primitive_2n_root(n: usize, q: u64) -> u64 {
-        // Naive search: try small candidates, check ψ^N ≡ -1.
-        let m = Modulus::new(q);
-        for candidate in 2u64..q {
-            if m.pow(candidate, n as u64) == q - 1 {
-                return candidate;
-            }
-        }
-        panic!("no primitive 2n-th root found");
-    }
 
     #[test]
     fn larger_n_round_trip() {

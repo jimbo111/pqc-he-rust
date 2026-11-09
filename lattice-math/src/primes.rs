@@ -82,6 +82,41 @@ pub const fn is_prime_u64(n: u64) -> bool {
     true
 }
 
+// ===========================================================================
+// Primitive 2N-th root of unity — cofactor 방법 (REVIEW R-17)
+// ===========================================================================
+
+/// `q` 소수, `2N | q − 1` 일 때 **최소** primitive 2N-th root ψ (`ψ^N ≡ −1`) 를 반환.
+///
+/// 방법: 임의 g 에 대해 `x = g^((q−1)/2N)` 의 order 는 2N 의 약수. N 이 2 의 거듭제곱이므로
+/// `x^N ≡ −1` ⇔ order 가 정확히 2N. 한 g 당 성공 확률 1/2 → 기대 2 회. 그 다음
+/// primitive 2N-th root 전체 = `{ψ^k : k 홀수, 1 ≤ k < 2N}` (N 개) 중 최솟값을 고른다 (O(N)).
+///
+/// - 최솟값 선택 → 결과가 결정적이고 SEAL 의 `try_minimal_primitive_root` 와 같은 ψ.
+///   또한 이전 brute-force 탐색 ("ψ^N ≡ −1 인 가장 작은 c") 과 **같은 값**이라 기존 동작 불변.
+/// - 이전 brute force 는 기대 ~q/2N 후보 (36-bit SEAL prime 에서 ~2^23, 60-bit 에선 불가능);
+///   이 함수는 µs 단위 + O(N) 곱셈.
+pub fn find_primitive_2n_root(n: usize, q: u64) -> u64 {
+    use crate::mod_arith::Modulus;
+    assert!(n.is_power_of_two(), "N = {n} must be a power of 2");
+    assert!(is_prime_u64(q), "q = {q} is not prime");
+    let two_n = 2 * n as u64;
+    assert_eq!((q - 1) % two_n, 0, "q = {q}: 2N = {two_n} must divide q − 1");
+    let m = Modulus::new(q);
+    let cofactor = (q - 1) / two_n;
+    let psi = (2u64..)
+        .map(|g| m.pow(g, cofactor))
+        .find(|&x| m.pow(x, n as u64) == q - 1)
+        .expect("a primitive 2N-th root exists when 2N | q − 1");
+    let psi_sq = m.mul(psi, psi);
+    let (mut cur, mut best) = (psi, psi);
+    for _ in 1..n {
+        cur = m.mul(cur, psi_sq); // ψ^(2j+1)
+        best = best.min(cur);
+    }
+    best
+}
+
 // 상수 자체를 컴파일 타임에 검증 — 합성수 상수가 다시 들어오면 빌드 실패.
 const _: () = {
     assert!(is_prime_u64(TOY_N4_Q));
@@ -117,5 +152,40 @@ mod tests {
         assert!(!is_prime_u64(3_215_031_751)); // base 2,3,5,7 에 대한 strong pseudoprime
         assert!(!is_prime_u64(3_825_123_056_546_413_051)); // base 2..23 에 대한 strong pseudoprime
         assert!(!is_prime_u64(17 * 41));
+    }
+
+    fn brute_force_minimal_root(n: usize, q: u64) -> u64 {
+        let m = crate::mod_arith::Modulus::new(q);
+        (2..q).find(|&c| m.pow(c, n as u64) == q - 1).unwrap()
+    }
+
+    #[test]
+    fn root_matches_brute_force_minimum_on_small_primes() {
+        for &(n, q) in &[(4usize, 7681u64), (4, 17), (8, 17), (4, 65537), (1024, 12289), (2, 13)] {
+            assert_eq!(find_primitive_2n_root(n, q), brute_force_minimal_root(n, q), "n={n} q={q}");
+        }
+        // TOY_N4_PSI = 1925 (eprint 예제) 는 primitive root 이지만 최솟값은 아님 (최소 = 1213).
+        // 같은 root 집합 {ψ^k : k 홀수} 에 속하는지만 확인.
+        let m = crate::mod_arith::Modulus::new(TOY_N4_Q);
+        let psi = find_primitive_2n_root(4, TOY_N4_Q);
+        assert_eq!(psi, 1213);
+        assert!([1u64, 3, 5, 7].iter().any(|&k| m.pow(psi, k) == TOY_N4_PSI));
+    }
+
+    #[test]
+    fn root_on_seal_primes_is_primitive() {
+        let n = 4096usize;
+        for &q in SEAL_N4096_Q_PRIMES.iter() {
+            let m = crate::mod_arith::Modulus::new(q);
+            let psi = find_primitive_2n_root(n, q);
+            assert_eq!(m.pow(psi, n as u64), q - 1);
+            assert_eq!(m.pow(psi, 2 * n as u64), 1);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "must divide q − 1")]
+    fn root_requires_2n_dividing_q_minus_1() {
+        let _ = find_primitive_2n_root(4, 13); // 2N = 8 ∤ 12
     }
 }
