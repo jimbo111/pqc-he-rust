@@ -10,13 +10,8 @@ use super::params::RnsBfvParams;
 
 extern crate alloc;
 
-/// Decrypt `ct` using `sk`. Output: plaintext coefficients ∈ [0, t).
-///
-/// 알고리즘:
-/// 1. `Σ ct[i] · s^i` (in NTT domain per prime) → INTT → coefficient domain per prime
-/// 2. For each coefficient j: CRT reconstruct to u128 in [0, Q)
-/// 3. Round to nearest multiple of Δ: m_j = ⌊(t · m̃_j + Q/2) / Q⌋ mod t
-pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Vec<u64> {
+/// phase `m̃ = Σ ct[i] · s^i mod Q` 를 CRT 로 u128 lift (coefficient domain). secret → `Zeroizing`.
+fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Zeroizing<Vec<u128>> {
     assert_eq!(ct.n(), params.n);
     assert_eq!(ct.k(), params.k());
 
@@ -40,9 +35,18 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
     let mut m_tilde_rns = acc_ntt;
     m_tilde_rns.ntt_inverse_assign(&params.ntt_tables);
 
-    // CRT reconstruct each coefficient to u128 → round.
-    let m_tilde_lifted = Zeroizing::new(m_tilde_rns.to_lifted_u128(basis));
-    let q = basis.q_total;
+    Zeroizing::new(m_tilde_rns.to_lifted_u128(basis))
+}
+
+/// Decrypt `ct` using `sk`. Output: plaintext coefficients ∈ [0, t).
+///
+/// 알고리즘:
+/// 1. `Σ ct[i] · s^i` (in NTT domain per prime) → INTT → coefficient domain per prime
+/// 2. For each coefficient j: CRT reconstruct to u128 in [0, Q)
+/// 3. Round to nearest multiple of Δ: m_j = ⌊(t · m̃_j + Q/2) / Q⌋ mod t
+pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Vec<u64> {
+    let m_tilde_lifted = phase_lifted(params, sk, ct);
+    let q = params.basis.q_total;
     let t = params.t as u128;
     let half_q = q / 2;
     // c < Q → t·c + Q/2 < (t+1)·Q. u128 wrap 방지.
@@ -54,6 +58,24 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
             ((num / q) % t) as u64
         })
         .collect()
+}
+
+/// RNS 판 invariant noise budget (bits) — 정의는 [`crate::decrypt::invariant_noise_budget`] 와 같음.
+/// lift 경로라 `decrypt` 와 같은 `(t+1)·Q < 2^128` 제약 (HPS 이후 RNS-native 로 대체 예정).
+pub fn invariant_noise_budget(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> u32 {
+    let lifted = phase_lifted(params, sk, ct);
+    let q = params.basis.q_total;
+    let t = params.t as u128;
+    assert!(q.checked_mul(t + 1).is_some(), "noise budget (RNS): (t+1)·Q must fit in u128");
+    let norm = lifted
+        .iter()
+        .map(|&c| {
+            let v = (t * c) % q;
+            if v > q / 2 { q - v } else { v }
+        })
+        .max()
+        .unwrap_or(0);
+    crate::decrypt::budget_bits(q, norm)
 }
 
 #[cfg(test)]
