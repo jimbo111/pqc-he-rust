@@ -1,13 +1,47 @@
 //! Samplers — uniform / ternary / centered-binomial (Gaussian approximation).
 //!
 //! ⚠️ σ ≈ √(η/2) for CBD(η). Used as BFV error distribution.
-//! - CBD(20) → σ ≈ 3.16, close to HE Standard σ=3.19.
+//! - CBD(20) → σ ≈ 3.16 (HE Standard σ = 3.19 보다 약간 작음), CBD(21) → σ ≈ 3.24 (SEAL 과 같음).
 //! - True discrete Gaussian via CDT 는 future work (FACCT 등).
+//!
+//! # Constant-time 범위 (REVIEW R-09, 결정 B7)
+//!
+//! secret 을 만드는 sampler 는 **값에 의존하는 분기·메모리 접근이 없다**:
+//! [`sample_ternary_uniform_signed`], [`sample_cbd_signed`] 와 그 mod-q 판, [`signed_to_mod`].
+//! 예외: [`sample_ternary_hw`] (fixed-weight sparse) 는 Fisher-Yates 라 위치가 secret 의존 —
+//! opt-in 전용으로 남긴다. rejection 횟수는 출력값과 독립이라 누출 아님.
+//!
+//! signed 판 (`i64`) 은 RNS 처럼 같은 secret 을 여러 modulus 로 옮겨야 할 때 쓴다.
 
 pub mod cbd;
 pub mod ternary;
 pub mod uniform;
 
-pub use cbd::sample_cbd_poly;
-pub use ternary::sample_ternary_hw;
+pub use cbd::{sample_cbd_poly, sample_cbd_signed};
+pub use ternary::{sample_ternary_hw, sample_ternary_uniform, sample_ternary_uniform_signed};
 pub use uniform::sample_uniform_poly;
+
+/// signed `x` (|x| < q) → `[0, q)` 표현, **branchless** (secret 값 의존 분기 없음).
+#[inline]
+pub fn signed_to_mod(x: i64, q: u64) -> u64 {
+    debug_assert!(x.unsigned_abs() < q);
+    let v = (x as u64).wrapping_add(q); // x < 0 → q − |x|; x ≥ 0 → q + x (≥ q)
+    let ge = ((v >= q) as u64).wrapping_neg(); // all-ones mask if v ≥ q
+    v.wrapping_sub(q & ge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_to_mod_matches_rem_euclid() {
+        for &q in &[3u64, 17, 7681, (1u64 << 61) - 1] {
+            for x in [-(q as i64 - 1), -2, -1, 0, 1, 2, q as i64 - 1] {
+                if x.unsigned_abs() < q {
+                    assert_eq!(signed_to_mod(x, q), x.rem_euclid(q as i64) as u64, "x={x} q={q}");
+                }
+            }
+        }
+    }
+}

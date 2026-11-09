@@ -12,10 +12,10 @@ use rand_core::RngCore;
 
 extern crate alloc;
 
-/// CBD(η) — n samples in mod-q representation. `η ≤ 32` (u32 byte budget).
-pub fn sample_cbd_poly<R: RngCore>(rng: &mut R, n: usize, eta: usize, q: u64) -> Vec<u64> {
+/// CBD(η) — n signed samples in `[−η, η]`. Constant-time (popcount 차이, 분기 없음). `η ≤ 32`.
+pub fn sample_cbd_signed<R: RngCore>(rng: &mut R, n: usize, eta: usize) -> Vec<i64> {
     assert!((1..=32).contains(&eta), "η must be in [1, 32]");
-    let mut out = vec![0u64; n];
+    let mut out = vec![0i64; n];
     for c in out.iter_mut() {
         // 2η bits = a (η bits) || b (η bits).
         let need_bytes = (2 * eta).div_ceil(8);
@@ -27,9 +27,20 @@ pub fn sample_cbd_poly<R: RngCore>(rng: &mut R, n: usize, eta: usize, q: u64) ->
         let b = (raw >> eta) & mask;
         let a_pop = a.count_ones() as i64;
         let b_pop = b.count_ones() as i64;
-        let x = a_pop - b_pop; // ∈ [-η, η]
-        *c = if x >= 0 { x as u64 } else { q - ((-x) as u64) };
+        *c = a_pop - b_pop; // ∈ [-η, η]
     }
+    out
+}
+
+/// CBD(η) — n samples in mod-q representation. `η ≤ 32`, `2η < q`.
+///
+/// 이전 구현은 `if x >= 0 { … } else { … }` 로 **secret 오차의 부호에 분기**했다 (REVIEW R-09
+/// 보강). 이제 [`crate::sampler::signed_to_mod`] 로 branchless 매핑.
+pub fn sample_cbd_poly<R: RngCore>(rng: &mut R, n: usize, eta: usize, q: u64) -> Vec<u64> {
+    assert!(2 * (eta as u64) < q, "CBD η = {eta} too large for q = {q}");
+    let mut signed = sample_cbd_signed(rng, n, eta);
+    let out = signed.iter().map(|&x| crate::sampler::signed_to_mod(x, q)).collect();
+    signed.fill(0);
     out
 }
 
