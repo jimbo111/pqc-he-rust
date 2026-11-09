@@ -153,7 +153,7 @@ mod tests {
         use crate::relin::{keygen_relin, relinearize};
         let n = 1024;
         let q = ntt_prime(40, n);
-        let params = BfvParams::new_auto_psi(n, q, 2, crate::SecretDist::UniformTernary, 20);
+        let params = BfvParams::new_auto_psi(n, q, 2, crate::SecretDist::UniformTernary, 21);
         let mut rng = ChaCha20Rng::from_seed([0x0B; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
         let rk = keygen_relin(&mut rng, &params, &sk, 16);

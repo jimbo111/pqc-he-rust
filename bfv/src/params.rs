@@ -92,13 +92,14 @@ impl BfvParams {
         Self::new(n, q, t, psi, secret_dist, eta)
     }
 
-    /// n=1024, q=12289 (14-bit), t=2 (binary plaintext). 보안 안전하지 않음 — correctness 검증용.
+    /// n=1024, q=12289 (14-bit), t=2 (binary plaintext), uniform ternary, CBD η = 21 (결정 B5).
+    /// HE Standard 표상 **256-bit** (n=1024 에서 log q ≤ 14) — 다만 아래처럼 곱셈 여유가 없다.
     ///
     /// ⚠️ **곱셈 불가**: fresh noise budget ≈ 5 bit, HomMul 1 회 후 0 (REVIEW R-18,
     /// 테스트 `toy_n1024_has_no_room_for_a_multiplication`). 덧셈 / round-trip 전용.
     /// 곱셈이 필요하면 [`BfvParams::toy_n1024_q50`].
     pub fn toy_n1024() -> Self {
-        Self::new(1024, 12289, 2, find_primitive_2n_root(1024, 12289), SecretDist::UniformTernary, 20)
+        Self::new(1024, 12289, 2, find_primitive_2n_root(1024, 12289), SecretDist::UniformTernary, 21)
     }
 
     /// n=1024, q = 50-bit prime, t=2 — **곱셈 depth 실험용** (REVIEW R-18).
@@ -111,7 +112,7 @@ impl BfvParams {
     /// q 를 키웠으므로 correctness / noise 실험에만 쓸 것.
     pub fn toy_n1024_q50() -> Self {
         let q = lattice_math::primes::N1024_Q50;
-        Self::new(1024, q, 2, find_primitive_2n_root(1024, q), SecretDist::UniformTernary, 20)
+        Self::new(1024, q, 2, find_primitive_2n_root(1024, q), SecretDist::UniformTernary, 21)
     }
 }
 
@@ -143,14 +144,15 @@ mod tests {
     }
 
     #[test]
-    fn presets_claim_no_security() {
-        // n=4 는 표 밖, n=1024 preset 은 η = 20 (σ < 3.19) 이고 q50 은 log q > 27.
+    fn preset_security_levels() {
+        // n=4 는 표 밖, q50 은 n=1024 에서 log q > 27 → 보안 주장 불가.
         assert_eq!(BfvParams::toy_n4().security_level(), None);
-        assert_eq!(BfvParams::toy_n1024().security_level(), None);
         assert_eq!(BfvParams::toy_n1024_q50().security_level(), None);
-        // 같은 n=1024, q=12289 (14 bit) 라도 η = 21 이면 256-bit (≤ 14 bit).
-        let p = BfvParams::new_auto_psi(1024, 12289, 2, SecretDist::UniformTernary, 21);
-        assert_eq!(p.security_level(), Some(256));
+        // toy_n1024: q = 12289 (14 bit ≤ 14), uniform, η = 21 → 256-bit (B5 이후).
+        assert_eq!(BfvParams::toy_n1024().security_level(), Some(256));
+        // 같은 파라미터라도 η = 20 (σ ≈ 3.16 < 3.19) 이면 표 적용 불가.
+        let p = BfvParams::new_auto_psi(1024, 12289, 2, SecretDist::UniformTernary, 20);
+        assert_eq!(p.security_level(), None);
     }
 
     #[test]

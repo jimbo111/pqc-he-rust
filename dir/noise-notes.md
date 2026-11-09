@@ -56,7 +56,7 @@ log₂q ≳ fresh 비용 + d · (log₂(t·(h+1)) + 1) + relin 비용
 ## 3. 실측
 
 > 2026-11-09 Task 9 재측정 — **secret 분포 기본값이 uniform ternary 로 바뀜** (결정 B11). 평문 = 1,
-> 매 단계 `relin(ct · Enc(1))`, η = 20, seed 고정, release. "uniform" = 기본, "sparse64" = `SparseTernary(64)` opt-in.
+> 매 단계 `relin(ct · Enc(1))`, η = 20, seed 고정, release. (이후 B5 로 preset η = 21 — σ 3.16 → 3.24, 잡음 차이 ≈ 0.04 bit 라 표는 그대로 유효.) "uniform" = 기본, "sparse64" = `SparseTernary(64)` opt-in.
 
 ### 3.1 single-prime — 분포 × relin base
 

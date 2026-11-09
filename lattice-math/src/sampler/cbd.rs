@@ -2,7 +2,9 @@
 //!
 //! CBD(η): X = (Σ a_i) - (Σ b_i) for i ∈ [1, η], a_i, b_i ∈ {0, 1} uniform.
 //! - 평균 0, 분산 η/2.
-//! - σ=3.19 (HE Standard) 근사 → η=20 (σ_cbd ≈ 3.16).
+//! - σ = √(η/2). HE Standard σ = 3.19 이상이 되는 최소 η = **21** (σ ≈ 3.24, SEAL 과 같음 — 결정 B5).
+//!   η = 20 은 σ ≈ 3.16. bfv preset 기본은 21.
+//! - 분포 검정: 테스트 `cbd_matches_binomial_pmf_chi_square` (10^6 sample, χ²).
 //!
 //! Constant-time per-sample (η bit pairs xor + popcount).
 
@@ -101,5 +103,53 @@ mod tests {
         let expected = eta as f64 / 2.0;
         let deviation = (var - expected).abs() / expected;
         assert!(deviation < 0.05, "variance {} far from {}, dev {:.4}", var, expected, deviation);
+    }
+
+    /// χ² 적합도: CBD(η) 의 이론 pmf `P(X = k) = C(2η, η + k) / 4^η` 와 10^6 sample 비교 (결정 B5 의 χ² gate).
+    /// 기대 빈도 < 5 인 꼬리는 합친다. seed 고정이라 결정적; 임계값은 p = 0.001 (자유도별).
+    #[test]
+    fn cbd_matches_binomial_pmf_chi_square() {
+        for eta in [2usize, 21] {
+            let n_samples = 1_000_000usize;
+            let mut rng = ChaCha20Rng::from_seed([eta as u8; 32]);
+            let samples = sample_cbd_signed(&mut rng, n_samples, eta);
+            let width = 2 * eta + 1;
+            let mut counts = vec![0f64; width];
+            for &x in &samples {
+                counts[(x + eta as i64) as usize] += 1.0;
+            }
+            // C(2η, j) / 4^η, j = 0..=2η.
+            let mut pmf = vec![0f64; width];
+            let mut c = 1f64;
+            for (j, p) in pmf.iter_mut().enumerate() {
+                if j > 0 {
+                    c = c * (2 * eta + 1 - j) as f64 / j as f64;
+                }
+                *p = c / 4f64.powi(eta as i32);
+            }
+            // 꼬리 병합: 양 끝에서 기대 빈도 ≥ 5 가 될 때까지.
+            let expected: Vec<f64> = pmf.iter().map(|p| p * n_samples as f64).collect();
+            let mut lo = 0;
+            while expected[..=lo].iter().sum::<f64>() < 5.0 {
+                lo += 1;
+            }
+            let mut hi = width - 1;
+            while expected[hi..].iter().sum::<f64>() < 5.0 {
+                hi -= 1;
+            }
+            let mut bins: Vec<(f64, f64)> = vec![(counts[..=lo].iter().sum(), expected[..=lo].iter().sum())];
+            bins.extend((lo + 1..hi).map(|j| (counts[j], expected[j])));
+            bins.push((counts[hi..].iter().sum(), expected[hi..].iter().sum()));
+            let chi2: f64 = bins.iter().map(|(o, e)| (o - e) * (o - e) / e).sum();
+            let df = bins.len() - 1;
+            // p = 0.001 임계값 (Wilson–Hilferty 근사): df·(1 − 2/(9df) + z·√(2/(9df)))³, z = 3.09.
+            let d = df as f64;
+            let crit = d * (1.0 - 2.0 / (9.0 * d) + 3.09 * (2.0 / (9.0 * d)).sqrt()).powi(3);
+            assert!(chi2 < crit, "η={eta}: χ² = {chi2:.1} ≥ {crit:.1} (df {df})");
+            // 분산 = η/2 도 확인.
+            let var = samples.iter().map(|&x| (x * x) as f64).sum::<f64>() / n_samples as f64;
+            // 표준오차 ≈ √2·σ²/√n ≈ 0.015 (η=21) → 0.1 이면 η=20 (분산 10) 과 21 (10.5) 을 구별.
+            assert!((var - eta as f64 / 2.0).abs() < 0.1, "η={eta}: var {var}");
+        }
     }
 }
