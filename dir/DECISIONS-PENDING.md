@@ -4,6 +4,8 @@
 > 로컬 세션에서 결정하면 체크박스를 채우고, "결정 후 할 일" 을 그대로 실행한 뒤 이 파일에서 항목을 `## 결정됨` 섹션으로 옮길 것.
 > 리뷰 세션은 **cargo 실행 불가** 환경이었음 → §A 는 "이미 적용했지만 확인/되돌림 필요" 항목.
 >
+> **2026-11-09 갱신 (Task 8)**: REVIEW Batch 1–4 + R-06 패치 완료 (232 tests, clippy/rustdoc 0 warning, MSRV 1.85 ✅). A3·A5·B2·B8 에 결과 반영. 남은 패치는 전부 이 파일의 결정에 걸려 있음 — REVIEW §4 체크리스트 참조.
+>
 > **2026-11-09 갱신 (Task 7)**: Task 6 커밋을 처음으로 컴파일·실행 → `cargo test --workspace --release` **203/203 pass**, ACVP sigGen pass, `s` 변종 6 pass. 각 항목에 근거를 덧붙였고 B11, B12 를 신규 추가. 패치 대상 전체 목록은 [`REVIEW-2026-11.md`](./REVIEW-2026-11.md) (R-01 … R-37).
 
 ---
@@ -31,6 +33,7 @@
 - **영향**: Result 전환 시 모든 호출부 + 테스트 시그니처 변경 (bfv 전체).
 - **권고**: HPS(B1) 완료 전까지 panic 유지. HPS 후 bound 자체가 사라지므로 그때 API 정리.
 - **2026-11-09**: SEAL-scale 실측에서 assert 가 의도대로 동작 (HomMul·mod_switch 에서 silent wrap 대신 명확한 메시지로 정지). 단 SLH-DSA 는 입력 길이 검사가 `debug_assert!` 뿐이라 release 에서 15-byte seed 가 63-byte SK 를 만든다 (REVIEW R-05) — 이 결정과 무관하게 `assert!` 승격은 즉시 권장.
+- **2026-11-09 (Task 8) 적용 현황**: panic 관례 그대로 유지하며 검사 추가 — `Modulus` q < 2^62, 소수 / 중복 prime, t < q, CBD η, SLH-DSA 길이 (keygen/sign 은 panic, **verify 는 false**). 나중에 `Result` 로 전환하면 이 assert 들이 그대로 `Err` variant 후보 목록이 된다 (`grep -rn "assert" lattice-math/src bfv/src slh-dsa/src/api.rs`).
 
 ### A4. `bfv/benches/bfv_ops.rs` (빈 placeholder) 삭제
 - [ ] 결정: **삭제 유지** / criterion 도입해 복구
@@ -44,6 +47,7 @@
 - **배경**: 저장소에 CI 가 없었음. SLH-DSA fast 변종 sign 이 debug 에서 느려 release 로 설정. clippy 클린 여부는 미확인이라 informational.
 - **권고**: 로컬 `cargo clippy --workspace --all-targets -- -D warnings` 가 클린이면 blocking 으로 전환. liboqs job 은 B3 (s 변종 확장) 와 함께.
 - **2026-11-09**: clippy 는 error 0, warning ~30 (REVIEW R-30 — 대부분 `--fix` 로 자동). R-30 처리 후 blocking 전환 가능. `--all-features` 는 liboqs 없는 머신에서 build.rs panic (R-33) → CI/문서는 feature 를 명시 나열할 것.
+- **2026-11-09 (Task 8) 권고대로 적용함** (`9b5f2ff`): R-30 으로 clippy `-D warnings` 0 → clippy job blocking, rustdoc `-D warnings`, MSRV 1.85 job 신설 (실제로 깨져 있던 것을 고침), release 테스트 유지 + `s` 변종 포함. **되돌리려면 이 commit 만 revert.** macOS liboqs job 은 여전히 미결. ⚠️ 이 repo 의 GitHub Actions minutes 가 소진되어 현재 job 이 runner 를 받지 못함 — 모든 명령은 로컬에서 검증.
 
 ---
 
@@ -67,6 +71,8 @@
 - **부분 활성화 가능**: keygen export + encrypt/decrypt (시나리오 1, 2) 는 HPS 없이도 n=4096 에서 동작 가능 (우리 encrypt/decrypt 는 lifted 아님 — decrypt 만 `(t+1)·Q < 2^128` 조건, Q ≈ 2^109 이면 OK). HomMul 시나리오 3, 4 만 B1 의존.
 - **권고**: 시나리오 1·2 를 먼저 (B1 과 독립), `cc` build-dep 은 그때 추가. 그 자체로 Track 2 의 첫 외부 oracle.
 - **2026-11-09 확인**: SEAL 파라미터 (n=4096, SEAL 3 prime Q≈2^109, t=65537) 로 우리 RNS BFV 의 keygen 2.3 ms / encrypt 3.1 ms / decrypt 1.1 ms / round-trip ✅ / HomAdd ✅. **시나리오 1·2 는 지금 바로 가능함이 실증됨.** 남은 준비: ψ 탐색을 cofactor 방법으로 (REVIEW R-17; brute force 는 36-bit prime 에서 ~2^23 후보) — coefficient-domain I/O 만 쓰면 SEAL 과 ψ 일치는 불필요.
+- **2026-11-09 (Task 8) 준비 완료 항목**: cofactor ψ (R-17, SEAL 과 같은 **최소** root 를 반환 → NTT-domain 교환도 가능), RNS-native mod switch (R-06, SEAL 3→2→1 동작), noise budget (R-20, SEAL 과 같은 정의 → 숫자 직접 비교), `tests/seal_scale.rs` 회귀 테스트.
+- **⚠️ 새로 확인된 함정 — SEAL 의 special prime**: SEAL 은 `BFVDefault(4096)` 의 **마지막 prime 을 key-switching 전용 special prime** 으로 떼어 두고 암호화·복호화는 **처음 2 prime (≈72 bit)** 의 "data level" 에서 한다. 우리 `RnsBfvParams` 에 3 prime 을 다 넣으면 SEAL 암호문과 basis 가 안 맞는다 → 시나리오 1·2 는 우리 쪽도 `next_level_params(&seal3)` (= 2 prime) 로 맞출 것. 근거: 우리 2-prime fresh budget 51 bit (t=2^16) ↔ SEAL 예제 ~55 bit (t=2^10) — `dir/noise-notes.md` §3.3.
 
 ### B3. SLH-DSA `s` 변종 6 + ACVP sigVer 커버리지
 - [ ] 결정: `s` 변종 ACVP/liboqs 추가 (release 전용 job) / 현행 유지 (`#[ignore]` self-roundtrip 만)
@@ -102,6 +108,7 @@
 - [ ] 결정: single-prime 모듈 유지(두 변종 공존) / `rns_bfv` 로 통합 + single-prime 삭제 / relin·batching 을 `rns_bfv` 에 이식
 - **배경**: relin (`relin.rs`) 과 batching (`encoder.rs`) 은 single-prime 에만 존재. `rns_bfv` 는 HomMul 후 3-component 그대로. k=1 RNS 는 single-prime 과 동치라 코드 중복.
 - **권고**: HPS(B1) 시점에 `rns_bfv` 로 통합, single-prime 은 k=1 wrapper 또는 삭제. relin 은 RNS gadget (per-prime `q/q_i`) 로 재작성.
+- **2026-11-09 측정 근거**: base-2^w relin 의 noise 가 첫 곱셈과 같은 크기 (base 2^16 에서 ~8 bit) — base 2^4 로 줄이면 depth +1 (`dir/noise-notes.md` §3.2). 순수 RNS gadget (digit < q_i ≈ 2^36) 은 이보다 훨씬 나쁠 것이므로, RNS relin 을 만들 때는 **special prime (hybrid key switching, SEAL 방식) 을 처음부터** 권장. 그러면 B2 의 special prime 함정과도 자연히 정합.
 
 ### B9. `cross-test-harness` crate 처리
 - [ ] 결정: 삭제 (workspace member 제거) / 실 헬퍼 (hex, ACVP JSON loader, FFI guard) 로 채움

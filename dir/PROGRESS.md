@@ -496,17 +496,60 @@ Task 6 커밋 4 개가 미컴파일 상태였고, 사용자가 (1) 신규 결정
 
 ---
 
+## Task 8 — REVIEW Batch 1–4 패치 + R-06 (2026-11-09)
+
+### When
+2026-11-09, Task 7 직후 같은 세션. 사용자 지시 "Patch them and improve" (goal). GitHub Actions minutes 소진 → CI 무시, 로컬 검증만.
+
+### What
+REVIEW-2026-11 의 결정 불필요 항목을 finding 1 개 = commit 1 개로 21 commit. 매 commit 전 release test + clippy `-D warnings` (+ 필요 시 rustdoc `-D warnings`, debug test).
+
+| Batch | Finding → commit |
+|---|---|
+| 1 hygiene | R-30 `02cafe7` · R-31 `b02d48c` · R-03 `000f8e5` · R-24 `4534727` · R-34 `b032c2e` · R-33/R-34/A5 `9b5f2ff` |
+| 2 silent failure | R-01 `7ab4f20` · R-02 `71e48c5` · R-17 `84e91a2` · R-04 `4307f6c` · R-05 `eadea18` · R-29 `37ffa98` |
+| 3 secret hygiene | R-07 `509cef5` · R-08 `49fd791` · R-14 `7adc8df` · R-13 `5e0a423` |
+| 4 verification | R-16 `411f9bf` · R-06 `3fe3e3e` · R-20 `2516e70` · R-19 `081198d` · R-18 `7e9afb4` |
+
+### How (주요 설계 판단)
+- **소수 판정**: deterministic Miller-Rabin (첫 12 소수 witness, u64 전 범위 정확) 를 `const fn` 으로 → `primes.rs` 상수를 **컴파일 타임**에 검증. 합성수 상수가 다시 들어오면 빌드 실패.
+- **역원**: Fermat → extended Euclid (비소수 modulus 에서도 정확, 역원 없으면 gcd 와 함께 panic).
+- **ψ**: cofactor 방법 + 홀수 거듭제곱 중 최솟값 → 결정적, SEAL 관례와 동일, **이전 brute force 결과와 같은 값** (기존 파라미터 불변).
+- **mod switch**: `c'_i = (c_i − [c]_{q_ℓ} centered)·q_ℓ^{-1}` — 이전 lifted 구현을 test 전용 reference 로 남기고 **bit-exact 동등성** 테스트로 교체를 증명.
+- **noise budget**: SEAL 과 같은 정의 → SEAL shim 이후 숫자를 그대로 비교. decrypt 와 phase 계산을 공유해 drift 불가.
+- **SLH-DSA 검증 함수는 panic 금지**: 잘못된 길이의 공개키는 `false` (공격자 입력).
+
+### Up to where
+- **232 tests** (release, default) — slh-dsa 117 / lattice-math 62 / bfv 53. clippy `-D warnings` 0, rustdoc 0, MSRV 1.85 ✅.
+- 측정: single-prime HomMul depth (n=1024, log q=50) 3 → 4 (centered lift); SEAL params fresh budget 80 / 51 / 15 bit (3/2/1 prime).
+
+### Bugs (패치 중 새로 발견 — REVIEW §6 N1–N6)
+- **MSRV 가 깨져 있었음**: test macro 의 `cfg_attr(true/false, ignore)` 는 Rust 1.88 부터.
+- `RnsPoly::ntt_inverse_assign` 의 table 개수 미검사, CBD η 상한 미검사 — 둘 다 조용히 틀릴 수 있었음.
+- SEAL 의 special prime (암호화는 처음 2 prime) — cross-check 설계에 직접 영향 (B2 갱신).
+- relin base 2^16 이 첫 곱셈만큼 noise 소모 (base 2^4 면 depth +1) — `noise-notes.md`.
+- 커밋 메시지 test 수를 한 번 잘못 적음 (230 vs 실제 228) → push 전 재측정해 amend. 이후 매번 실측 후 기재.
+
+### Next
+남은 REVIEW 항목은 전부 결정 대기 — `DECISIONS-PENDING.md`:
+1. **B1** (HPS) — Track 2 의 최대 병목. 결정되면 R-22 → R-26 → R-29 잔여 순.
+2. **B2** (SEAL shim) — 시나리오 1·2 는 지금 가능. **2-prime data level** 로 맞출 것.
+3. **B4 + B12** (SLH-DSA 타입 + hedged/verify-before-release) — 같은 PR 에 R-28 (hash trait) 포함.
+4. **B11** (uniform ternary) — 바꾸면 `noise-notes.md` 표 재측정.
+5. A1 — macOS 에서 `cargo test -p slh-dsa --release --features liboqs-interop`.
+
+---
+
 ## 작업 진행 통계
 
-| 항목 | 값 (2026-09-15) |
+| 항목 | 값 (2026-11-09 Task 8) |
 |---|---|
-| 총 Task 수 | 7 |
+| 총 Task 수 | 8 |
 | 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–9, 12 + RNS infra (10 stub, 11 부분) |
-| 작성된 plan 페이지 | 5 |
-| 실 Rust 코드 라인 | ~6,900 (slh-dsa ~3,400 + lattice-math ~1,250 + bfv ~1,700 + tests) |
-| 테스트 | **203 / 203 pass** (2026-11-09 실측, release) / 216 all-cross-checks (+6 `#[ignore]` s 변종, 별도 실행 시 6/6 pass) |
-| Git 커밋 | 14 |
+| 실 Rust 코드 라인 | ~7,300 |
+| 테스트 | **232 / 232 pass** (release, default) / 246 모든 feature (+6 `#[ignore]` s 변종, 6/6 pass) |
+| 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
 | 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP, liboqs 0.15.0 — fast 6 변종) · BFV **0** (SEAL stub) |
-| 발견한 bug | Task 3–5: 3 + 1 test bug · Task 6: silent overflow 4, zeroize 누락, ψ 재탐색, vacuous test, dead deps 2 |
+| REVIEW-2026-11 | 37 건 중 결정 불필요 항목 전부 패치 (S1 5 → 0). 나머지는 결정 대기 |
 
-**다음 마일스톤**: HPS auxiliary-basis HomMul → SEAL 4.3.2 cross-check 실구현 (Track 2 의 첫 외부 oracle).
+**다음 마일스톤**: 결정 B1 (HPS) / B2 (SEAL 시나리오 1·2, 2-prime level) → Track 2 의 첫 외부 oracle.

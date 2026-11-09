@@ -47,12 +47,12 @@
 | 4 | RNS + FastBconv basis extension | ✅ 2026-05-10 (6 tests) |
 | 5 | Uniform / Ternary / CBD samplers (Gaussian 근사) | ✅ 2026-05-10 (10 tests) — plan 의 CDT discrete Gaussian + χ² gate 는 미구현/미실행. CBD(η) 는 SEAL 도 사용 (η=21) |
 | 6 | BFV keygen + encrypt + decrypt (single-prime) | ✅ 2026-05-10 (8 tests, n=4 + n=1024) |
-| 7 | HomAdd + HomMul (lifted i128 tensor + scale-down) | ✅ 2026-05-10 (7 tests, 20 random pairs vs schoolbook) — **HPS 아님**; `t·N·q² < 2^126` bound assert (2026-09-15) |
+| 7 | HomAdd + HomMul (lifted i128 tensor + scale-down) | ✅ 2026-05-10 (7 tests, 20 random pairs vs schoolbook) — **HPS 아님**; bound assert `t·N·q² + q < 2^128`; centered lift 로 depth +1 (2026-11-09 R-29). noise budget 함수 + `toy_n1024_q50` (depth 4) 추가 (R-18/R-20) |
 | 8 | Relinearization (gadget decomposition base-2^w) | ✅ 2026-05-10 (3 tests, 15 random pairs) |
 | 9 | CRT batching encoder (SIMD slot multiply) | ✅ 2026-05-10 (3 tests) |
 | 10 | SEAL 4.3.2 cross-check | 🔴 **stub** — `bfv/build.rs` 없음 (shim 미컴파일), `seal_shim.cpp` 전 함수 NOT_IMPLEMENTED, test 는 placeholder 1개. HPS HomMul (Phase 7 후속) 선행 필요 |
 | 11 | Perf benchmark (std::time, no Criterion dep) | 🟡 n=1024 smoke 만 (keygen 0.08ms / encrypt 0.10ms / decrypt 0.02ms). plan 목표 **n=4096 HomMul ≤ 10 ms 미측정** — u128 `%` mul + 비-lazy NTT 로 달성 어려움 |
-| 12 | Modulus switching (leveled circuits) | ✅ 2026-05-10 **RNS multi-prime 구현** — 2→1, 3→2→1 chain 검증 |
+| 12 | Modulus switching (leveled circuits) | ✅ 2026-05-10 **RNS multi-prime 구현** — 2→1, 3→2→1 chain 검증. 2026-11-09 **RNS-native** 로 교체 (R-06): bound 없음, SEAL n=4096 3→2→1 ✅, 이전 구현과 bit-exact |
 | **추가** | **RNS BFV multi-prime infrastructure** | ✅ 2026-05-10 `rns_bfv` 모듈 — `RnsPoly`, `RnsBfvParams`, keygen/encrypt/decrypt/HomAdd/HomMul/mod_switch. HomMul 은 lifted-CRT (`t·N·Q² + Q < 2^128` assert). relin / batching 은 single-prime 에만 존재 |
 
 ---
@@ -118,6 +118,8 @@
 
 ## 다음 액션
 
+> **2026-11-09 패치 (Task 8)**: REVIEW Batch 1–4 + R-06 완료 → **232 tests**, clippy/rustdoc 0 warning, MSRV 1.85 ✅, S1 0 건. 남은 항목 1–5 는 모두 결정 대기.
+>
 > **2026-11-09 전체 리뷰 (Task 7)**: 203/203 pass 실측. 패치 대기 37 건 → [`REVIEW-2026-11.md`](./REVIEW-2026-11.md) §4 batch 표. 그중 S1 (조용히 틀린 결과) 5 건은 결정 없이 바로 패치 가능 (Batch 2).
 
 **2026-09-15 코드 리뷰 후 우선순위** (상세: `PROGRESS.md` Task 6, `../CONTRIBUTING.md` "알려진 gap"). ⚠️ 아래 1–4 는 각각 **사용자 결정 필요** — [`DECISIONS-PENDING.md`](./DECISIONS-PENDING.md) B1/B2/B3/B4 를 먼저 확정할 것:
@@ -134,14 +136,14 @@
 4. 🟡 Track 1 — `SecretKey` 타입 (`ZeroizeOnDrop`) 도입. 현재 SK = `Vec<u8>`.
 5. ⏸️ Track 1 Phase 12 (fuzz + CT smoke), Track 2 perf (n=4096 HomMul ≤ 10 ms — Barrett/lazy NTT 필요).
 
-**현재 상태 (static count, 2026-09-15)**:
+**현재 상태 (실측, release, 2026-11-09 Task 8)**:
 
-| Crate | default (`cargo test`) | feature-gated |
+| Crate | default (`cargo test --release`) | feature-gated |
 |---|---|---|
-| slh-dsa | 99 unit (+6 `#[ignore]` s 변종) + 14 integration (8 edge + 6 ACVP keyGen) | `nist-acvp` +1 (6 sigGen cases), `liboqs-interop` +12 |
-| lattice-math | 48 unit | — |
-| bfv | 33 unit + 9 integration | `seal-interop` +1 (placeholder) |
-| **합계** | **203** | **216** (all-cross-checks) |
+| slh-dsa | 99 unit (+6 `#[ignore]` s 변종 — 실행 시 6/6 pass, 4.6 s) + 18 integration (12 edge + 6 ACVP keyGen) | `nist-acvp` +1 (6 sigGen cases), `liboqs-interop` +12 |
+| lattice-math | 62 unit (NTT at SEAL n=4096, Miller-Rabin, cofactor ψ 포함) | — |
+| bfv | 41 unit + 12 integration (8 edge + 1 perf + 3 SEAL-scale) | `seal-interop` +1 (placeholder) |
+| **합계** | **232** | **246** (모든 feature) |
 
 외부 oracle: SLH-DSA 2종 (ACVP, liboqs) 활성 / BFV **0종** (SEAL stub).
 
