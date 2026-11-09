@@ -10,12 +10,19 @@ use super::params::RnsBfvParams;
 extern crate alloc;
 
 /// Multi-prime BFV 비밀키 — sparse ternary `s`, RNS 표현 (coefficient + NTT cache). Drop 시 zeroize.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+/// `Debug` 는 redacted (REVIEW R-08).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct RnsSecretKey {
     /// Coefficient-domain ternary key (mod q_i per prime).
     pub s_coeff: RnsPoly,
     /// NTT-domain cache.
     pub s_ntt: RnsPoly,
+}
+
+impl core::fmt::Debug for RnsSecretKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("RnsSecretKey(<redacted>)")
+    }
 }
 
 /// Multi-prime BFV 공개키 `(b, a)` — 둘 다 RNS NTT 도메인.
@@ -96,6 +103,13 @@ mod tests {
 
     fn test_params() -> RnsBfvParams {
         RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, 2, 1)
+    }
+
+    #[test]
+    fn secret_key_debug_is_redacted() {
+        let mut rng = ChaCha20Rng::from_seed([2u8; 32]);
+        let (sk, _) = keygen(&mut rng, &test_params());
+        assert_eq!(format!("{:?}", sk), "RnsSecretKey(<redacted>)");
     }
 
     #[test]

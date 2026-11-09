@@ -13,12 +13,20 @@ use crate::params::BfvParams;
 extern crate alloc;
 
 /// 비밀키 — sparse ternary `s ∈ R_q` (coefficient domain) + cached NTT form.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+///
+/// `Debug` 는 수동 구현으로 계수를 출력하지 않는다 (REVIEW R-08 — derive 시 `{:?}` 로그에 s 전체 유출).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SecretKey {
     /// Coefficient-domain ternary key.
     pub s_coeff: Vec<u64>,
     /// NTT-domain cache for decryption fast path.
     pub s_ntt: Vec<u64>,
+}
+
+impl core::fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SecretKey(<redacted>)")
+    }
 }
 
 /// 공개키 — `(b_ntt, a_ntt)` 둘 다 NTT 도메인.
@@ -79,6 +87,14 @@ mod tests {
         assert_eq!(sk.s_ntt.len(), 4);
         assert_eq!(pk.b_ntt.len(), 4);
         assert_eq!(pk.a_ntt.len(), 4);
+    }
+
+    #[test]
+    fn secret_key_debug_is_redacted() {
+        let params = BfvParams::toy_n4();
+        let mut rng = ChaCha20Rng::from_seed([1u8; 32]);
+        let (sk, _) = keygen(&mut rng, &params);
+        assert_eq!(format!("{:?}", sk), "SecretKey(<redacted>)");
     }
 
     #[test]
