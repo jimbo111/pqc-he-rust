@@ -6,6 +6,8 @@ use lattice_math::ntt::NttTables;
 use lattice_math::primes::find_primitive_2n_root;
 use lattice_math::rns::RnsBasis;
 
+use crate::secret::SecretDist;
+
 extern crate alloc;
 
 /// Multi-prime BFV parameters.
@@ -23,8 +25,8 @@ pub struct RnsBfvParams {
     pub t: u64,
     /// Δ = ⌊Q / t⌋ — encoded as RNS (Δ mod each q_i).
     pub delta_rns: Vec<u64>,
-    /// Secret hamming weight.
-    pub hamming_weight: usize,
+    /// secret `s` / ephemeral `u` 분포 (기본 uniform ternary — 결정 B11).
+    pub secret_dist: SecretDist,
     /// CBD η for error sampler.
     pub cbd_eta: usize,
 }
@@ -32,7 +34,7 @@ pub struct RnsBfvParams {
 impl RnsBfvParams {
     /// Build params from RNS primes + their primitive 2n-th roots.
     /// `(prime, psi)` pairs per RNS slot.
-    pub fn new(n: usize, primes: Vec<u64>, psis: Vec<u64>, t: u64, hw: usize, eta: usize) -> Self {
+    pub fn new(n: usize, primes: Vec<u64>, psis: Vec<u64>, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
         assert!(n.is_power_of_two(), "N must be power of 2");
         assert_eq!(primes.len(), psis.len());
         assert!(t > 1);
@@ -66,18 +68,18 @@ impl RnsBfvParams {
             psis,
             t,
             delta_rns,
-            hamming_weight: hw,
+            secret_dist,
             cbd_eta: eta,
         }
     }
 
     /// Auto-search primitive 2n-th roots per prime.
-    pub fn new_auto_psi(n: usize, primes: Vec<u64>, t: u64, hw: usize, eta: usize) -> Self {
+    pub fn new_auto_psi(n: usize, primes: Vec<u64>, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
         let psis: Vec<u64> = primes
             .iter()
             .map(|&q| find_primitive_2n_root(n, q))
             .collect();
-        Self::new(n, primes, psis, t, hw, eta)
+        Self::new(n, primes, psis, t, secret_dist, eta)
     }
 
     /// k = number of RNS primes.
@@ -103,19 +105,19 @@ mod tests {
     #[test]
     #[should_panic(expected = "must be ≥ 2")]
     fn rejects_t_not_smaller_than_q() {
-        let _ = RnsBfvParams::new_auto_psi(4, vec![17, 41], 1000, 2, 1);
+        let _ = RnsBfvParams::new_auto_psi(4, vec![17, 41], 1000, crate::SecretDist::UniformTernary, 1);
     }
 
     #[test]
     #[should_panic(expected = "too large for smallest prime")]
     fn rejects_eta_too_large_for_smallest_prime() {
-        let _ = RnsBfvParams::new_auto_psi(4, vec![17, 7681], 3, 2, 9);
+        let _ = RnsBfvParams::new_auto_psi(4, vec![17, 7681], 3, crate::SecretDist::UniformTernary, 9);
     }
 
     #[test]
     fn build_two_prime_basis() {
         // n=4, primes both ≡ 1 mod 8. 17 and 41 both qualify (17-1=16=2^4, 41-1=40=8*5).
-        let params = RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, 2, 1);
+        let params = RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1);
         assert_eq!(params.n, 4);
         assert_eq!(params.k(), 2);
         assert_eq!(params.basis.q_total, 17 * 41);
@@ -127,7 +129,7 @@ mod tests {
     fn build_three_prime_basis_for_n4096() {
         // n=4 with 3 small primes for testing RNS structure.
         let primes = vec![17u64, 41, 73]; // all ≡ 1 mod 8
-        let params = RnsBfvParams::new_auto_psi(4, primes, 8, 2, 1);
+        let params = RnsBfvParams::new_auto_psi(4, primes, 8, crate::SecretDist::UniformTernary, 1);
         assert_eq!(params.k(), 3);
     }
 }

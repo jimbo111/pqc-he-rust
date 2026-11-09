@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 use lattice_math::ntt::ntt_forward;
-use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw};
+use lattice_math::sampler::{sample_cbd_poly, signed_to_mod};
 use rand_core::RngCore;
 use zeroize::Zeroizing;
 
@@ -29,7 +29,9 @@ pub fn encrypt<R: RngCore>(
 
     // Sample u (ternary), e1, e2 (CBD). 모두 ephemeral secret — u 를 알면 이 암호문이 복호화됨
     // (c0 − b·u − e1 = Δm). Δ·m 은 평문 자체. → 전부 drop 시 zeroize (REVIEW R-07).
-    let mut u_ntt = Zeroizing::new(sample_ternary_hw(rng, n, params.hamming_weight, params.q));
+    let mut u_ntt: Zeroizing<Vec<u64>> = Zeroizing::new(
+        params.secret_dist.sample_signed(rng, n).iter().map(|&x| signed_to_mod(x, params.q)).collect(),
+    );
     let mut e1_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
     let mut e2_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
     ntt_forward(&mut u_ntt, &params.ntt);

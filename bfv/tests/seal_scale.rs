@@ -12,6 +12,7 @@ use bfv::rns_bfv::{
     ops::{hom_add, hom_mul},
     params::RnsBfvParams,
 };
+use bfv::SecretDist;
 use lattice_math::primes::{find_primitive_2n_root, SEAL_N4096_Q_PRIMES};
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -22,7 +23,7 @@ const T: u64 = 65537; // batching 호환 (65537 ≡ 1 mod 8192)
 fn seal_params() -> RnsBfvParams {
     let primes = SEAL_N4096_Q_PRIMES.to_vec();
     let psis = primes.iter().map(|&q| find_primitive_2n_root(N, q)).collect();
-    RnsBfvParams::new(N, primes, psis, T, 64, 21)
+    RnsBfvParams::new(N, primes, psis, T, SecretDist::UniformTernary, 21)
 }
 
 fn plaintext(seed: u64) -> Vec<u64> {

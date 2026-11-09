@@ -133,7 +133,7 @@ mod tests {
     use rand_chacha::ChaCha20Rng;
 
     fn params() -> RnsBfvParams {
-        RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, 2, 1)
+        RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1)
     }
 
     #[test]

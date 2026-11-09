@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 use lattice_math::ntt::ntt_forward;
-use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw, sample_uniform_poly};
+use lattice_math::sampler::{sample_cbd_poly, sample_uniform_poly, signed_to_mod};
 use rand_core::RngCore;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -43,9 +43,10 @@ pub fn keygen<R: RngCore>(rng: &mut R, params: &BfvParams) -> (SecretKey, Public
     let n = params.n;
     let m = &params.modulus;
 
-    // 1. s ← sparse ternary
-    // s_coeff / s_ntt 는 SecretKey 로 이동 (ZeroizeOnDrop) — 별도 Zeroizing 불필요.
-    let s_coeff = sample_ternary_hw(rng, n, params.hamming_weight, params.q);
+    // 1. s ← params.secret_dist (기본 uniform ternary, CT). s_coeff / s_ntt 는 SecretKey 로 이동
+    //    (ZeroizeOnDrop) — signed 중간값만 Zeroizing.
+    let s_signed = params.secret_dist.sample_signed(rng, n);
+    let s_coeff: Vec<u64> = s_signed.iter().map(|&x| signed_to_mod(x, params.q)).collect();
     let mut s_ntt = s_coeff.clone();
     ntt_forward(&mut s_ntt, &params.ntt);
 
@@ -98,15 +99,28 @@ mod tests {
     }
 
     #[test]
-    fn sk_is_sparse_ternary() {
-        let params = BfvParams::toy_n4();
+    fn sk_is_uniform_ternary_by_default() {
+        let params = BfvParams::toy_n1024();
+        assert_eq!(params.secret_dist, crate::SecretDist::UniformTernary);
         let mut rng = ChaCha20Rng::from_seed([0x33; 32]);
         let (sk, _) = keygen(&mut rng, &params);
-        let nonzero = sk.s_coeff.iter().filter(|&&c| c != 0).count();
-        assert_eq!(nonzero, params.hamming_weight);
-        for &c in &sk.s_coeff {
-            assert!(c == 0 || c == 1 || c == params.q - 1);
+        let q = params.q;
+        assert!(sk.s_coeff.iter().all(|&c| c == 0 || c == 1 || c == q - 1));
+        // 균등 ternary: 0 / 1 / −1 각 ≈ N/3 = 341 (σ ≈ 15) → ±6σ.
+        for v in [0, 1, q - 1] {
+            let k = sk.s_coeff.iter().filter(|&&c| c == v).count() as i64;
+            assert!((k - 341).abs() < 90, "value {v}: {k}");
         }
+    }
+
+    #[test]
+    fn sk_is_sparse_ternary_when_requested() {
+        let mut params = BfvParams::toy_n1024();
+        params.secret_dist = crate::SecretDist::SparseTernary(64);
+        let mut rng = ChaCha20Rng::from_seed([0x34; 32]);
+        let (sk, _) = keygen(&mut rng, &params);
+        assert_eq!(sk.s_coeff.iter().filter(|&&c| c != 0).count(), 64);
+        assert!(sk.s_coeff.iter().all(|&c| c == 0 || c == 1 || c == params.q - 1));
     }
 
     #[test]

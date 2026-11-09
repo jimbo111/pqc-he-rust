@@ -1,7 +1,8 @@
 //! Multi-prime BFV keygen.
 
 use lattice_math::rns_poly::RnsPoly;
-use lattice_math::sampler::{sample_cbd_poly, sample_ternary_hw, sample_uniform_poly};
+use lattice_math::rns::RnsBasis;
+use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
 use rand_core::RngCore;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -34,28 +35,23 @@ pub struct RnsPublicKey {
     pub a_ntt: RnsPoly,
 }
 
+/// signed 작은 계수 → 각 prime residue (branchless). `|x| < min q_i` 는 params 가 보장.
+pub(crate) fn signed_to_rns(x: &[i64], basis: &RnsBasis) -> RnsPoly {
+    RnsPoly {
+        residues: basis.primes.iter().map(|&q| x.iter().map(|&v| signed_to_mod(v, q)).collect()).collect(),
+    }
+}
+
 /// BFV keygen (multi-prime).
 pub fn keygen<R: RngCore>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, RnsPublicKey) {
     let n = params.n;
     let k = params.k();
     let basis = &params.basis;
 
-    // 1. s ← ternary, sampled mod each prime (same logical coeffs cast per prime).
-    // Sample once mod min prime, then represent in each prime's residue.
-    let smallest_q = *basis.primes.iter().min().unwrap();
-    let s_canonical = Zeroizing::new(sample_ternary_hw(rng, n, params.hamming_weight, smallest_q));
-    // Convert {0, 1, smallest_q-1} to {0, 1, q_i-1} per prime.
-    let mut s_residues = vec![vec![0u64; n]; k];
-    for (i, &q) in basis.primes.iter().enumerate() {
-        for j in 0..n {
-            s_residues[i][j] = match s_canonical[j] {
-                0 => 0,
-                1 => 1,
-                _ => q - 1, // was smallest_q-1, represents -1
-            };
-        }
-    }
-    let s_coeff = RnsPoly { residues: s_residues };
+    // 1. s ← params.secret_dist, signed → 각 prime 으로 branchless 매핑 (REVIEW R-09).
+    //    이전엔 가장 작은 prime 기준으로 뽑은 뒤 `match` 로 secret 값에 분기했다.
+    let s_signed = params.secret_dist.sample_signed(rng, n);
+    let s_coeff = signed_to_rns(&s_signed, basis);
     let mut s_ntt = s_coeff.clone(); // s_coeff·s_ntt 는 RnsSecretKey 로 이동 → ZeroizeOnDrop
     s_ntt.ntt_forward_assign(&params.ntt_tables);
 
@@ -68,22 +64,9 @@ pub fn keygen<R: RngCore>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, 
     let mut a_ntt = a_ntt_coeff;
     a_ntt.ntt_forward_assign(&params.ntt_tables);
 
-    // 3. e ← CBD error, per-prime
-    // e 노출 = s 노출 (b = −a·s + e) → canonical·RNS·NTT 형태 모두 drop 시 zeroize (REVIEW R-07).
-    let e_canonical = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, smallest_q));
-    let mut e_residues = vec![vec![0u64; n]; k];
-    for (i, &q) in basis.primes.iter().enumerate() {
-        for j in 0..n {
-            // Centered: if e_canonical[j] > smallest_q/2, treat as negative
-            let half = smallest_q / 2;
-            e_residues[i][j] = if e_canonical[j] <= half {
-                e_canonical[j] % q
-            } else {
-                q - (smallest_q - e_canonical[j])
-            };
-        }
-    }
-    let mut e_ntt = Zeroizing::new(RnsPoly { residues: e_residues });
+    // 3. e ← CBD error. e 노출 = s 노출 (b = −a·s + e) → drop 시 zeroize (REVIEW R-07).
+    let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
+    let mut e_ntt = Zeroizing::new(signed_to_rns(&e_signed, basis));
     e_ntt.ntt_forward_assign(&params.ntt_tables);
 
     // 4. b = -(a*s) + e (per-prime NTT pointwise)
@@ -102,7 +85,7 @@ mod tests {
     use rand_chacha::ChaCha20Rng;
 
     fn test_params() -> RnsBfvParams {
-        RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, 2, 1)
+        RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1)
     }
 
     #[test]

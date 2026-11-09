@@ -88,12 +88,12 @@ mod tests {
 
     fn test_params() -> RnsBfvParams {
         // 2 primes for n=4, both ≡ 1 mod 8.
-        RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, 2, 1)
+        RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1)
     }
 
     fn larger_params() -> RnsBfvParams {
         // 2 primes 13-bit for n=4. Larger Q → more noise budget.
-        RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, 2, 1)
+        RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1)
     }
 
     #[test]

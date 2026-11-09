@@ -31,7 +31,7 @@ SEAL `Decryptor::invariant_noise_budget` 와 같은 정의 → SEAL cross-check 
 
 ## 2. 연산별 noise 증가 (근사)
 
-기호: N = 차수, h = secret Hamming weight (현재 fixed-weight sparse — 결정 B11), η = CBD 파라미터
+기호: N = 차수, h = ‖s‖₁ (uniform ternary 기본이면 ≈ 2N/3, `SparseTernary(h)` 면 h — 결정 B11), η = CBD 파라미터
 (오차 계수 ∈ [−η, η]), w = relin 분해 base 의 비트 수, k = ⌈log₂q / w⌉ (digit 수).
 
 | 연산 | noise | budget 소모 (비트) |
@@ -54,53 +54,60 @@ log₂q ≳ fresh 비용 + d · (log₂(t·(h+1)) + 1) + relin 비용
 
 ## 3. 실측
 
-### 3.1 single-prime, relin base 2^16, h = 64, η = 20 (평문 = 1, 매 단계 `(ct · Enc(1))` 후 relin)
+> 2026-11-09 Task 9 재측정 — **secret 분포 기본값이 uniform ternary 로 바뀜** (결정 B11). 평문 = 1,
+> 매 단계 `relin(ct · Enc(1))`, η = 20, seed 고정, release. "uniform" = 기본, "sparse64" = `SparseTernary(64)` opt-in.
 
-| n | log q | t | fresh | +add | mul 1 (relin 전) | mul 1 | mul 2 | mul 3 | mul 4 | 최대 depth |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1024 | 14 (`toy_n1024`) | 2 | 5 | 4 | 0 | 0 | — | — | — | **0** |
-| 1024 | 40 | 2 | 31 | 30 | 22 | 14 | 7 | 0 | — | 2 |
-| 1024 | 50 | 2 | 41 | 40 | 32 | 24 | 16 | 9 | 1 | 4 |
-| 2048 | 54 | 2 | 45 | 44 | 36 | 27 | 19 | 11 | 3 | 4 |
-| 4096 | 50 | 2 | 40 | 40 | 31 | 22 | 14 | 6 | 0 | 3 |
-| 4096 | 50 | 257 | 33 | 33 | 17 | 15 | 0 | — | — | 1 |
-| 1024 | 50 | 2 (h=512) | 39 | 39 | 29 | 24 | 15 | 6 | 0 | 3 |
+### 3.1 single-prime — 분포 × relin base
+
+| n | log q | t | 분포 | relin base | fresh | +add | mul 1 | mul 2 | mul 3 | mul 4 | mul 5 | depth |
+|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1024 | 14 (`toy_n1024`) | 2 | uniform | 2^16 | 3 | 2 | 0 | | | | | **0** |
+| 1024 | 40 | 2 | uniform | 2^16 | 29 | 28 | 14 | 5 | 0 | | | 2 |
+| 1024 | 40 | 2 | sparse64 | 2^4 | 31 | 30 | 22 | 15 | 6 | 0 | | 3 |
+| 1024 | 50 (`toy_n1024_q50`) | 2 | uniform | 2^16 | 39 | 39 | 24 | 15 | 6 | 0 | | **3** |
+| 1024 | 50 | 2 | uniform | 2^4 | 39 | 38 | 29 | 19 | 10 | 0 | | 3 |
+| 1024 | 50 | 2 | sparse64 | 2^16 | 41 | 40 | 24 | 16 | 9 | 1 | 0 | 4 |
+| 1024 | 50 | 2 | sparse64 | 2^4 | 41 | 40 | 33 | 25 | 17 | 9 | 1 | 5 |
+| 2048 | 54 | 2 | uniform | 2^16 | 42 | 42 | 27 | 17 | 7 | 0 | | 3 |
+| 2048 | 54 | 2 | sparse64 | 2^4 | 44 | 44 | 36 | 28 | 19 | 10 | 2 | 5 |
+| 4096 | 50 | 2 | uniform | 2^16 | 38 | 37 | 22 | 12 | 1 | 0 | | 3 |
+| 4096 | 50 | 2 | sparse64 | 2^4 | 40 | 40 | 31 | 22 | 13 | 4 | 0 | 4 |
+| 4096 | 50 | 257 | uniform | 2^16 | 31 | 30 | 12 | 0 | | | | 1 |
+| 4096 | 50 | 257 | sparse64 | 2^4 | 33 | 33 | 17 | 1 | 0 | | | 2 |
 
 읽는 법:
-- 곱셈 1 회 ≈ 8 비트 (t=2, h=64) — §2 의 `log₂(2·65·2) ≈ 8` 과 일치.
-- t=257 은 곱셈당 ≈ 16 비트 (`log₂(257·65·2)` ≈ 15).
-- h 를 64 → 512 로 키우면 fresh 는 2 비트, 곱셈당 ~1 비트 더 소모 (uniform ternary 는 기대 h ≈ 2N/3 → 더 큼; 결정 B11 의 trade-off).
+- **uniform 의 비용**: fresh −2 bit, 곱셈당 +1–2 bit → 같은 파라미터에서 depth 약 −1. 보안 표가 적용되는
+  대가 (결정 B11). §2 식으로는 h ≈ 2N/3 이라 `log₂(t·(h+1)·2)` 가 sparse64 보다 커짐.
+- 곱셈 1 회 ≈ 9–10 bit (uniform, t = 2), ≈ 8 bit (sparse64, t = 2), t = 257 이면 ≈ +8 bit.
+- **relin base**: 2^16 의 첫 relin 은 곱셈 자체만큼 먹는다. sparse 에선 base 2^4 로 depth +1;
+  uniform 에선 곱셈 noise 자체가 커서 이득이 작다 (위 1024/50: 둘 다 depth 3).
 
-### 3.2 relin base 의 영향 (n = 1024, log q = 50, t = 2)
+### 3.2 relin base 의 영향 (n = 1024, log q = 50, t = 2, **sparse64** — 효과가 가장 잘 보이는 경우)
 
 | base | digit k | budgets (fresh → mul …) | depth |
 |---:|---:|---|---:|
-| 2^4 | 13 | 41, 32, 25, 17, 9, 1 | **5** |
-| 2^8 | 7 | 41, 31, 24, 16, 8 | 4 |
+| 2^4 | 13 | 41, 33, 25, 17, 9, 1 | **5** |
 | 2^16 | 4 | 41, 24, 16, 9, 1 | 4 |
-| 2^24 | 3 | 41, 16, 9, 1 | 3 |
 
-base 2^16 의 첫 relin 은 곱셈 자체 (9 비트) 와 비슷한 8 비트를 추가로 먹는다. base 를 줄이면 relin key 와
-relin 시간이 k 에 비례해 늘지만 depth 를 1 단계 회복. SEAL 은 이 문제를 **special prime 을 둔 hybrid key
-switching** 으로 해결한다 (결정 B8 / REVIEW R-21).
+base 를 줄이면 relin key 와 relin 시간이 k 에 비례해 늘지만 depth 를 회복. SEAL 은 이 문제를 **special prime 을
+둔 hybrid key switching** 으로 해결한다 (결정 B8 / REVIEW R-21).
 
-### 3.3 RNS, SEAL 파라미터 (n = 4096, `SEAL_N4096_Q_PRIMES`, Q ≈ 2^109, t = 65537, h = 64, η = 21)
+### 3.3 RNS, SEAL 파라미터 (n = 4096, `SEAL_N4096_Q_PRIMES`, Q ≈ 2^109, t = 65537, η = 21)
 
-| 상태 | prime 수 | log Q | budget |
-|---|---:|---:|---:|
-| fresh | 3 | 109 | 80 |
-| fresh + fresh | 3 | 109 | 79 |
-| mod switch → | 2 | 72 | 51 |
-| mod switch → | 1 | 36 | 15 |
+| 상태 | prime 수 | log Q | uniform (기본) | sparse64 |
+|---|---:|---:|---:|---:|
+| fresh | 3 | 109 | 79 | 80 |
+| fresh + fresh | 3 | 109 | 78 | 79 |
+| mod switch → | 2 | 72 | 49 | 51 |
+| mod switch → | 1 | 36 | 12 | 15 |
 
 **SEAL cross-check 주의 (결정 B2)**: SEAL 은 `BFVDefault(4096)` 의 마지막 prime 을 key-switching 용
 special prime 으로 따로 두고 **처음 2 개 prime (≈72 bit) 위에서 암호화**한다. SEAL 예제
-(`1_bfv_basics`, t = 1024) 가 보고하는 fresh budget ≈ 55 bit 는 우리 2-prime 51 bit (t = 2^16, 6 비트 더 큼)
-와 같은 범위다. → 시나리오 1·2 는 우리 쪽도 **2-prime data level** 로 맞춰야 암호문이 호환된다.
+(`1_bfv_basics`, t = 1024, uniform ternary) 가 보고하는 fresh budget ≈ 55 bit 는 우리 2-prime uniform 49 bit
+(t = 2^16, 6 비트 더 큼) 와 정확히 같은 범위다. → 시나리오 1·2 는 우리 쪽도 **2-prime data level** 로 맞춰야
+암호문이 호환된다.
 
 HomMul 은 이 파라미터에서 lifted 경로 bound 에 걸려 측정 불가 (HPS 필요 — 결정 B1).
-
----
 
 ## 4. 파라미터 고르는 순서 (현재 코드 기준)
 

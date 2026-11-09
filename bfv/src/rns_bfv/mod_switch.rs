@@ -28,7 +28,7 @@ pub fn next_level_params(params: &RnsBfvParams) -> RnsBfvParams {
         new_primes,
         new_psis,
         params.t,
-        params.hamming_weight,
+        params.secret_dist,
         params.cbd_eta,
     )
 }
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn rns_native_matches_lifted_reference_bit_exact() {
         use crate::rns_bfv::ops::{hom_add, hom_mul};
-        let from = RnsBfvParams::new_auto_psi(8, vec![7681, 65537, 12289, 40961], 8, 2, 1);
+        let from = RnsBfvParams::new_auto_psi(8, vec![7681, 65537, 12289, 40961], 8, crate::SecretDist::UniformTernary, 1);
         let to = next_level_params(&from);
         let mut rng = ChaCha20Rng::from_seed([0x5A; 32]);
         let (_sk, pk) = keygen(&mut rng, &from);
@@ -157,7 +157,7 @@ mod tests {
                 let b = mod_switch_lifted_reference(&from, &to, &ct);
                 assert_eq!(a.components, b.components, "trial {trial}");
             }
-            let small_from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, 2, 1);
+            let small_from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1);
             let small_to = next_level_params(&small_from);
             let (_s2, p2) = keygen(&mut rng, &small_from);
             let d1 = encrypt(&mut rng, &small_from, &p2, &[1, 2, 3, 4]);
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn drop_one_prime_preserves_correctness() {
         // 2 primes → after switch, 1 prime.
-        let from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, 2, 1);
+        let from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1);
         let mut rng = ChaCha20Rng::from_seed([0xCC; 32]);
         let (sk, pk) = keygen(&mut rng, &from);
 
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn three_to_two_to_one() {
         // 3 primes → 2 primes → 1 prime.
-        let from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537, 12289], 8, 2, 1);
+        let from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537, 12289], 8, crate::SecretDist::UniformTernary, 1);
         let mut rng = ChaCha20Rng::from_seed([0xDD; 32]);
         let (sk, pk) = keygen(&mut rng, &from);
 
