@@ -39,7 +39,8 @@ SEAL `Decryptor::invariant_noise_budget` 와 같은 정의 → SEAL cross-check 
 | **Fresh** (public-key enc) | `v = −e·u + e₁ + e₂·s` → `‖v‖∞ ≤ η·(2h + 1)` (u, s 모두 weight h) | budget ≈ `log₂q − log₂(t·η·(2h+1)) − 1` (최악) — 전형은 ~5 비트 더 좋음 |
 | **HomAdd** | `v₁ + v₂` | ≤ 1 |
 | **HomMul** (tensor + `t/q` scale) | `≈ t·(1 + ‖s‖₁)·(‖v₁‖ + ‖v₂‖)` + 반올림 `≈ t·‖s‖₁²` | ≈ `log₂(t·(h+1)·2)` — h=64, t=2 이면 ≈ 8 |
-| **Relin** (base 2^w) | `Σᵢ dᵢ·eᵢ`, `‖dᵢ‖∞ < 2^w` → 전형 `≈ √N·2^w·η·√k` | 첫 곱셈 직후엔 이것이 지배적 — w 를 줄이면 회복 (§3.2) |
+| **Relin** (single-prime, base 2^w) | `Σᵢ dᵢ·eᵢ`, `‖dᵢ‖∞ < 2^w` → 전형 `≈ √N·2^w·η·√k` | 첫 곱셈 직후엔 이것이 지배적 — w 를 줄이면 회복 (§3.2) |
+| **Relin** (RNS, special prime P) | `(Σᵢ dᵢ·eᵢ)/P + 반올림 ½·(1 + ‖s‖₁)` (`dᵢ < qᵢ`) | **≤ 1** — P ≈ 2^61 이 key-switch 잡음을 지운다 (§3.3) |
 | **Mod switch** (q_ℓ 제거) | `v·Q'/Q + (반올림 ≤ ½)·(1 + ‖s‖₁)` | ≈ `log₂ q_ℓ` 만큼 budget 감소 (q 가 줄어드니 당연), 반올림 항은 무시 가능 |
 
 곱셈 1 회당 소모가 `log₂(t·h)` 수준이라는 것이 핵심: **depth d 회로에는 대략**
@@ -107,13 +108,26 @@ special prime 으로 따로 두고 **처음 2 개 prime (≈72 bit) 위에서 �
 (t = 2^16, 6 비트 더 큼) 와 정확히 같은 범위다. → 시나리오 1·2 는 우리 쪽도 **2-prime data level** 로 맞춰야
 암호문이 호환된다.
 
-HomMul 은 이 파라미터에서 lifted 경로 bound 에 걸려 측정 불가 (HPS 필요 — 결정 B1).
+**HomMul + RNS relin (HPS, special prime — Task 9)**, uniform, 상수 평문 3 의 반복 제곱 (`seal_scale.rs`
+`depth_with_relinearization_at_seal_scale`):
+
+| 단계 | budget |
+|---|---:|
+| fresh | 82 |
+| mul 1 + relin | 54 |
+| mul 2 + relin | 26 |
+| mul 3 | 0 (복호 실패) → **depth 2** |
+
+곱셈 1 회 ≈ 28 bit = `log₂(t·N·‖s‖₁ 근처)` (t = 2^16, N = 2^12) — §2 식과 맞다. relin 은 ≤ 1 bit.
+(fresh 82 vs 위 표 79 의 차이는 seed.) depth 를 늘리려면 t 를 줄이거나 (batching 이면 t ≡ 1 mod 2N 인 더 작은 소수),
+N = 8192 / Q ≈ 2^218 로.
 
 ## 4. 파라미터 고르는 순서 (현재 코드 기준)
 
 1. 필요한 곱셈 depth d 와 평문 modulus t 를 정한다 (batching 이면 t 소수, t ≡ 1 mod 2N).
 2. §2 식으로 필요한 log q 를 어림 → 보안 표 (HE Standard, 결정 B11 이후 `security_level()`) 로 최소 N 결정.
-3. lifted 경로 제약 확인: single-prime 은 `t·N·q² + q < 2^128`, RNS HomMul 은 `t·N·Q² + Q < 2^128`.
-   (예: N = 4096, t = 2 → Q < 2^49.5.) 넘으면 HPS 전까지 불가.
+3. ~~lifted 경로 제약~~ — HPS (Task 9) 이후 HomMul·decrypt 에 Q 크기 제약 없음. 남은 제약: 각 소수 < 2^62,
+   Q 의 소수 ≤ 16 개 (`BaseConverter::MAX_FROM`), `invariant_noise_budget` (진단) 만 `(t+1)·Q < 2^128`.
 4. `invariant_noise_budget` 로 실측 — fresh / 각 곱셈 후 budget 이 0 에 닿기 전에 회로가 끝나는지.
-5. 여유가 모자라면 relin base 를 줄이거나 (§3.2) 다음 레벨로 mod switch 하는 위치를 조정.
+5. 여유가 모자라면: RNS 변종은 relin 이 거의 공짜이므로 t / N / Q 를 조정. single-prime 은 relin base 를 줄이거나
+   (§3.2). 다음 레벨로 mod switch 하는 위치도 조정 가능 (top-level relin key 가 하위 level 에서도 동작).

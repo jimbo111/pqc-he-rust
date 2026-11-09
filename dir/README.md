@@ -2,7 +2,7 @@
 
 > KCMVP 검증대상 **외** PQC + 고급 암호 R&D. `/crypto-module` 본체와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
 
-**현재 단계 (2026-09-15 코드 리뷰 기준):** 🚧 구현 진행. Track 1 core ✅ (fast 6 변종 외부 oracle 2종 PASS) · Track 2 🟡 (RNS BFV 동작, HPS HomMul + SEAL cross-check 미완). 아래 표는 **코드 기준으로 재조정**됨 — plan 대비 축소된 항목은 명시.
+**현재 단계 (2026-11-09 Task 9):** 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**, 외부 코드 빌드 권한 대기). 아래 표는 **코드 기준**.
 
 ---
 
@@ -10,8 +10,8 @@
 
 | Track | Scope | 상태 | Plan |
 |---|---|:---:|---|
-| **1** | SLH-DSA / SPHINCS+ (FIPS 205) — 12 param sets | ✅ core (fast 6: ACVP + liboqs / `s` 6: self-roundtrip `#[ignore]`) | [`track-1-slh-dsa.md`](./track-1-slh-dsa.md) |
-| **2** | lattice-math foundation + BFV homomorphic encryption | 🟡 RNS BFV 동작 — **HPS 미구현**, SEAL stub | [`track-2-lattice-bfv.md`](./track-2-lattice-bfv.md) |
+| **1** | SLH-DSA / SPHINCS+ (FIPS 205) — 12 param sets | ✅ 12 변종 ACVP (sigGen hedged+ctx, sigVer) · fast 6 liboqs · 타입 API | [`track-1-slh-dsa.md`](./track-1-slh-dsa.md) |
+| **2** | lattice-math foundation + BFV homomorphic encryption | 🟡 HPS + RNS relin ✅ — SEAL shim 대기 (B2) | [`track-2-lattice-bfv.md`](./track-2-lattice-bfv.md) |
 | **infra** | Cross-test harness (liboqs / SEAL / OpenFHE / ACVP) | 🟡 ACVP + liboqs 활성 · SEAL stub · OpenFHE 미착수 · CI 최소 (unit + ACVP) | [`cross-test-harness.md`](./cross-test-harness.md) |
 
 상태 마커: 📐 계획 / 🚧 진행중 / ✅ 완료 / ❌ 보류
@@ -32,28 +32,29 @@
 | 7 | Hypertree d-layer 연쇄 | ✅ 2026-05-10 (5 tests) |
 | 8 | `slh_keygen / slh_sign / slh_verify` API | ✅ 2026-05-10 (5 tests, ACVP gate 통과) |
 | 9 | 12 param 일괄 활성화 | ✅ 2026-05-10 (6 fast + 6 slow ignored) |
-| 10 | NIST ACVP curated KAT | ✅ 2026-05-10 — **fast 6 만**: 6 keyGen (default) + 6 sigGen (`nist-acvp`, 1 test fn) byte-exact. sigVer 미구현, `s` 변종 미포함 (plan 36 functions 대비) |
+| 10 | NIST ACVP curated KAT | ✅ 2026-05-10 fast 6 keyGen + sigGen · **2026-11-09 `e7c7a0a`**: 12 변종 external hedged+ctx sigGen, sigVer 14 (7 결과 유형), `s` 변종 포함 — 타입 API 도 같은 벡터로 byte-exact |
 | 11 | liboqs 0.15.0 양방향 interop | ✅ 2026-05-10 — **fast 6 × 2 방향 = 12 tests** (plan 24 대비; `s` 6 미포함). Rust binding 없이 raw `extern "C"` |
 | 12 | cargo-fuzz + CT smoke | ⏸️ 미착수 |
+| **추가** | 타입 API · hedged 기본 · verify-before-release · Alg 21 keygen (B4/B12) · SHA-2 midstate (R-28) | ✅ 2026-11-09 `b761c5a`, `c4770f9` — SHA2-128f sign 18 → 9.3 ms (자체 검증 포함) |
 
 ## Track 2 — BFV Phase 체크포인트
 
 | Phase | 내용 | 상태 |
 |:---:|---|:---:|
 | 0 | Workspace + 두 crate (lattice-math, bfv) | ✅ 2026-05-10 |
-| 1 | Barrett mod reduction + pow/inv (`Modulus` struct, u128 base) | ✅ 2026-05-10 (9 tests) |
+| 1 | Barrett mod reduction + pow/inv (`Modulus` struct) | ✅ 2026-05-10 (u128 `%`) → **2026-11-09 `a15a4aa` 실제 Barrett + Shoup + branchless** (`mul` 3.1 → 2.0 ns) |
 | 2 | Poly<N> add/sub/schoolbook 부정형 다항식 곱 | ✅ 2026-05-10 (11 tests) |
-| 3 | Negacyclic NTT + KAT (n=4 q=7681 ψ=1925 hand-computed) | ✅ 2026-05-10 (9 tests, NTT-mul vs schoolbook 200 random pairs) |
-| 4 | RNS + FastBconv basis extension | ✅ 2026-05-10 (6 tests) |
-| 5 | Uniform / Ternary / CBD samplers (Gaussian 근사) | ✅ 2026-05-10 (10 tests) — plan 의 CDT discrete Gaussian + χ² gate 는 미구현/미실행. CBD(η) 는 SEAL 도 사용 (η=21) |
+| 3 | Negacyclic NTT + KAT (n=4 q=7681 ψ=1925 hand-computed) | ✅ 2026-05-10 · 2026-11-09 Harvey lazy butterfly (n=4096 fwd+inv 460 → 60–80 µs, strict 판과 bit-exact) |
+| 4 | RNS + FastBconv basis extension | ✅ 2026-05-10 · 2026-11-09 **exact centered `BaseConverter`** (HPS float 보정, basis 크기 무제한) |
+| 5 | Uniform / Ternary / CBD samplers (Gaussian 근사) | ✅ 2026-05-10 · 2026-11-09 CT uniform ternary (기본, B11) + signed CBD. CDT + χ² gate 는 미구현. CBD(η) 는 SEAL 도 사용 (η=21) |
 | 6 | BFV keygen + encrypt + decrypt (single-prime) | ✅ 2026-05-10 (8 tests, n=4 + n=1024) |
-| 7 | HomAdd + HomMul (lifted i128 tensor + scale-down) | ✅ 2026-05-10 (7 tests, 20 random pairs vs schoolbook) — **HPS 아님**; bound assert `t·N·q² + q < 2^128`; centered lift 로 depth +1 (2026-11-09 R-29). noise budget 함수 + `toy_n1024_q50` (depth 4) 추가 (R-18/R-20) |
-| 8 | Relinearization (gadget decomposition base-2^w) | ✅ 2026-05-10 (3 tests, 15 random pairs) |
-| 9 | CRT batching encoder (SIMD slot multiply) | ✅ 2026-05-10 (3 tests) |
-| 10 | SEAL 4.3.2 cross-check | 🔴 **stub** — `bfv/build.rs` 없음 (shim 미컴파일), `seal_shim.cpp` 전 함수 NOT_IMPLEMENTED, test 는 placeholder 1개. HPS HomMul (Phase 7 후속) 선행 필요 |
-| 11 | Perf benchmark (std::time, no Criterion dep) | 🟡 n=1024 smoke 만 (keygen 0.08ms / encrypt 0.10ms / decrypt 0.02ms). plan 목표 **n=4096 HomMul ≤ 10 ms 미측정** — u128 `%` mul + 비-lazy NTT 로 달성 어려움 |
+| 7 | HomAdd + HomMul | ✅ 2026-05-10 lifted i128 · **2026-11-09 `f5137a0` HPS** (보조 basis NTT tensor + exact scale-and-round, Q 무제한, 이전 구현과 bit-exact). n=4096 single-prime 110 → 2.6 ms, SEAL-scale 6.8 ms. noise budget + `toy_n1024_q50` (uniform depth 3) |
+| 8 | Relinearization | ✅ 2026-05-10 single-prime base-2^w · **2026-11-09 `966d093` RNS special-prime hybrid key switching** (비용 ≤ 1 bit, mod switch 후에도 top-level key 사용) |
+| 9 | CRT batching encoder (SIMD slot multiply) | ✅ 2026-05-10 · 2026-11-09 `rns_bfv` + SEAL 파라미터에서 slot 별 곱 테스트 |
+| 10 | SEAL 4.3.2 cross-check | 🔴 **stub** — 우리 쪽 준비 완료 (HPS, relin, mod switch, noise budget). SEAL clone·build 권한 대기 (결정 B2) |
+| 11 | Perf benchmark (std::time, no Criterion dep) | ✅ 2026-11-09 — **n=4096 HomMul ≤ 10 ms 달성** (SEAL-scale 6.8 ms, single-prime 2.6 ms). 측정값은 REVIEW §7 |
 | 12 | Modulus switching (leveled circuits) | ✅ 2026-05-10 **RNS multi-prime 구현** — 2→1, 3→2→1 chain 검증. 2026-11-09 **RNS-native** 로 교체 (R-06): bound 없음, SEAL n=4096 3→2→1 ✅, 이전 구현과 bit-exact |
-| **추가** | **RNS BFV multi-prime infrastructure** | ✅ 2026-05-10 `rns_bfv` 모듈 — `RnsPoly`, `RnsBfvParams`, keygen/encrypt/decrypt/HomAdd/HomMul/mod_switch. HomMul 은 lifted-CRT (`t·N·Q² + Q < 2^128` assert). relin / batching 은 single-prime 에만 존재 |
+| **추가** | **RNS BFV multi-prime infrastructure** | ✅ `rns_bfv` — keygen/encrypt/decrypt (RNS-native)/HomAdd/HomMul (HPS)/relin (special prime)/mod_switch/batching. `security_level()` (HE Standard). SEAL 파라미터 depth 2 (t = 65537) |
 
 ---
 

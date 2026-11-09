@@ -540,16 +540,69 @@ REVIEW-2026-11 의 결정 불필요 항목을 finding 1 개 = commit 1 개로 21
 
 ---
 
+## Task 9 — 결정 대기 항목 권고안 적용: HPS, RNS relin, Barrett/NTT, SLH-DSA 타입 API (2026-11-09)
+
+### What
+`/goal "patch them and improve"` 에 따라 REVIEW 의 결정 대기 항목을 **권고안대로 잠정 적용** (DECISIONS-PENDING 하단
+"결정됨 (잠정)" 표에 되돌릴 커밋). 커밋 순서:
+
+| 커밋 | 내용 | REVIEW / 결정 |
+|---|---|---|
+| `2462647` | `cross-test-harness` 실 헬퍼 (hex, Lcg64, ACVP 타입) | R-25 / B9 |
+| `e7c7a0a` | ACVP hedged+ctx sigGen 12 변종, sigVer 14, `s` 변종 | R-15 / B3 |
+| `35b318f` | CT uniform ternary + signed CBD sampler | R-09, R-10 |
+| `f01596b` | uniform ternary 기본, `SecretDist::SparseTernary(h)` opt-in | R-10 / B11 |
+| `7fa627c` | `security_level()` (HE Standard ternary 표) | R-12 |
+| `a15a4aa` | Barrett + Shoup + Harvey lazy NTT, branchless 산술 | R-27, R-09 / B6, B7 |
+| `ad0b8af` | exact centered `BaseConverter` (HPS float 보정) | R-22 준비 |
+| `f5137a0` | HPS HomMul (RNS + single-prime) + RNS-native decrypt | R-22, R-26, R-29 / B1 |
+| `966d093` | RNS relin — special prime hybrid key switching, batching | R-21 / B8 |
+| `b761c5a` | SLH-DSA `SigningKey<P>`/`VerifyingKey<P>`, hedged 기본, verify-before-release, Alg 21 | R-11, R-36 / B4, B12 |
+| `c4770f9` | SHA-2 midstate + 할당 없는 WOTS+ chain | R-28 |
+
+### Why
+- B1/B8 이 Track 2 의 병목이었다: SEAL 파라미터에서 곱셈 불가, RNS 변종 depth 1.
+- B11 없이는 어떤 BFV 파라미터에도 보안 주장을 할 수 없었다 (sparse secret).
+- B4/B12: SLH-DSA 의 positional `&[u8]` API 는 인자 순서 실수를 못 잡고, deterministic 기본 + 자체 검증 없음은 fault 공격 표면.
+
+### How
+- **HPS**: `round(t·d/Q) = (t·d − [t·d]_Q)/Q` 를 보조 basis P (`P > 2tNQ`) 에서 계산 — 필요한 것은 "centered 대표값의
+  exact base extension" 하나 (`v = round(Σ y_i/q_i)` 를 f64 로). 이전 lifted 구현을 test reference 로 남기고 **bit-exact** 확인.
+- **RNS relin**: `rk_i = (−a_i s + e_i + P·ε_i·s², a_i)` over QP, `d_i = [c2]_{q_i}`, ModDown 은 mod_switch 와 같은 RNS 식.
+- **Barrett**: `μ = ⌊(2^128−1)/q⌋` full-width — 이전 `%` 의 "모든 입력 정확" 계약 유지 (HAC Barrett 는 x < q² 전제라 위험).
+- **SLH-DSA 타입**: `SlhParam::Hash` 연관 타입으로 P 하나가 hash 까지 결정. 저수준 함수는 ACVP/KAT 용으로 유지.
+- **midstate**: `HashFns::Ctx` — SHA-2 는 `PK.seed ‖ 0^(64−n)` block 을 1 회 압축. SHAKE 는 seed 그대로 (실측상 상태 복제가 더 느림).
+
+### Up to where
+- **264 tests** (release, default: slh-dsa 124 / lattice-math 70 / bfv 66 / harness 4), **269** (`nist-acvp`,`seal-interop`),
+  `s` 변종 `#[ignore]` 6/6. clippy `-D warnings` 0, rustdoc 0, MSRV 1.85 ✅.
+- 측정: NTT n=4096 460 → 60–80 µs; HomMul n=4096 single-prime 110 → 2.6 ms, SEAL-scale 6.8 ms; SEAL 파라미터 depth 2
+  (budget 82 → 54 → 26, relin ≤ 1 bit); SLH-DSA SHA2-128f sign 18 → 9.3 ms (자체 검증 포함).
+
+### Bugs / 발견 (REVIEW §7 N7–N11)
+- R-25 커밋의 rustdoc intra-doc link 가 feature-gated 모듈을 가리켜 `-D warnings` 실패 — `dbc1ef7` 로 수정.
+- SHAKE midstate 는 역효과 (N9) — 측정 후 되돌림.
+- `SlhParam` × `HashFns` 의 N 불일치 조합이 컴파일됐음 (N11).
+
+### Next
+1. **B2 / R-23 SEAL shim** — SEAL 4.3.2 clone·build 가 빌드 환경의 네트워크 정책에 막혔다. 사용자 결정: 로컬 빌드
+   (`SEAL_PREFIX`) / cloud 에서 명시 허용 / 다른 oracle. 시나리오 1–4 모두 우리 쪽 준비 완료 (2-prime data level 주의).
+2. 잠정 결정 확인 (DECISIONS-PENDING 하단 표) — 다르게 정하면 해당 커밋 revert.
+3. A1–A5 확인, B5 (η 기본값 20 → 21?), B10, C1, C2, B8 완전 통합 여부.
+4. Track 1 Phase 12 (fuzz / CT smoke), R-28 항목 3 (audited `hmac`).
+
+---
+
 ## 작업 진행 통계
 
-| 항목 | 값 (2026-11-09 Task 8) |
+| 항목 | 값 (2026-11-09 Task 9) |
 |---|---|
-| 총 Task 수 | 8 |
-| 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–9, 12 + RNS infra (10 stub, 11 부분) |
-| 실 Rust 코드 라인 | ~7,300 |
-| 테스트 | **232 / 232 pass** (release, default) / 246 모든 feature (+6 `#[ignore]` s 변종, 6/6 pass) |
+| 총 Task 수 | 9 |
+| 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–9, 11, 12 + RNS infra (10 stub) |
+| 실 Rust 코드 라인 | ~9,800 |
+| 테스트 | **264 pass** (release, default) / **269** 모든 feature (+6 `#[ignore]` s 변종, 6/6 pass) |
 | 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
-| 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP, liboqs 0.15.0 — fast 6 변종) · BFV **0** (SEAL stub) |
-| REVIEW-2026-11 | 37 건 중 결정 불필요 항목 전부 패치 (S1 5 → 0). 나머지는 결정 대기 |
+| 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **0** (SEAL stub — 권한 대기) |
+| REVIEW-2026-11 | R-23 (SEAL) 외 전부 패치/부분 패치. 9 개 결정은 잠정 적용 (DECISIONS-PENDING 하단) |
 
-**다음 마일스톤**: 결정 B1 (HPS) / B2 (SEAL 시나리오 1·2, 2-prime level) → Track 2 의 첫 외부 oracle.
+**다음 마일스톤**: B2 — SEAL 빌드 환경 → shim 시나리오 1–4 → Track 2 의 첫 외부 oracle.

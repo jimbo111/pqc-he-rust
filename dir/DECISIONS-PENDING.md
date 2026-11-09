@@ -4,6 +4,11 @@
 > 로컬 세션에서 결정하면 체크박스를 채우고, "결정 후 할 일" 을 그대로 실행한 뒤 이 파일에서 항목을 `## 결정됨` 섹션으로 옮길 것.
 > 리뷰 세션은 **cargo 실행 불가** 환경이었음 → §A 는 "이미 적용했지만 확인/되돌림 필요" 항목.
 >
+> **2026-11-09 갱신 (Task 9) — 권고안 일괄 적용 (잠정)**: `/goal "patch them and improve"` 지시에 따라 B1, B3, B4, B6,
+> B7, B8(이식), B9, B11, B12 를 **권고안대로 적용**했다. 사용자가 명시적으로 고른 것은 아니므로 각 항목에
+> `[x] 잠정` 으로 표시하고 맨 아래 "결정됨 (잠정)" 표에 되돌릴 커밋을 적었다 — 다르게 결정하면 해당 커밋을
+> `git revert`. **아직 열린 것**: A1–A5 (확인만), **B2 (SEAL shim — SEAL 4.3.2 clone·build 권한 필요)**, B5 (η), B10, C1, C2.
+>
 > **2026-11-09 갱신 (Task 8)**: REVIEW Batch 1–4 + R-06 패치 완료 (232 tests, clippy/rustdoc 0 warning, MSRV 1.85 ✅). A3·A5·B2·B8 에 결과 반영. 남은 패치는 전부 이 파일의 결정에 걸려 있음 — REVIEW §4 체크리스트 참조.
 >
 > **2026-11-09 갱신 (Task 7)**: Task 6 커밋을 처음으로 컴파일·실행 → `cargo test --workspace --release` **203/203 pass**, ACVP sigGen pass, `s` 변종 6 pass. 각 항목에 근거를 덧붙였고 B11, B12 를 신규 추가. 패치 대상 전체 목록은 [`REVIEW-2026-11.md`](./REVIEW-2026-11.md) (R-01 … R-37).
@@ -54,7 +59,7 @@
 ## B. 설계 결정 — 목표 대비 gap 을 어떻게 메울지
 
 ### B1. BFV HomMul: HPS 구현 vs 목표 축소
-- [ ] 결정: **HPS 구현** / BEHZ 구현 / "toy-scale BFV" 로 목표 축소 (plan 문서 수정)
+- [x] 잠정 — **HPS 구현** (`ad0b8af`, `f5137a0`). SEAL n=4096 Q≈2^109 HomMul ✅ 6.8 ms; single-prime n=4096 110 → 2.6 ms.
 - **배경**: plan = FullRNS-HPS. 코드 = lifted-CRT i128 (`t·N·Q² + Q < 2^128`). SEAL default n=4096 (Q ≈ 2^109) 에서 Q² ≈ 2^218 → 불가. `RnsBasis::fast_bconv` 는 이미 있음.
 - **선택지**:
   - **HPS** (eprint 2018/117; SEAL/OpenFHE default): 보조 basis B, q→B 확장, B 에서 `⌊t·d/q⌉` 근사, B→q. floating-point 없이 정수 근사 + 보정. 구현량 중 (~300 LOC), 문헌·참조 구현 풍부.
@@ -72,18 +77,24 @@
 - **권고**: 시나리오 1·2 를 먼저 (B1 과 독립), `cc` build-dep 은 그때 추가. 그 자체로 Track 2 의 첫 외부 oracle.
 - **2026-11-09 확인**: SEAL 파라미터 (n=4096, SEAL 3 prime Q≈2^109, t=65537) 로 우리 RNS BFV 의 keygen 2.3 ms / encrypt 3.1 ms / decrypt 1.1 ms / round-trip ✅ / HomAdd ✅. **시나리오 1·2 는 지금 바로 가능함이 실증됨.** 남은 준비: ψ 탐색을 cofactor 방법으로 (REVIEW R-17; brute force 는 36-bit prime 에서 ~2^23 후보) — coefficient-domain I/O 만 쓰면 SEAL 과 ψ 일치는 불필요.
 - **2026-11-09 (Task 8) 준비 완료 항목**: cofactor ψ (R-17, SEAL 과 같은 **최소** root 를 반환 → NTT-domain 교환도 가능), RNS-native mod switch (R-06, SEAL 3→2→1 동작), noise budget (R-20, SEAL 과 같은 정의 → 숫자 직접 비교), `tests/seal_scale.rs` 회귀 테스트.
+- **2026-11-09 (Task 9) — 남은 것은 권한뿐**: HPS (B1) 와 RNS relin (B8) 이 들어가 시나리오 3·4 (HomMul, relin) 도
+  우리 쪽 준비 완료. 우리 relin 도 SEAL 과 같은 **special prime hybrid key switching**. shim 실구현에는 SEAL 4.3.2 를
+  GitHub 에서 clone·build 해야 하는데, 빌드 환경의 네트워크 정책이 외부 코드 clone/build 를 거부했다 →
+  **사용자 결정 필요**: (a) 로컬 머신에서 `SEAL_PREFIX` 로 빌드해 두고 shim 작업, (b) 이 cloud 환경에서 SEAL clone·build 를
+  명시적으로 허용, (c) OpenFHE 등 다른 oracle. 하는 일: `bfv/build.rs` (`cc`, feature `seal-interop` 에서만) →
+  `c_shims/seal_shim.cpp` 4 함수 (keygen export, encrypt, decrypt, multiply) → coefficient-domain I/O 로 양방향 테스트.
 - **⚠️ 새로 확인된 함정 — SEAL 의 special prime**: SEAL 은 `BFVDefault(4096)` 의 **마지막 prime 을 key-switching 전용 special prime** 으로 떼어 두고 암호화·복호화는 **처음 2 prime (≈72 bit)** 의 "data level" 에서 한다. 우리 `RnsBfvParams` 에 3 prime 을 다 넣으면 SEAL 암호문과 basis 가 안 맞는다 → 시나리오 1·2 는 우리 쪽도 `next_level_params(&seal3)` (= 2 prime) 로 맞출 것. 근거: 우리 2-prime fresh budget 51 bit (t=2^16) ↔ SEAL 예제 ~55 bit (t=2^10) — `dir/noise-notes.md` §3.3.
 
 ### B3. SLH-DSA `s` 변종 6 + ACVP sigVer 커버리지
-- [ ] 결정: `s` 변종 ACVP/liboqs 추가 (release 전용 job) / 현행 유지 (`#[ignore]` self-roundtrip 만)
-- [ ] 결정: ACVP sigVer curated JSON 추가 (repo +수백 KB) / 생략
+- [x] 잠정 — `s` 변종 ACVP 추가 (`e7c7a0a`, debug 에선 ignore). liboqs 쪽 `s` 는 미추가 (liboqs 없는 환경).
+- [x] 잠정 — sigVer curated JSON 추가 (`e7c7a0a`, 554 KB, 14 cases).
 - **배경**: plan 36 ACVP functions / 24 liboqs → 실제 12 / 12. `s` 변종은 hypertree h'=8~9 라 keygen·sign 이 debug 에서 수 분. sigVer 는 negative case (변조 sig) 까지 검증하는 유일한 외부 벡터.
 - **권고**: 둘 다 추가하되 `--release` + `--ignored` 로 격리. sigVer 는 param 당 2–3 case 만 curate.
 - **2026-11-09**: `s` 변종 6 self-roundtrip 이 release 에서 **합계 4.6 s** — "느려서 제외" 근거 약함. 또 현재 ACVP vector 는 internal + deterministic + context 없음 뿐이라 **hedged (`addrnd`) 경로와 non-empty `ctx` 인코딩은 어떤 외부 oracle 로도 검증된 적 없음** (liboqs 는 빈 ctx) — REVIEW R-15. curate 시 `signatureInterface=external`, `deterministic=false`, non-empty `context` case 를 반드시 포함 권장.
 
 ### B4. SLH-DSA CSP 타입 설계
-- [ ] 결정: `SecretKey<P>` (`ZeroizeOnDrop`) 타입 도입 / `Vec<u8>` 유지 + caller 책임 명시(현행)
-- [ ] 결정: FIPS 205 Alg 21 `slh_keygen` (RBG 호출) 제공 — RNG dep (`rand_core`) 추가 / 제공 안 함
+- [x] 잠정 — `slh_dsa::keys::{SigningKey<P>, VerifyingKey<P>}` 도입 (`b761c5a`). `SlhParam::Hash` 로 hash 계열도 타입이 결정. 저수준 positional API 는 ACVP/KAT 용으로 유지.
+- [x] 잠정 — `SigningKey::generate(rng)` (Alg 21, 3N 한 번에 뽑아 split) + `rand_core` dep (`b761c5a`).
 - **배경**: CONTRIBUTING.md 원칙 "모든 CSP 보유 타입에 ZeroizeOnDrop" 인데 SLH-DSA 에 CSP 타입이 없음. 내부 임시 secret 은 zeroize 됨(Task 6). 타입 도입은 public API 변경 (테스트 `sk[..16]` slicing 등 전부 수정).
 - **권고**: `SecretKey<P>` 도입 (Deref<Target=[u8]> 로 기존 slicing 유지). Alg 21 은 `rand_core::CryptoRngCore` generic 으로 제공 — 단일 3N 호출 후 순차 split (KAT 관례).
 
@@ -94,24 +105,24 @@
 - **권고**: η=21 로 맞추고 CDT 는 보류. χ² test 는 CBD 에 대해서도 추가 가능 (이론 pmf 가 닫힌 형태) — 10^6 sample, p>0.05.
 
 ### B6. Perf 목표 (n=4096 HomMul ≤ 10 ms) 를 지금 추구할지
-- [ ] 결정: 지금 (Barrett/Montgomery + lazy NTT) / HPS·SEAL 이후 / 목표 삭제
+- [x] 잠정 — 지금: Barrett + Shoup + Harvey lazy NTT (`a15a4aa`, NTT 6×) 와 HPS (`f5137a0`) 로 **목표 ≤ 10 ms 달성** (SEAL-scale 6.8 ms).
 - **배경**: `Modulus::mul` = u128 `%` (느리고 **variable-time division** — decrypt 에서 secret `s` 와 곱함 → timing side-channel 표면). NTT 는 butterfly 마다 strict reduce.
 - **권고**: HPS·SEAL 이후. 단, **CT 관점**에선 Montgomery/Barrett 이 perf 가 아니라 side-channel 이슈이므로 B7 과 묶어 판단.
 
 ### B7. Constant-time 범위 선언
-- [ ] 결정: "R&D — CT 보장 안 함" 을 README 에 명시 / decrypt·keygen 경로 CT 화 (Barrett, CT sampler)
+- [x] 잠정 — CT 화: uniform ternary / CBD sampler branchless (`35b318f`), `Modulus` 산술 나눗셈·분기 제거 (`a15a4aa`). 범위 밖: sparse `sample_ternary_hw` (opt-in), `pow`/`inv` (공개값), f64 base extension (값 무관 연산), 컴파일러 수준 보장 없음.
 - **배경**: `subtle::ct_eq` 는 SLH-DSA verify 의 public 값 비교에만 사용. BFV 는 secret 곱셈이 `%`, ternary sampler 는 secret-dependent swap index. plan 의 "CT samplers" 문구는 Task 6 에서 제거.
 - **권고**: 명시적 "non-CT R&D" 선언. KCMVP root 통합 시점에 CT 화.
 - **2026-11-09 보강**: 리뷰 결과 **SLH-DSA 는 구조적으로 CT** (secret 의존 분기·인덱스 없음; WOTS chain 길이·FORS index·XMSS parity 모두 public digest 유래) — 선언은 "BFV/lattice-math 만 non-CT" 로 범위를 좁힐 수 있음. BFV 의 구체적 누출 표면 3 곳은 REVIEW R-09.
 
 ### B8. `rns_bfv` 를 유일 변종으로 통합할지
-- [ ] 결정: single-prime 모듈 유지(두 변종 공존) / `rns_bfv` 로 통합 + single-prime 삭제 / relin·batching 을 `rns_bfv` 에 이식
+- [x] 잠정 — **relin·batching 을 `rns_bfv` 에 이식** (`966d093`, special prime hybrid key switching — relin 비용 ≤ 1 bit). single-prime 은 유지하되 HomMul 은 같은 HPS 코드 (k=1) 를 공유. 완전 통합/삭제는 미결.
 - **배경**: relin (`relin.rs`) 과 batching (`encoder.rs`) 은 single-prime 에만 존재. `rns_bfv` 는 HomMul 후 3-component 그대로. k=1 RNS 는 single-prime 과 동치라 코드 중복.
 - **권고**: HPS(B1) 시점에 `rns_bfv` 로 통합, single-prime 은 k=1 wrapper 또는 삭제. relin 은 RNS gadget (per-prime `q/q_i`) 로 재작성.
 - **2026-11-09 측정 근거**: base-2^w relin 의 noise 가 첫 곱셈과 같은 크기 (base 2^16 에서 ~8 bit) — base 2^4 로 줄이면 depth +1 (`dir/noise-notes.md` §3.2). 순수 RNS gadget (digit < q_i ≈ 2^36) 은 이보다 훨씬 나쁠 것이므로, RNS relin 을 만들 때는 **special prime (hybrid key switching, SEAL 방식) 을 처음부터** 권장. 그러면 B2 의 special prime 함정과도 자연히 정합.
 
 ### B9. `cross-test-harness` crate 처리
-- [ ] 결정: 삭제 (workspace member 제거) / 실 헬퍼 (hex, ACVP JSON loader, FFI guard) 로 채움
+- [x] 잠정 — 실 헬퍼로 채움 (`2462647`: hex, Lcg64, ACVP 타입+loader). FFI guard 는 SEAL shim (B2) 과 함께.
 - **배경**: 빈 lib + feature marker 3개. 현재 각 crate 의 tests/ 가 `hex_to_bytes` 등을 중복 정의.
 - **권고**: 헬퍼로 채움 (dev-dependency 로 각 crate 에서 사용). 삭제해도 무방.
 
@@ -121,7 +132,7 @@
 - **권고**: 문구 삭제. KCMVP root 통합 시 필요하면 그때.
 
 ### B11. BFV secret / ephemeral 분포 — fixed-HW sparse ternary vs uniform ternary (2026-11-09 신규)
-- [ ] 결정: **uniform ternary 기본** / sparse (현행) 유지 + 보안 수준 별도 추정 / 둘 다 지원 (파라미터로 선택)
+- [x] 잠정 — **uniform ternary 기본 + `SecretDist::SparseTernary(h)` opt-in** (`f01596b`). `security_level()` (`7fa627c`) 은 uniform + η ≥ 21 일 때만 레벨을 반환.
 - **배경**: `keygen` 의 secret `s` 와 `encrypt` 의 ephemeral `u` 가 모두 `sample_ternary_hw(n, h)` — 정확히 h 개 (toy_n1024: 64, toy_n4: 2) 만 ±1 인 sparse 벡터. HE Standard v1.1 의 n ↔ log q 보안 표는 **uniform ternary** (각 계수 독립 {−1,0,1}) 전제이고, SEAL 4.x 도 uniform ternary.
 - **왜 중요한가**: sparse secret 은 hybrid (lattice reduction + guessing) / meet-in-the-middle 공격에 더 약하다. 같은 (n, q) 라도 h 가 작으면 보안 수준이 표의 값보다 낮다. 즉 지금 코드로 "n=4096, log q=109 → 128-bit" 라고 주장할 수 없다. 반대로 sparse 는 noise 가 작아 (‖s‖₁ = h) 곱셈 depth 에 유리 — 그래서 일부 bootstrapping 문헌이 sparse 를 씀 (단 별도 파라미터 표 필요).
 - **부수 효과**:
@@ -135,8 +146,8 @@
 - **권고**: **uniform 기본 + sparse opt-in**. 보안 주장과 SEAL 정합 모두 uniform 이 전제.
 
 ### B12. SLH-DSA 서명 기본 모드 + fault 공격 대책 (2026-11-09 신규)
-- [ ] 결정 ①: 공개 API 기본 = **hedged (randomized)** / deterministic (현행: `addrnd = None` → `PK.seed`)
-- [ ] 결정 ②: **verify-before-release** 기본 on / opt-in / 없음
+- [x] 잠정 ① — **hedged 기본**: `SigningKey::sign(rng, ..)`; deterministic 은 `sign_deterministic` (`b761c5a`).
+- [x] 잠정 ② — **기본 on**: 모든 타입 API 서명이 자체 검증, 실패 시 서명 zeroize + `Error::FaultDetected` (fault 주입 테스트 포함).
 - **배경**: `slh_sign(.., addrnd: Option<&[u8]>)` 에서 `None` 이 가장 쉬운 호출이고 그 결과는 deterministic. FIPS 205 §9.2 는 hedged 를 기본으로 권장하고 deterministic 은 "RNG 가 없을 때" 의 대안으로 둔다.
 - **왜 중요한가 (fault 공격)**: SPHINCS+/SLH-DSA 류 hypertree 서명은 한 layer 의 계산에 fault 를 넣으면 (전압·클럭 glitch, rowhammer 등) 같은 WOTS+ 키가 **서로 다른 두 메시지**를 서명하게 된다 — WOTS+ 는 one-time 이므로 두 서명에서 chain 중간값을 모아 임의 메시지 위조가 가능 (Castelnovi–Martinelli–Prest 2018 "Grafting Trees"; Genêt et al. 2018). deterministic 모드는 같은 메시지 재서명 시 같은 경로를 반복하므로 공격자가 fault 실험을 반복·비교하기 쉽다. hedged 는 매번 다른 leaf 로 가서 재현을 어렵게 한다 (근절은 아님).
 - **대책 비용 (2026-11-09 실측, release)**: verify 는 sign 대비 SHAKE-128f 4.7 ms / 78 ms (+6%), SHA2-128f 0.93 / 16 ms (+6%), SHAKE-128s 1.7 ms / 1.64 s (+0.1%). 서명 직후 자체 verify 는 "fault 로 망가진 서명 방출" 을 막는 표준 countermeasure 이며 비용이 작다. (더 강한 대책은 layer 별 중복 계산이지만 비용 2 배.)
@@ -165,3 +176,19 @@
 ## 결정됨
 
 (결정 후 항목을 여기로 이동. 형식: `- YYYY-MM-DD A1: 유지 — 근거 한 줄`)
+
+### 잠정 (2026-11-09 Task 9 — 권고안 적용, 사용자 확인 대기)
+
+다르게 결정하면 아래 커밋을 `git revert` (역순 권장 — 뒤 커밋이 앞 커밋 위에 쌓여 있음).
+
+| 항목 | 적용 내용 | 커밋 |
+|---|---|---|
+| B9 | `cross-test-harness` 를 실 헬퍼로 | `2462647` |
+| B3 | ACVP hedged/ctx sigGen 12 + sigVer 14 + `s` 변종 | `e7c7a0a` |
+| B7 | CT sampler (uniform ternary, signed CBD, branchless `signed_to_mod`) | `35b318f` |
+| B11 | uniform ternary 기본, sparse opt-in | `f01596b` (+ 보안 레벨 `7fa627c`) |
+| B6 / B7 | Barrett + Shoup + lazy NTT, branchless 산술 | `a15a4aa` |
+| B1 | HPS HomMul + RNS-native decrypt | `ad0b8af`, `f5137a0` |
+| B8 | RNS relin (special prime) + batching on `rns_bfv` | `966d093` |
+| B4 / B12 | `SigningKey<P>` / `VerifyingKey<P>`, hedged 기본, verify-before-release, Alg 21 | `b761c5a` |
+| (R-28) | SHA-2 midstate, 할당 없는 chain — B4 와 같은 trait 변경 | `c4770f9` |

@@ -53,7 +53,9 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
 }
 
 /// RNS 판 invariant noise budget (bits) — 정의는 [`crate::decrypt::invariant_noise_budget`] 와 같음.
-/// lift 경로라 `decrypt` 와 같은 `(t+1)·Q < 2^128` 제약 (HPS 이후 RNS-native 로 대체 예정).
+/// 진단용이라 u128 lift 를 유지 — `(t+1)·Q < 2^128` 제약 (decrypt 자체는 RNS-native 라 제약 없음).
+/// RNS-native 로 하려면 `[t·m̃]_Q / Q` 를 f64 로 구하게 되는데, budget 이 큰 (잡음이 작은) 경우 상쇄 오차로
+/// 정밀도가 모자란다.
 pub fn invariant_noise_budget(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> u32 {
     let lifted = phase_lifted(params, sk, ct);
     let q = params.basis.q_total;

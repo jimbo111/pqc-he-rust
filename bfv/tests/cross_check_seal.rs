@@ -25,10 +25,9 @@
 //! **A. Keygen + decrypt 호환**: SEAL keygen 으로 sk/pk 생성 → 우리 RnsBfv 로 decrypt.
 //! **B. Encrypt 호환**: SEAL encrypt → 우리 decrypt (vice versa).
 //! **C. HomAdd 호환**: SEAL 양쪽 ciphertext 다 작성 → SEAL hom_add → 우리 decrypt.
-//! **D. HomMul 호환** (stretch): SEAL hom_mul → 우리 decrypt. **HPS auxiliary basis 필요** —
-//!    현재 우리 lifted-i128 HomMul 은 SEAL 의 HPS 와 algebraically equivalent 지만 internal
-//!    intermediate representation 이 다름. End-to-end (encrypt → mul → decrypt) 만 cross-test
-//!    가능.
+//! **D. HomMul 호환**: SEAL hom_mul (+ relin) → 우리 decrypt, 그리고 반대. 우리도 HPS HomMul +
+//!    special-prime relin (2026-11-09) 이라 SEAL-scale 에서 동작. 반올림 세부가 달라 암호문은 bit-exact 가
+//!    아닐 수 있으므로 end-to-end (encrypt → mul → decrypt) 와 noise budget 범위로 비교.
 //!
 //! ## 현재 상태
 //!
