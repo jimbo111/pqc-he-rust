@@ -63,6 +63,12 @@ fn check_siggen<H: HashFns, P: SlhParam>(c: &SigGenCase) {
     assert!(slh_verify::<H, P>(&msg, &ctx, &sig, pk_seed, pk_root));
     // 다른 ctx 로는 검증 실패해야 함 (domain separation).
     assert!(!slh_verify::<H, P>(&msg, b"", &sig, pk_seed, pk_root));
+
+    // 타입 API (B4/B12) 도 같은 벡터에 byte-exact — verify-before-release 경로 포함.
+    let typed = slh_dsa::SigningKey::<P>::from_bytes(&sk).expect("4N-byte SK");
+    assert_eq!(typed.sign_with_randomness(&msg, &ctx, &addrnd).as_ref(), Ok(&expected), "typed API tcId={}", c.tc_id);
+    let vk = slh_dsa::VerifyingKey::<P>::from_bytes(&sk[2 * n..]).expect("2N-byte PK");
+    assert!(vk.verify(&msg, &ctx, &expected));
 }
 
 fn check_sigver<H: HashFns, P: SlhParam>(c: &SigVerCase) {

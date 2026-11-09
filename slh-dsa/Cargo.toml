@@ -37,7 +37,9 @@ sha2 = { workspace = true }
 sha3 = { workspace = true }
 zeroize = { workspace = true }
 subtle = { workspace = true }
+rand_core = { workspace = true }
 
 
 [dev-dependencies]
+rand_chacha = { workspace = true }
 cross-test-harness = { path = "../cross-test-harness", features = ["acvp"] }

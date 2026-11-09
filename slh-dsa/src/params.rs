@@ -4,6 +4,8 @@
 //!
 //! 명명 컨벤션: `SlhDsa<Hash><Level><Speed>` — `Hash` ∈ {Shake, Sha2}, `Level` ∈ {128, 192, 256}, `Speed` ∈ {s, f}.
 
+use crate::hash::{sha2::Sha2Hash, shake::ShakeHash, HashFns};
+
 /// 12 parameter set 공통 trait. 모든 const 는 FIPS 205 Table 2 정의 그대로.
 ///
 /// `sig_bytes()` 식의 분해:
@@ -11,6 +13,11 @@
 /// - `K * (A + 1) * N` bytes: FORS signature (K 트리 × (1 secret leaf + A auth-path nodes) × N)
 /// - `D * (HP + LEN) * N` bytes: hypertree signature (D layer × (HP auth-path + LEN WOTS+ chain) × N)
 pub trait SlhParam {
+    /// 이 파라미터 셋의 hash 계열 (FIPS 205 §11) — `ShakeHash<N>` 또는 `Sha2Hash<N>`.
+    ///
+    /// 타입 API ([`crate::keys`]) 가 `P` 하나로 hash 를 결정하게 해, `ShakeHash<16>` 를
+    /// `SlhDsaShake256f` 와 섞는 식의 조합을 컴파일 단계에서 막는다 (REVIEW R-36).
+    type Hash: HashFns;
     /// 보안 파라미터 / hash 출력 길이 (bytes).
     const N: usize;
     /// 전체 hypertree 높이.
@@ -53,6 +60,7 @@ pub trait SlhParam {
 /// SLH-DSA-SHAKE-128s (FIPS 205 Table 2).
 pub struct SlhDsaShake128s;
 impl SlhParam for SlhDsaShake128s {
+    type Hash = ShakeHash<16>;
     const N: usize = 16;
     const H: usize = 63;
     const D: usize = 7;
@@ -63,6 +71,7 @@ impl SlhParam for SlhDsaShake128s {
 /// SLH-DSA-SHAKE-128f.
 pub struct SlhDsaShake128f;
 impl SlhParam for SlhDsaShake128f {
+    type Hash = ShakeHash<16>;
     const N: usize = 16;
     const H: usize = 66;
     const D: usize = 22;
@@ -73,6 +82,7 @@ impl SlhParam for SlhDsaShake128f {
 /// SLH-DSA-SHAKE-192s.
 pub struct SlhDsaShake192s;
 impl SlhParam for SlhDsaShake192s {
+    type Hash = ShakeHash<24>;
     const N: usize = 24;
     const H: usize = 63;
     const D: usize = 7;
@@ -83,6 +93,7 @@ impl SlhParam for SlhDsaShake192s {
 /// SLH-DSA-SHAKE-192f.
 pub struct SlhDsaShake192f;
 impl SlhParam for SlhDsaShake192f {
+    type Hash = ShakeHash<24>;
     const N: usize = 24;
     const H: usize = 66;
     const D: usize = 22;
@@ -93,6 +104,7 @@ impl SlhParam for SlhDsaShake192f {
 /// SLH-DSA-SHAKE-256s.
 pub struct SlhDsaShake256s;
 impl SlhParam for SlhDsaShake256s {
+    type Hash = ShakeHash<32>;
     const N: usize = 32;
     const H: usize = 64;
     const D: usize = 8;
@@ -103,6 +115,7 @@ impl SlhParam for SlhDsaShake256s {
 /// SLH-DSA-SHAKE-256f.
 pub struct SlhDsaShake256f;
 impl SlhParam for SlhDsaShake256f {
+    type Hash = ShakeHash<32>;
     const N: usize = 32;
     const H: usize = 68;
     const D: usize = 17;
@@ -119,6 +132,7 @@ impl SlhParam for SlhDsaShake256f {
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_128s;
 impl SlhParam for SlhDsaSha2_128s {
+    type Hash = Sha2Hash<16>;
     const N: usize = 16;
     const H: usize = 63;
     const D: usize = 7;
@@ -130,6 +144,7 @@ impl SlhParam for SlhDsaSha2_128s {
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_128f;
 impl SlhParam for SlhDsaSha2_128f {
+    type Hash = Sha2Hash<16>;
     const N: usize = 16;
     const H: usize = 66;
     const D: usize = 22;
@@ -141,6 +156,7 @@ impl SlhParam for SlhDsaSha2_128f {
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_192s;
 impl SlhParam for SlhDsaSha2_192s {
+    type Hash = Sha2Hash<24>;
     const N: usize = 24;
     const H: usize = 63;
     const D: usize = 7;
@@ -152,6 +168,7 @@ impl SlhParam for SlhDsaSha2_192s {
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_192f;
 impl SlhParam for SlhDsaSha2_192f {
+    type Hash = Sha2Hash<24>;
     const N: usize = 24;
     const H: usize = 66;
     const D: usize = 22;
@@ -163,6 +180,7 @@ impl SlhParam for SlhDsaSha2_192f {
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_256s;
 impl SlhParam for SlhDsaSha2_256s {
+    type Hash = Sha2Hash<32>;
     const N: usize = 32;
     const H: usize = 64;
     const D: usize = 8;
@@ -174,6 +192,7 @@ impl SlhParam for SlhDsaSha2_256s {
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_256f;
 impl SlhParam for SlhDsaSha2_256f {
+    type Hash = Sha2Hash<32>;
     const N: usize = 32;
     const H: usize = 68;
     const D: usize = 17;

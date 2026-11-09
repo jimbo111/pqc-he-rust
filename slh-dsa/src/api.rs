@@ -4,8 +4,9 @@
 //! - [`slh_sign_internal`] (Algorithm 19)
 //! - [`slh_verify_internal`] (Algorithm 20)
 //!
-//! External wrappers (`slh_keygen`, `slh_sign`, `slh_verify`) 는 prepended context byte 와
-//! random `addrnd` 생성 책임 — ACVP 검증 대상이 아니므로 [Phase 8+ 후속] 으로 분리.
+//! External (pure) [`slh_sign`] / [`slh_verify`] 도 여기 있다 — 모두 positional `&[u8]` 인 **저수준**
+//! 함수 (ACVP / KAT / liboqs interop 용). 응용 코드용 타입 API 는 [`crate::keys`]
+//! (`SigningKey<P>` / `VerifyingKey<P>`, hedged 기본, verify-before-release, Alg 21 keygen).
 //!
 //! SK 구조: `SK.seed || SK.prf || PK.seed || PK.root` (4N bytes)
 //! PK 구조: `PK.seed || PK.root` (2N bytes)
@@ -13,12 +14,11 @@
 //!
 //! ## CSP 처리 (2026-09-15 리뷰 반영)
 //!
-//! - 본 crate 는 SK 를 별도 타입 없이 `Vec<u8>` / `&[u8]` 로 다룬다. `slh_keygen_internal` 이
-//!   반환한 SK 의 zeroize 는 **caller 책임** (예: `zeroize::Zeroizing<Vec<u8>>` 로 감싸기).
+//! - 저수준 함수는 SK 를 `Vec<u8>` / `&[u8]` 로 다룬다 — `slh_keygen_internal` 이 반환한 SK 의
+//!   zeroize 는 **caller 책임**. 타입 API [`crate::keys::SigningKey`] 는 drop 시 zeroize (B4).
 //! - WOTS+ / FORS 내부의 임시 secret (`PRF` 출력, chain 중간값) 은 사용 직후 zeroize 된다
 //!   (`wots.rs`, `fors.rs`). RustCrypto hasher 내부 state 는 zeroize 대상 아님.
-//! - RBG 를 호출하는 FIPS 205 Algorithm 21 `slh_keygen` 은 제공하지 않는다 — 시드 3N bytes 를
-//!   외부 CSPRNG 에서 받아 `slh_keygen_internal` 에 넘길 것 (NIST KAT 관례: 단일 3N RBG 호출 후 순차 split).
+//! - FIPS 205 Algorithm 21 (RBG 호출 keygen) 은 [`crate::keys::SigningKey::generate`].
 
 use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
@@ -43,6 +43,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
+    assert_eq!(H::N, P::N, "hash family N ≠ parameter set N (use P::Hash)");
     // release 에서도 검사 — 이전 debug_assert 는 15-byte seed 로 63-byte SK 를 조용히 만들었다 (REVIEW R-05).
     assert_eq!(sk_seed.len(), P::N, "SK.seed must be N bytes");
     assert_eq!(sk_prf.len(), P::N, "SK.prf must be N bytes");
@@ -84,6 +85,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
+    assert_eq!(H::N, P::N, "hash family N ≠ parameter set N (use P::Hash)");
     assert_eq!(sk_seed.len(), P::N, "SK.seed must be N bytes");
     assert_eq!(sk_prf.len(), P::N, "SK.prf must be N bytes");
     assert_eq!(pk_seed.len(), P::N, "PK.seed must be N bytes");
@@ -131,6 +133,8 @@ where
     H: HashFns,
     P: SlhParam,
 {
+    // H/P 조합은 공격자 입력이 아니라 프로그래머 선택 → assert.
+    assert_eq!(H::N, P::N, "hash family N ≠ parameter set N (use P::Hash)");
     // 검증은 공격자 입력을 받으므로 panic 대신 false (잘못된 길이의 공개키 포함).
     if sig.len() != P::sig_bytes() || pk_seed.len() != P::N || pk_root.len() != P::N {
         return false;
@@ -206,7 +210,23 @@ pub fn pk_eq(a: &[u8], b: &[u8]) -> bool {
 // Algorithm 22 slh_sign / Algorithm 24 slh_verify wrappers.
 // ===========================================================================
 
+/// `M' = 0x00 ‖ |ctx| ‖ ctx ‖ M` (FIPS 205 Alg 22/24 line 1–3). `|ctx| > 255` 이면 `None`.
+pub(crate) fn external_message(msg: &[u8], ctx: &[u8]) -> Option<Vec<u8>> {
+    if ctx.len() > 255 {
+        return None;
+    }
+    let mut m_prime = Vec::with_capacity(2 + ctx.len() + msg.len());
+    m_prime.push(0x00);
+    m_prime.push(ctx.len() as u8);
+    m_prime.extend_from_slice(ctx);
+    m_prime.extend_from_slice(msg);
+    Some(m_prime)
+}
+
 /// FIPS 205 Algorithm 22 — `slh_sign` ("pure" mode). `ctx` length ≤ 255 bytes.
+///
+/// **저수준** (positional `&[u8]` — ACVP/KAT 용). 응용 코드는 [`crate::keys::SigningKey`] 를 쓸 것:
+/// 타입 키, hedged 기본, verify-before-release (REVIEW R-36, R-11).
 ///
 /// Output `None` if `ctx.len() > 255`. `addrnd` semantics same as [`slh_sign_internal`].
 pub fn slh_sign<H, P>(
@@ -222,14 +242,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    if ctx.len() > 255 {
-        return None;
-    }
-    let mut m_prime = Vec::with_capacity(2 + ctx.len() + msg.len());
-    m_prime.push(0x00);
-    m_prime.push(ctx.len() as u8);
-    m_prime.extend_from_slice(ctx);
-    m_prime.extend_from_slice(msg);
+    let m_prime = external_message(msg, ctx)?;
     Some(slh_sign_internal::<H, P>(
         &m_prime, sk_seed, sk_prf, pk_seed, pk_root, addrnd,
     ))
@@ -241,15 +254,10 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    if ctx.len() > 255 {
-        return false;
+    match external_message(msg, ctx) {
+        Some(m_prime) => slh_verify_internal::<H, P>(&m_prime, sig, pk_seed, pk_root),
+        None => false,
     }
-    let mut m_prime = Vec::with_capacity(2 + ctx.len() + msg.len());
-    m_prime.push(0x00);
-    m_prime.push(ctx.len() as u8);
-    m_prime.extend_from_slice(ctx);
-    m_prime.extend_from_slice(msg);
-    slh_verify_internal::<H, P>(&m_prime, sig, pk_seed, pk_root)
 }
 
 #[cfg(test)]
