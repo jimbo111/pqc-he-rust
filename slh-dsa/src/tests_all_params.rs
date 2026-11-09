@@ -12,10 +12,12 @@ use crate::params::*;
 // SHAKE 변종 6 — roundtrip
 // ===========================================================================
 
+// 느린 변종은 `#[ignore]` 를 attribute 로 넘긴다. 이전의 `#[cfg_attr($is_slow, ignore)]`
+// (true/false literal) 은 `cfg(true)` 가 Rust 1.88 에서야 안정화되어 MSRV 1.85 에서 컴파일 불가였음.
 macro_rules! roundtrip_test {
-    ($name:ident, $hash:ty, $param:ty, $n:expr, $is_slow:expr) => {
+    ($(#[$attr:meta])* $name:ident, $hash:ty, $param:ty, $n:expr) => {
         #[test]
-        #[cfg_attr($is_slow, ignore)]
+        $(#[$attr])*
         fn $name() {
             let sk_seed = [0xA5u8; $n];
             let sk_prf = [0x5Au8; $n];
@@ -51,20 +53,20 @@ macro_rules! roundtrip_test {
 }
 
 // === fast variants (default) ===
-roundtrip_test!(rt_shake_128f, ShakeHash<16>, SlhDsaShake128f, 16, false);
-roundtrip_test!(rt_shake_192f, ShakeHash<24>, SlhDsaShake192f, 24, false);
-roundtrip_test!(rt_shake_256f, ShakeHash<32>, SlhDsaShake256f, 32, false);
+roundtrip_test!(rt_shake_128f, ShakeHash<16>, SlhDsaShake128f, 16);
+roundtrip_test!(rt_shake_192f, ShakeHash<24>, SlhDsaShake192f, 24);
+roundtrip_test!(rt_shake_256f, ShakeHash<32>, SlhDsaShake256f, 32);
 
-roundtrip_test!(rt_sha2_128f, Sha2Hash<16>, SlhDsaSha2_128f, 16, false);
-roundtrip_test!(rt_sha2_192f, Sha2Hash<24>, SlhDsaSha2_192f, 24, false);
-roundtrip_test!(rt_sha2_256f, Sha2Hash<32>, SlhDsaSha2_256f, 32, false);
+roundtrip_test!(rt_sha2_128f, Sha2Hash<16>, SlhDsaSha2_128f, 16);
+roundtrip_test!(rt_sha2_192f, Sha2Hash<24>, SlhDsaSha2_192f, 24);
+roundtrip_test!(rt_sha2_256f, Sha2Hash<32>, SlhDsaSha2_256f, 32);
 
 // === slow `s` variants (ignored by default) ===
 // SHAKE-128s: h'=9 (512 leaves), keygen+sign ~수 분.
-roundtrip_test!(rt_shake_128s, ShakeHash<16>, SlhDsaShake128s, 16, true);
-roundtrip_test!(rt_shake_192s, ShakeHash<24>, SlhDsaShake192s, 24, true);
-roundtrip_test!(rt_shake_256s, ShakeHash<32>, SlhDsaShake256s, 32, true);
+roundtrip_test!(#[ignore] rt_shake_128s, ShakeHash<16>, SlhDsaShake128s, 16);
+roundtrip_test!(#[ignore] rt_shake_192s, ShakeHash<24>, SlhDsaShake192s, 24);
+roundtrip_test!(#[ignore] rt_shake_256s, ShakeHash<32>, SlhDsaShake256s, 32);
 
-roundtrip_test!(rt_sha2_128s, Sha2Hash<16>, SlhDsaSha2_128s, 16, true);
-roundtrip_test!(rt_sha2_192s, Sha2Hash<24>, SlhDsaSha2_192s, 24, true);
-roundtrip_test!(rt_sha2_256s, Sha2Hash<32>, SlhDsaSha2_256s, 32, true);
+roundtrip_test!(#[ignore] rt_sha2_128s, Sha2Hash<16>, SlhDsaSha2_128s, 16);
+roundtrip_test!(#[ignore] rt_sha2_192s, Sha2Hash<24>, SlhDsaSha2_192s, 24);
+roundtrip_test!(#[ignore] rt_sha2_256s, Sha2Hash<32>, SlhDsaSha2_256s, 32);
