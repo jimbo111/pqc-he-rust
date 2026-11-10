@@ -5,10 +5,13 @@
 //! - [`hex`]: hex ↔ bytes (이전에 slh-dsa 안에 5 벌 중복).
 //! - [`Lcg64`]: 테스트용 결정적 PRNG. 기존 테스트의 손으로 쓴 `seed.wrapping_mul(…)` LCG 와 같은 상수 —
 //!   새 테스트는 이것을 쓸 것 (기존 것은 동작이 같으므로 그대로 둠).
+//! - [`dudect`]: 상수 시간 smoke test (Welch t-test, 양성 대조군 포함) — Track 1 Phase 12.2.
 //! - `acvp` 모듈 (feature `acvp`): NIST ACVP-Server curated JSON vector 타입 + loader.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+pub mod dudect;
 
 /// Hex 인코딩 / 디코딩.
 pub mod hex {

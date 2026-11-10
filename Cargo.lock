@@ -120,6 +120,7 @@ dependencies = [
 name = "lattice-math"
 version = "0.1.0"
 dependencies = [
+ "cross-test-harness",
  "rand_chacha",
  "rand_core",
  "zeroize",
