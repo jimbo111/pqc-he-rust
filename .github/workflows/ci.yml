@@ -1,5 +1,5 @@
 # CI — 외부 oracle 이 필요 없는 job 3 개 + macOS liboqs interop job 1 개 (결정 A5).
-# SEAL cross-check 는 SEAL from-source 빌드가 필요해 아직 수동 (결정 B2, dir/cross-test-harness.md §7).
+# + SEAL 4.3.2 를 소스에서 빌드해 BFV cross-check 를 돌리는 job (결정 B2).
 #
 # ⚠️ `--all-features` 는 쓰지 않는다: `slh-dsa/liboqs-interop` 이 켜지면 build.rs 가 system liboqs 를
 #    요구해 liboqs 없는 러너에서 실패한다 (REVIEW R-33). 대신 oracle 불필요 feature 를 명시 나열.
@@ -50,3 +50,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: brew install liboqs
       - run: cargo test -p slh-dsa --release --features liboqs-interop --test cross_check_liboqs
+
+  seal-interop:
+    # 결정 B2: Microsoft SEAL v4.3.2 (static, 선택 의존성 off) 를 빌드해 BFV ↔ SEAL 양방향 cross-check.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build SEAL 4.3.2
+        run: |
+          git clone --depth 1 --branch v4.3.2 https://github.com/microsoft/SEAL.git "$RUNNER_TEMP/SEAL"
+          cmake -S "$RUNNER_TEMP/SEAL" -B "$RUNNER_TEMP/seal-build" -DCMAKE_BUILD_TYPE=Release \
+            -DSEAL_BUILD_DEPS=OFF -DSEAL_USE_MSGSL=OFF -DSEAL_USE_ZLIB=OFF -DSEAL_USE_ZSTD=OFF \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/seal"
+          cmake --build "$RUNNER_TEMP/seal-build" -j
+          cmake --install "$RUNNER_TEMP/seal-build"
+      - run: SEAL_PREFIX="$RUNNER_TEMP/seal" cargo test -p bfv --release --features seal-interop --test cross_check_seal
