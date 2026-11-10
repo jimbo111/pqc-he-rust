@@ -37,6 +37,7 @@
 | 11 | liboqs 0.15.0 양방향 interop | ✅ 2026-05-10 fast 6 × 2 · **2026-11-10 `b681ca0` 12 변종 × 2 = 24 test** (plan 대로), Linux 에서 liboqs 0.15.0 빌드해 실측 (A1 확인) |
 | 12 | fuzz + CT smoke | ✅ 2026-11-10 `bcaa26c` 성질 테스트 (stable) + **`26aa974` cargo-fuzz 3 target** (ASan, 각 180 s, 0 crash — `fuzz/README.md`). dudect 서명 timing (고정 키 vs 무작위 키): SHA2-128f \|t\| 0.7, SHAKE-128f 1.2 |
 | **추가** | 타입 API · hedged 기본 · verify-before-release · Alg 21 keygen (B4/B12) · SHA-2 midstate (R-28) | ✅ 2026-11-09 `b761c5a`, `c4770f9` — SHA2-128f sign 18 → 9.3 ms (자체 검증 포함) |
+| **추가** | SHAKE256 직접 sponge (`keccak::f1600`) | ✅ 2026-11-10 `38f735b` — SHAKE-128f 80 → 36 ms, 256f 247 → 124, 128s 1260 → 717 |
 
 ## Track 2 — BFV Phase 체크포인트
 

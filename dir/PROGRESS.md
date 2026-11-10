@@ -682,8 +682,13 @@ HPS 이후에도 `RnsBasis` 의 u128 Q (Δ 계산, noise budget) 때문에 **n =
 - `5944a8f` n = 16384 (`BFVDefault`, data level 389 bit, HPS 보조 8 prime): 양방향, budget 364/364 · 335/335.
 - SEAL 10/10, 테스트 281 (default) / 286 / 296 (+ SEAL).
 
+### 후속 — SHAKE 직접 sponge
+- `38f735b` SHAKE256 을 `keccak::f1600` 위 직접 sponge 로: 호출당 700 → 335 ns (bare permutation 341 ns).
+  sign (자체 검증 포함): SHAKE-128f 80 → 36 ms, 256f 247 → 124, 128s 1260 → 717. sha3 와 byte 동일 (입력 0..700 B,
+  출력 ≤ 300 B), ACVP·liboqs 24/24 유지, dudect |t| 1.4. 상태 zeroize (R-14 개선 — sha3 hasher 는 안 지웠음).
+
 ### Next
-1. SHAKE 성능 (Keccak x4).
+1. 4-way Keccak (SIMD) — 남은 비용은 permutation 자체.
 2. n = 32768 (`BFVDefault` 16 prime — HPS 보조 basis 가 16 소수 한도를 넘을 수 있어 `MAX_FROM` 확장 필요).
 3. 장시간 fuzz.
 
