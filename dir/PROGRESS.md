@@ -649,14 +649,46 @@ Track 2 는 "외부 oracle ≥ 1" 원칙 (CONTRIBUTING.md) 을 충족하지 못�
 
 ---
 
+## Task 11 — Q < 2^127 제한 해제 (n = 8192) + SEAL 시나리오 확장 (2026-11-10)
+
+### What
+- `a143322` — `RnsBasis` 의 Q 크기 제한 제거: `q_total: Option<u128>`, Garner mixed-radix + 작은 limb bignum 으로
+  `q_bits()` / `centered_abs_bits()`; Δ = −(Q mod t)·t⁻¹ mod q_i; RNS noise budget 을 정확한 재구성으로;
+  `ParamError::ProductTooLarge` 제거; `SEAL_N8192_Q_PRIMES` 상수.
+- `f5e9160` — `BatchEncoder::encode_matrix` / `decode_matrix`: SEAL 과 같은 2 × N/2 행렬 slot 배치.
+- `ff9e186` — SEAL shim 확장 (level 지정 decrypt/budget, `mod_switch_to_next`, `BFVDefault`, BatchEncoder) + 시나리오 4–6.
+
+### Why
+HPS 이후에도 `RnsBasis` 의 u128 Q (Δ 계산, noise budget) 때문에 **n = 8192 (HE Standard 128-bit 상한 218 bit) 를
+쓸 수 없었다** — 곱셈 depth 가 n = 4096 의 2 에 묶여 있었음. 또 SEAL cross-check 가 n = 4096 한 세트뿐이었다.
+
+### Up to where
+- n = 8192 / data level 174 bit / t = 65537: `security_level()` 128, **depth 5** (146 → 118 → 89 → 61 → 31 → 3).
+- SEAL 8/8: mod switch 결과 **bit-exact**, budget 13/13; `encode_matrix` == SEAL encode; n = 8192 양방향 + 곱 + relin,
+  budget 150/150 · 122/122.
+- 테스트 279 (default) / 284 (모든 feature) / 291 (+ SEAL). clippy·rustdoc 0, MSRV ✅, fuzz `bfv_params_try_new` 재실행
+  205k runs 0 crash (큰 Q 허용 후).
+
+### Bugs / 발견
+- 우리 raw batching 배치는 SEAL 과 **다른 permutation** 이었다 (같은 CRT slot 집합) — slot 별 연산은 맞지만 SEAL 로 encode 한
+  벡터를 우리가 decode 하면 순서가 섞였다. 행렬 배치를 추가해 해결 (raw 는 하위 호환으로 유지).
+- f64 로 noise budget 을 구하면 잡음이 작을 때 상쇄 오차로 틀린다 — 정확한 Garner 재구성을 택한 이유.
+
+### Next
+1. Galois 회전 키 (`X → X^{3^k}` key switching — special prime 기반 relin 과 같은 틀) → SEAL `rotate_rows` 대조.
+2. n = 16384 (9 prime, 438 bit) — `BaseConverter` ≤ 16 소수 안.
+3. SHAKE 성능 (Keccak x4).
+
+---
+
 ## 작업 진행 통계
 
-| 항목 | 값 (2026-11-10 Task 10) |
+| 항목 | 값 (2026-11-10 Task 11) |
 |---|---|
-| 총 Task 수 | 10 |
+| 총 Task 수 | 11 |
 | 완료 Phase 수 | Track 1: 0–12 · Track 2: 1–12 + RNS infra |
 | 실 코드 라인 (Rust + shim) | ~10,700 |
-| 테스트 | **273 pass** (release, default) / **278** 모든 feature / **282** + SEAL (+11 `#[ignore]`: s 변종 6, timing 5) |
+| 테스트 | **279 pass** (release, default) / **284** 모든 feature / **291** + SEAL (+11 `#[ignore]`: s 변종 6, timing 5) |
 | 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
 | 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **1** (SEAL 4.3.2) |
 | REVIEW-2026-11 | 37 건 전부 처리, 결정 전부 확정 |

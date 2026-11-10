@@ -124,12 +124,29 @@ SEAL `invariant_noise_budget` = 49 = 우리 값; 곱셈 1 회 후 우리 HPS 21 
 (fresh 82 vs 위 표 79 의 차이는 seed.) depth 를 늘리려면 t 를 줄이거나 (batching 이면 t ≡ 1 mod 2N 인 더 작은 소수),
 N = 8192 / Q ≈ 2^218 로.
 
+### 3.4 n = 8192, SEAL `BFVDefault(8192)` (2026-11-10 — Q < 2^127 제한 해제 후)
+
+data level = 처음 4 prime (43+43+44+44 = 174 bit), t = 65537, uniform ternary, η = 21, RNS relin (special prime).
+`security_level()` = 128. 상수 3 의 반복 제곱 (`bfv/tests/seal_scale.rs` `n8192_depth_beyond_the_old_q_bound`):
+
+| 단계 | budget |
+|---|---:|
+| fresh | 146 |
+| mul + relin 1 | 118 |
+| 2 | 89 |
+| 3 | 61 |
+| 4 | 31 |
+| 5 | 3 → **depth 5** |
+
+곱셈당 ≈ 28–30 bit (n = 4096 과 같은 크기 — §2 식의 `log₂(t·N·‖s‖)` 에서 N 이 2 배라 +1–2 bit).
+SEAL 대조 (`cross_check_seal.rs` 시나리오 6, 다른 seed): fresh SEAL 150 / 우리 150, mul + relin 후 122 / 122.
+
 ## 4. 파라미터 고르는 순서 (현재 코드 기준)
 
 1. 필요한 곱셈 depth d 와 평문 modulus t 를 정한다 (batching 이면 t 소수, t ≡ 1 mod 2N).
 2. §2 식으로 필요한 log q 를 어림 → 보안 표 (HE Standard, 결정 B11 이후 `security_level()`) 로 최소 N 결정.
-3. ~~lifted 경로 제약~~ — HPS (Task 9) 이후 HomMul·decrypt 에 Q 크기 제약 없음. 남은 제약: 각 소수 < 2^62,
-   Q 의 소수 ≤ 16 개 (`BaseConverter::MAX_FROM`), `invariant_noise_budget` (진단) 만 `(t+1)·Q < 2^128`.
+3. ~~lifted 경로 제약~~ — HPS (Task 9) 이후 HomMul·decrypt, 2026-11-10 이후 Δ·noise budget 까지 Q 크기 제약 없음.
+   남은 제약: 각 소수 < 2^62, Q 의 소수 ≤ 16 개 (`BaseConverter::MAX_FROM`). n = 8192 / 218 bit (§3.4) 동작.
 4. `invariant_noise_budget` 로 실측 — fresh / 각 곱셈 후 budget 이 0 에 닿기 전에 회로가 끝나는지.
 5. 여유가 모자라면: RNS 변종은 relin 이 거의 공짜이므로 t / N / Q 를 조정. single-prime 은 relin base 를 줄이거나
    (§3.2). 다음 레벨로 mod switch 하는 위치도 조정 가능 (top-level relin key 가 하위 level 에서도 동작).
