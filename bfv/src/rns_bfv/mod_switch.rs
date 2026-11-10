@@ -118,7 +118,7 @@ mod tests {
 
     /// 이전 lifted-u128 구현 — RNS-native 판과의 bit-exact 동등성 검증용 reference.
     fn mod_switch_lifted_reference(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext) -> RnsCiphertext {
-        let (q_from, q_to) = (from.basis.q_total, to.basis.q_total);
+        let (q_from, q_to) = (from.basis.q_total.unwrap(), to.basis.q_total.unwrap());
         let half_q_from = q_from / 2;
         let components = ct
             .components

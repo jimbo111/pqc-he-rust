@@ -167,3 +167,38 @@ fn batched_slotwise_multiply_at_seal_scale() {
     let want: Vec<u64> = x.iter().zip(&y).map(|(a, b)| a * b % T).collect();
     assert_eq!(got, want);
 }
+
+/// n = 8192, SEAL `BFVDefault(8192)` 의 data level (4 prime ≈ 2^174 — 이전 Q < 2^127 제한 밖, 2026-11-10 해제).
+/// 128-bit (HE Standard), 곱셈 + RNS relin 반복의 실측 depth. SEAL 없이 도는 회귀 테스트 —
+/// SEAL 과의 대조는 `cross_check_seal.rs` 시나리오 6.
+#[test]
+fn n8192_depth_beyond_the_old_q_bound() {
+    use lattice_math::primes::SEAL_N8192_Q_PRIMES;
+    let n = 8192;
+    let p = RnsBfvParams::new_auto_psi(n, SEAL_N8192_Q_PRIMES[..4].to_vec(), T, SecretDist::UniformTernary, 21);
+    assert!(p.basis.q_total.is_none(), "Q must exceed 2^127");
+    assert_eq!(p.security_level(), Some(128));
+    let mut rng = ChaCha20Rng::from_seed([0x81; 32]);
+    let (sk, pk) = keygen(&mut rng, &p);
+    let rk = keygen_relin(&mut rng, &p, &sk);
+    let mut m = vec![0u64; n];
+    m[0] = 3;
+    let mut ct = encrypt(&mut rng, &p, &pk, &m);
+    let mut expect = 3u64;
+    let mut budgets = vec![invariant_noise_budget(&p, &sk, &ct)];
+    loop {
+        let next = relinearize(&p, &hom_mul(&p, &ct, &ct), &rk);
+        expect = expect * expect % T;
+        let b = invariant_noise_budget(&p, &sk, &next);
+        let mut want = vec![0u64; n];
+        want[0] = expect;
+        if b == 0 || decrypt(&p, &sk, &next) != want {
+            break;
+        }
+        budgets.push(b);
+        ct = next;
+    }
+    let depth = budgets.len() - 1;
+    eprintln!("n=8192 BFVDefault data level (174 bit), t=65537: budgets {budgets:?} → depth {depth}");
+    assert!(depth >= 4, "depth {depth}, budgets {budgets:?}");
+}

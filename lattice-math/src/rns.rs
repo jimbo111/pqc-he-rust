@@ -16,44 +16,156 @@ use crate::mod_arith::Modulus;
 extern crate alloc;
 
 /// RNS basis over k primes.
+///
+/// Q 의 크기 제한은 없다 (2026-11-10 — 이전엔 `∏ < 2^127`). u128 CRT 재구성
+/// ([`Self::from_rns_u128`]) 만 `q_total` 이 `Some` 일 때 (Q < 2^127) 쓸 수 있고, 큰 Q 의 정확한 크기 / 중심화
+/// 값은 Garner mixed-radix 재구성 ([`Self::centered_abs_bits`], [`Self::q_bits`]) 으로 다룬다.
 #[derive(Clone, Debug)]
 pub struct RnsBasis {
     /// Prime moduli (각 ≥ 2). 모두 pairwise coprime 가정.
     pub primes: Vec<u64>,
     /// `Modulus` wrapper per prime.
     pub moduli: Vec<Modulus>,
-    /// `Q = ∏ primes` (u128 fit).
-    pub q_total: u128,
-    /// `M_i = Q / q_i` for each i (u128).
-    pub m_i: Vec<u128>,
-    /// `M_i^{-1} mod q_i` (각 prime 내).
+    /// `Q = ∏ primes` — **Q < 2^127 일 때만 `Some`** (u128 CRT 경로용).
+    pub q_total: Option<u128>,
+    /// `M_i^{-1} mod q_i` (`M_i = Q / q_i`, 각 prime 내).
     pub m_i_inv: Vec<u64>,
+    /// Garner 상수 `(q_0 ⋯ q_{i−1})^{-1} mod q_i` (i ≥ 1; `[0]` 은 1).
+    garner_inv: Vec<u64>,
+    /// `Q` 의 little-endian u64 limbs.
+    q_limbs: Vec<u64>,
+}
+
+/// 작은 다정밀도 정수 (little-endian u64 limbs) — Garner 재구성 전용.
+mod big {
+    use super::Vec;
+
+    /// `a = a·m + add`.
+    pub fn mul_add(a: &mut Vec<u64>, m: u64, add: u64) {
+        let mut carry = add as u128;
+        for limb in a.iter_mut() {
+            let v = (*limb as u128) * (m as u128) + carry;
+            *limb = v as u64;
+            carry = v >> 64;
+        }
+        if carry != 0 {
+            a.push(carry as u64);
+        }
+    }
+
+    pub fn trim(a: &mut Vec<u64>) {
+        while a.len() > 1 && *a.last().unwrap() == 0 {
+            a.pop();
+        }
+    }
+
+    pub fn bits(a: &[u64]) -> u32 {
+        for (i, &l) in a.iter().enumerate().rev() {
+            if l != 0 {
+                return 64 * i as u32 + (64 - l.leading_zeros());
+            }
+        }
+        0
+    }
+
+    pub fn cmp(a: &[u64], b: &[u64]) -> core::cmp::Ordering {
+        let n = a.len().max(b.len());
+        for i in (0..n).rev() {
+            let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+            if x != y {
+                return x.cmp(&y);
+            }
+        }
+        core::cmp::Ordering::Equal
+    }
+
+    /// `a − b` (a ≥ b).
+    pub fn sub(a: &[u64], b: &[u64]) -> Vec<u64> {
+        let mut out = Vec::with_capacity(a.len());
+        let mut borrow = 0u64;
+        for (i, &x) in a.iter().enumerate() {
+            let y = b.get(i).copied().unwrap_or(0);
+            let (d1, b1) = x.overflowing_sub(y);
+            let (d2, b2) = d1.overflowing_sub(borrow);
+            out.push(d2);
+            borrow = (b1 | b2) as u64;
+        }
+        debug_assert_eq!(borrow, 0);
+        out
+    }
 }
 
 impl RnsBasis {
-    /// Build basis. `∏ primes < 2^127` 필수 (CRT 재구성 시 `acc + term < 2Q` headroom).
+    /// Build basis. 소수 / 중복 검사. Q 크기 제한 없음.
     pub fn new(primes: Vec<u64>) -> Self {
         assert!(!primes.is_empty(), "RNS basis needs ≥ 1 prime");
         for (i, &p) in primes.iter().enumerate() {
             assert!(crate::primes::is_prime_u64(p), "RNS modulus {p} is not prime");
             assert!(!primes[..i].contains(&p), "duplicate RNS prime {p}");
         }
-        let q_total: u128 = primes
+        let q_total = primes
             .iter()
             .try_fold(1u128, |acc, &p| acc.checked_mul(p as u128))
-            .expect("RNS basis: ∏ primes overflows u128");
-        assert!(q_total < (1u128 << 127), "RNS basis: ∏ primes must be < 2^127");
+            .filter(|&q| q < 1u128 << 127);
         let moduli: Vec<Modulus> = primes.iter().map(|&p| Modulus::new(p)).collect();
-        let m_i: Vec<u128> = primes.iter().map(|&p| q_total / p as u128).collect();
-        let m_i_inv: Vec<u64> = primes
+        // M_i mod q_i = ∏_{l≠i} q_l mod q_i — u128 없이.
+        let m_i_inv = moduli
             .iter()
             .enumerate()
-            .map(|(i, &p)| {
-                let m_i_mod_p = (m_i[i] % p as u128) as u64;
-                moduli[i].inv(m_i_mod_p)
+            .map(|(i, m)| {
+                let hat = primes.iter().enumerate().filter(|&(l, _)| l != i).fold(1u64, |acc, (_, &p)| m.mul(acc, p));
+                m.inv(hat)
             })
             .collect();
-        Self { primes, moduli, q_total, m_i, m_i_inv }
+        let garner_inv = moduli
+            .iter()
+            .enumerate()
+            .map(|(i, m)| m.inv(primes[..i].iter().fold(1u64, |acc, &p| m.mul(acc, p))))
+            .collect();
+        let mut q_limbs = vec![1u64];
+        for &p in &primes {
+            big::mul_add(&mut q_limbs, p, 0);
+        }
+        Self { primes, moduli, q_total, m_i_inv, garner_inv, q_limbs }
+    }
+
+    /// Q 의 정확한 bit 수.
+    pub fn q_bits(&self) -> u32 {
+        big::bits(&self.q_limbs)
+    }
+
+    /// Garner mixed-radix 재구성: residue → `x ∈ [0, Q)` 의 limbs.
+    fn reconstruct(&self, residues: &[u64]) -> Vec<u64> {
+        let k = self.primes.len();
+        let mut v = vec![0u64; k];
+        for i in 0..k {
+            let m = &self.moduli[i];
+            // (v_0 + v_1 q_0 + … + v_{i−1} q_0⋯q_{i−2}) mod q_i (Horner).
+            let mut acc = 0u64;
+            for j in (0..i).rev() {
+                acc = m.add(m.mul(acc, self.primes[j]), v[j] % m.q);
+            }
+            v[i] = m.mul(m.sub(residues[i] % m.q, acc), self.garner_inv[i]);
+        }
+        let mut x = vec![v[k - 1]];
+        for i in (0..k - 1).rev() {
+            big::mul_add(&mut x, self.primes[i], v[i]);
+        }
+        big::trim(&mut x);
+        x
+    }
+
+    /// residue 가 나타내는 값의 **centered** 대표값 `x̄ ∈ (−Q/2, Q/2]` 의 `|x̄|` bit 수 — Q 크기 무관 (정확).
+    pub fn centered_abs_bits(&self, residues: &[u64]) -> u32 {
+        assert_eq!(residues.len(), self.primes.len());
+        let x = self.reconstruct(residues);
+        let mut two_x = x.clone();
+        big::mul_add(&mut two_x, 2, 0);
+        if big::cmp(&two_x, &self.q_limbs) == core::cmp::Ordering::Greater {
+            big::bits(&big::sub(&self.q_limbs, &x))
+        } else {
+            big::bits(&x)
+        }
     }
 
     /// 정수 `x < Q` → RNS 표현.
@@ -61,17 +173,18 @@ impl RnsBasis {
         self.primes.iter().map(|&p| (x % p as u128) as u64).collect()
     }
 
-    /// RNS 표현 → 정수 (CRT, exact). `Q < 2^127` (`new` 가 보장).
+    /// RNS 표현 → 정수 (CRT, exact). **Q < 2^127 일 때만** (`q_total` 이 `Some`) — 아니면 panic.
     pub fn from_rns_u128(&self, residues: &[u64]) -> u128 {
         assert_eq!(residues.len(), self.primes.len());
+        let q_total = self.q_total.expect("from_rns_u128 needs Q < 2^127 (use centered_abs_bits for large Q)");
         let mut acc: u128 = 0;
         for (i, &res) in residues.iter().enumerate() {
             // term_i = (r_i · M_i^{-1} mod q_i) · M_i — coeff < q_i, M_i = Q/q_i → term < Q (overflow 없음).
             let r = res % self.primes[i];
             let coeff = self.moduli[i].mul(r, self.m_i_inv[i]) as u128;
-            let term = (coeff * self.m_i[i]) % self.q_total;
+            let term = (coeff * (q_total / self.primes[i] as u128)) % q_total;
             // acc, term < Q < 2^127 → acc + term < 2^128. 매 step reduce 로 wrap 원천 차단.
-            acc = (acc + term) % self.q_total;
+            acc = (acc + term) % q_total;
         }
         acc
     }
@@ -94,8 +207,9 @@ impl RnsBasis {
         for (j, &target_p) in target.primes.iter().enumerate() {
             let tm = &target.moduli[j];
             let mut acc: u64 = 0;
-            for (&xi_i, &m_i) in xi.iter().zip(&self.m_i) {
-                let mi_mod_pj = (m_i % target_p as u128) as u64;
+            for (i, &xi_i) in xi.iter().enumerate() {
+                let mi_mod_pj = self.primes.iter().enumerate().filter(|&(l, _)| l != i).fold(1u64, |acc, (_, &p)| tm.mul(acc, p));
+                let _ = target_p;
                 let term = tm.mul(xi_i, mi_mod_pj);
                 acc = tm.add(acc, term);
             }
@@ -241,7 +355,7 @@ mod tests {
     #[test]
     fn round_trip_small_values() {
         let b = small_basis();
-        for x in [0u128, 1, 100, 1000, 12345, 100000, b.q_total - 1] {
+        for x in [0u128, 1, 100, 1000, 12345, 100000, b.q_total.unwrap() - 1] {
             let r = b.to_rns(x);
             assert_eq!(b.from_rns_u128(&r), x, "round-trip failed for {}", x);
         }
@@ -253,7 +367,7 @@ mod tests {
         let mut seed = 0xCAFE_BABEu64;
         for _ in 0..1000 {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let x = (seed as u128) % b.q_total;
+            let x = (seed as u128) % b.q_total.unwrap();
             let r = b.to_rns(x);
             assert_eq!(b.from_rns_u128(&r), x);
         }
@@ -282,7 +396,7 @@ mod tests {
         // 다른 basis (4 primes, larger Q).
         let target = RnsBasis::new(vec![137, 139, 149, 151]);
 
-        for x in [0u128, 1, 100, 12345, 1_000_000, src.q_total - 1] {
+        for x in [0u128, 1, 100, 12345, 1_000_000, src.q_total.unwrap() - 1] {
             let r_src = src.to_rns(x);
             let r_tgt_approx = src.fast_bconv(&target, &r_src);
             let x_approx = target.from_rns_u128(&r_tgt_approx);
@@ -295,13 +409,13 @@ mod tests {
             );
             let delta_q = x_approx - x;
             assert_eq!(
-                delta_q % src.q_total,
+                delta_q % src.q_total.unwrap(),
                 0,
                 "FastBconv error {} not a multiple of Q_src {}",
                 delta_q,
-                src.q_total
+                src.q_total.unwrap()
             );
-            let delta = delta_q / src.q_total;
+            let delta = delta_q / src.q_total.unwrap();
             assert!(
                 delta < src.primes.len() as u128,
                 "δ = {} ≥ k_src = {}",
@@ -367,5 +481,51 @@ mod tests {
                 assert_eq!(out[j][c] as i128, x.rem_euclid(b as i128), "x={x} b={b}");
             }
         }
+    }
+
+    /// Q > 2^127 (SEAL BFVDefault(8192) 급): q_bits 와 centered |x| bits 를 알려진 값으로 확인.
+    #[test]
+    fn large_basis_bits_and_centered_magnitude() {
+        // 3 × ~60-bit 소수 — Q ≈ 2^180.
+        let mut primes = Vec::new();
+        let mut p = (1u64 << 60) - 1;
+        while primes.len() < 3 {
+            if crate::primes::is_prime_u64(p) {
+                primes.push(p);
+            }
+            p -= 2;
+        }
+        let b = RnsBasis::new(primes.clone());
+        assert!(b.q_total.is_none(), "Q ≥ 2^127 → no u128 view");
+        assert_eq!(b.q_bits(), 180);
+        // 작은 양수 / 음수 (centered) — residue 로 만들어 bits 확인.
+        let enc = |x: i128| -> Vec<u64> { primes.iter().map(|&q| x.rem_euclid(q as i128) as u64).collect() };
+        assert_eq!(b.centered_abs_bits(&enc(0)), 0);
+        assert_eq!(b.centered_abs_bits(&enc(1)), 1);
+        assert_eq!(b.centered_abs_bits(&enc(-1)), 1);
+        assert_eq!(b.centered_abs_bits(&enc(12345)), 14);
+        assert_eq!(b.centered_abs_bits(&enc(-(1i128 << 100))), 101);
+        assert_eq!(b.centered_abs_bits(&enc((1i128 << 126) + 5)), 127);
+        // Q/2 근처: x = ⌊Q/2⌋ → 179 bits; x = ⌊Q/2⌋ + 1 → −(Q − x), 역시 179 bits.
+        let half: Vec<u64> = primes
+            .iter()
+            .map(|&q| {
+                let m = Modulus::new(q);
+                // ⌊Q/2⌋ = (Q − 1)/2 (Q 홀수) ≡ −2^{-1} mod q.
+                m.neg(m.inv(2))
+            })
+            .collect();
+        assert_eq!(b.centered_abs_bits(&half), 179);
+    }
+
+    #[test]
+    fn small_basis_centered_bits_match_u128() {
+        let b = small_basis();
+        let q = b.q_total.unwrap();
+        for x in [0u128, 1, 2, 1000, q / 2, q / 2 + 1, q - 1] {
+            let c = if x > q / 2 { q - x } else { x };
+            assert_eq!(b.centered_abs_bits(&b.to_rns(x)), 128 - c.leading_zeros(), "x={x}");
+        }
+        assert_eq!(b.q_bits(), 128 - q.leading_zeros());
     }
 }

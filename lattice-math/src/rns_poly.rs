@@ -44,7 +44,7 @@ impl RnsPoly {
         Self { residues: coeffs_per_prime }
     }
 
-    /// Lift each coefficient from RNS to u128 via exact CRT.
+    /// Lift each coefficient from RNS to u128 via exact CRT. **Q < 2^127 전용** (`basis.q_total` 이 `Some`).
     /// Output length = N, each value ∈ [0, Q).
     pub fn to_lifted_u128(&self, basis: &RnsBasis) -> Vec<u128> {
         let n = self.n();
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn round_trip_via_lifted() {
         let basis = small_basis();
-        let lifted: Vec<u128> = vec![0, 1, 100, 1000, 12345, basis.q_total - 1];
+        let lifted: Vec<u128> = vec![0, 1, 100, 1000, 12345, basis.q_total.unwrap() - 1];
         let n = lifted.len();
         let poly = RnsPoly::from_lifted_u128(&lifted, &basis);
         assert_eq!(poly.n(), n);
@@ -178,7 +178,7 @@ mod tests {
         c.sub_assign(&b, &basis);
         let lifted = c.to_lifted_u128(&basis);
         // 5-10 mod Q = Q-5
-        assert_eq!(lifted[0], basis.q_total - 5);
+        assert_eq!(lifted[0], basis.q_total.unwrap() - 5);
         assert_eq!(lifted[1], 5);
     }
 }

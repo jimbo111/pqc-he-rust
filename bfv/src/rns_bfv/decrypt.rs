@@ -37,7 +37,8 @@ fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Ze
     m_tilde_rns
 }
 
-/// phase 를 CRT 로 u128 lift — noise budget (진단) 전용.
+/// phase 를 CRT 로 u128 lift — 테스트 (lifted 공식과의 대조) 전용. Q < 2^127.
+#[cfg(test)]
 fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Zeroizing<Vec<u128>> {
     Zeroizing::new(phase_rns(params, sk, ct).to_lifted_u128(&params.basis))
 }
@@ -52,24 +53,26 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
     params.hps.decrypt_scale(&phase)
 }
 
-/// RNS 판 invariant noise budget (bits) — 정의는 [`crate::decrypt::invariant_noise_budget`] 와 같음.
-/// 진단용이라 u128 lift 를 유지 — `(t+1)·Q < 2^128` 제약 (decrypt 자체는 RNS-native 라 제약 없음).
-/// RNS-native 로 하려면 `[t·m̃]_Q / Q` 를 f64 로 구하게 되는데, budget 이 큰 (잡음이 작은) 경우 상쇄 오차로
-/// 정밀도가 모자란다.
+/// RNS 판 invariant noise budget (bits) — 정의는 [`crate::decrypt::invariant_noise_budget`] 와 같음
+/// (`bits(Q) − bits(max_j |[t·m̃_j]_Q|) − 1`, SEAL 과 같음).
+///
+/// **Q 크기 제한 없음** (2026-11-10): `t·m̃ mod q_i` 를 RNS 로 만든 뒤 계수마다 Garner mixed-radix 로 정확히
+/// 재구성 ([`lattice_math::rns::RnsBasis::centered_abs_bits`]). 이전 u128 lift 판은 `(t+1)·Q < 2^128` 이 필요해
+/// n = 8192 급 Q (≈ 2^218) 에서 쓸 수 없었다. f64 는 잡음이 작을 때 상쇄 오차로 정밀도가 모자라 쓰지 않는다.
 pub fn invariant_noise_budget(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> u32 {
-    let lifted = phase_lifted(params, sk, ct);
-    let q = params.basis.q_total;
-    let t = params.t as u128;
-    assert!(q.checked_mul(t + 1).is_some(), "noise budget (RNS): (t+1)·Q must fit in u128");
-    let norm = lifted
-        .iter()
-        .map(|&c| {
-            let v = (t * c) % q;
-            if v > q / 2 { q - v } else { v }
-        })
-        .max()
-        .unwrap_or(0);
-    crate::decrypt::budget_bits(q, norm)
+    let phase = phase_rns(params, sk, ct);
+    let basis = &params.basis;
+    let k = basis.primes.len();
+    let t_mod_q: Vec<u64> = basis.moduli.iter().map(|m| params.t % m.q).collect();
+    let mut residues = Zeroizing::new(vec![0u64; k]);
+    let mut max_bits = 0u32;
+    for j in 0..params.n {
+        for i in 0..k {
+            residues[i] = basis.moduli[i].mul(phase.residues[i][j], t_mod_q[i]);
+        }
+        max_bits = max_bits.max(basis.centered_abs_bits(&residues));
+    }
+    basis.q_bits().saturating_sub(max_bits).saturating_sub(1)
 }
 
 #[cfg(test)]
@@ -132,7 +135,7 @@ mod tests {
         let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
         let mut rng = ChaCha20Rng::from_seed([0x5D; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let q = params.basis.q_total;
+        let q = params.basis.q_total.unwrap();
         let t = params.t as u128;
         for trial in 0..50u64 {
             let m: Vec<u64> = (0..16).map(|i| (i * trial + 3) % 5).collect();
@@ -145,6 +148,33 @@ mod tests {
             let expected: Vec<u64> =
                 phase_lifted(&params, &sk, &ct).iter().map(|&c| (((t * c + q / 2) / q) % t) as u64).collect();
             assert_eq!(decrypt(&params, &sk, &ct), expected, "trial {trial}");
+        }
+    }
+
+    /// Garner 판 noise budget == 이전 u128 lift 판 (Q < 2^127 에서) — 정의 보존 확인.
+    #[test]
+    fn noise_budget_matches_u128_lift_formula() {
+        let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
+        let mut rng = ChaCha20Rng::from_seed([0x6B; 32]);
+        let (sk, pk) = keygen(&mut rng, &params);
+        let q = params.basis.q_total.unwrap();
+        let t = params.t as u128;
+        for trial in 0..20u64 {
+            let m: Vec<u64> = (0..16).map(|i| (i + trial) % 5).collect();
+            let mut ct = encrypt(&mut rng, &params, &pk, &m);
+            let junk: Vec<u128> = (0..16u128).map(|i| (i * 7919 + trial as u128 * 104_729) % (q / 64)).collect();
+            let mut junk = lattice_math::rns_poly::RnsPoly::from_lifted_u128(&junk, &params.basis);
+            junk.ntt_forward_assign(&params.ntt_tables);
+            ct.components[0].add_assign(&junk, &params.basis);
+            let norm = phase_lifted(&params, &sk, &ct)
+                .iter()
+                .map(|&c| {
+                    let v = (t * c) % q;
+                    if v > q / 2 { q - v } else { v }
+                })
+                .max()
+                .unwrap();
+            assert_eq!(invariant_noise_budget(&params, &sk, &ct), crate::decrypt::budget_bits(q, norm), "trial {trial}");
         }
     }
 }

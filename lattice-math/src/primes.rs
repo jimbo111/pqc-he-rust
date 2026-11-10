@@ -17,6 +17,17 @@ pub const SEAL_N4096_Q_PRIMES: [u64; 3] = [
     0x1FFFFE0001, // 37-bit (137_438_822_401)
 ];
 
+/// SEAL `CoeffModulus::BFVDefault(8192)` (43+43+44+44+44 = 218 bits, HE Standard 128-bit 상한).
+/// 각 prime ≡ 1 mod 2n = 16384. 마지막 prime 은 SEAL 에서 key-switching 용 special prime —
+/// 암호화는 처음 4 개 (≈ 174 bit) 위. SEAL 4.3.2 에서 직접 출력해 확인 (2026-11-10).
+pub const SEAL_N8192_Q_PRIMES: [u64; 5] = [
+    0x7FFFFFD8001, // 43-bit
+    0x7FFFFFC8001, // 43-bit
+    0xFFFFFFFC001, // 44-bit
+    0xFFFFFF6C001, // 44-bit
+    0xFFFFFEBC001, // 44-bit
+];
+
 /// 50-bit NTT prime for n ≤ 8192 (`q ≡ 1 mod 2^14`) — 2^50 미만 최대. `bfv::BfvParams::toy_n1024_q50` 용.
 pub const N1024_Q50: u64 = 0x3FFFFFFFFC001;
 
@@ -127,6 +138,12 @@ const _: () = {
     assert!(is_prime_u64(SEAL_N4096_Q_PRIMES[1]));
     assert!(is_prime_u64(SEAL_N4096_Q_PRIMES[2]));
     assert!(is_prime_u64(N1024_Q50));
+    let mut i = 0;
+    while i < SEAL_N8192_Q_PRIMES.len() {
+        assert!(is_prime_u64(SEAL_N8192_Q_PRIMES[i]));
+        assert!((SEAL_N8192_Q_PRIMES[i] - 1) % 16384 == 0);
+        i += 1;
+    }
 };
 
 #[cfg(test)]

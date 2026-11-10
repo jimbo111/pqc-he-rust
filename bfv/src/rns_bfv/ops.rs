@@ -63,15 +63,16 @@ mod tests {
         let basis = &params.basis;
         let bound_ok = basis
             .q_total
-            .checked_mul(basis.q_total)
+            .unwrap()
+            .checked_mul(basis.q_total.unwrap())
             .and_then(|x| x.checked_mul(n as u128))
             .and_then(|x| x.checked_mul(params.t as u128))
-            .and_then(|x| x.checked_add(basis.q_total))
+            .and_then(|x| x.checked_add(basis.q_total.unwrap()))
             .is_some();
         assert!(
             bound_ok,
             "hom_mul (RNS): t·N·Q² + Q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, Q={}) — HPS needed",
-            params.t, n, basis.q_total
+            params.t, n, basis.q_total.unwrap()
         );
 
         // 1. INTT both → coefficient domain per-prime.
@@ -92,7 +93,7 @@ mod tests {
         let b1_l = b1.to_lifted_u128(basis);
 
         // 3. Tensor product in i128 (signed centered).
-        let q_total = basis.q_total;
+        let q_total = basis.q_total.unwrap();
         let to_signed = |x: u128| -> i128 {
             if x > q_total / 2 { (x as i128) - (q_total as i128) } else { x as i128 }
         };

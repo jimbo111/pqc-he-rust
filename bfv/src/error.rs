@@ -1,7 +1,7 @@
 //! 파라미터 검증 오류 (결정 A3).
 //!
 //! HPS (B1) 이후 lifted 경로의 크기 bound 가 사라졌으므로, 남은 검증은 전부 "파라미터가 수학적으로
-//! 성립하는가" 이다. [`crate::params::BfvParams::try_new`] / [`crate::rns_bfv::RnsBfvParams::try_new`] 는
+//! 성립하는가" 이다. Q = ∏ q_i 의 크기 제한은 없다 (소수 ≤ 16 개, 각 < 2^62). [`crate::params::BfvParams::try_new`] / [`crate::rns_bfv::RnsBfvParams::try_new`] 는
 //! 하위 계층 (`NttTables`, `Modulus`, `RnsBasis`, `BaseConverter`) 이 assert 로 막을 조건까지 **미리** 검사해
 //! `Err` 로 돌려준다. `new` 는 같은 검사를 하고 메시지와 함께 panic 하는 얇은 wrapper (기존 호출부 호환).
 //!
@@ -45,8 +45,6 @@ pub enum ParamError {
         /// 주어진 ψ.
         psi: u64,
     },
-    /// Q = ∏ q_i ≥ 2^127 (`RnsBasis` 의 CRT / noise budget 진단 한계).
-    ProductTooLarge,
     /// t ≤ 1, t ≥ 2^62, 또는 gcd(t, q_i) ≠ 1.
     BadPlaintextModulus(u64),
     /// Δ = ⌊Q/t⌋ < 2.
@@ -79,7 +77,6 @@ impl fmt::Display for ParamError {
             ParamError::NotPrimitiveRoot { q, psi } => {
                 write!(f, "ψ = {psi} is not a primitive 2N-th root mod {q} (ψ^N ≢ −1)")
             }
-            ParamError::ProductTooLarge => f.write_str("∏ primes must be < 2^127"),
             ParamError::BadPlaintextModulus(t) => {
                 write!(f, "plaintext modulus t = {t} must be in (1, 2^62) and coprime to every q_i")
             }
@@ -120,7 +117,8 @@ pub(crate) fn validate(
     if psis.is_some_and(|p| p.len() != primes.len()) {
         return Err(ParamError::LengthMismatch);
     }
-    let mut product: u128 = 1;
+    // Q 크기 제한 없음 (2026-11-10). u128 에 들어가면 Δ ≥ 2 를 정확히 검사, 아니면 Q ≥ 2^128 > 2t 이므로 자명.
+    let mut product: Option<u128> = Some(1);
     for (i, &q) in primes.iter().enumerate() {
         if !(3..Modulus::MAX_Q).contains(&q) || !is_prime_u64(q) {
             return Err(ParamError::BadModulus(q));
@@ -131,12 +129,12 @@ pub(crate) fn validate(
         if (q - 1) % (2 * n as u64) != 0 {
             return Err(ParamError::NotNttFriendly { q, n });
         }
-        product = product.checked_mul(q as u128).filter(|&p| p < 1u128 << 127).ok_or(ParamError::ProductTooLarge)?;
+        product = product.and_then(|p| p.checked_mul(q as u128));
     }
     if !(2..Modulus::MAX_Q).contains(&t) || primes.iter().any(|&q| gcd(t, q) != 1) {
         return Err(ParamError::BadPlaintextModulus(t));
     }
-    if product / (t as u128) < 2 {
+    if product.is_some_and(|p| p / (t as u128) < 2) {
         return Err(ParamError::DeltaTooSmall { t });
     }
     let min_q = *primes.iter().min().expect("non-empty");

@@ -74,12 +74,14 @@ impl RnsBfvParams {
             .map(|(&q, &psi)| NttTables::build(n, q, psi))
             .collect();
 
-        // Δ = floor(Q / t). For RNS: compute as integer, then RNS.
-        // Δ ≥ 2, 2η < min q_i 는 validate 가 보장 (signed 오차를 각 prime 으로 옮길 때 표현이 겹치지 않도록).
-        let delta_int = basis.q_total / t as u128;
-        let delta_rns: Vec<u64> = primes
+        // Δ = ⌊Q/t⌋ 를 큰 정수 없이: Q = Δ·t + r (r = Q mod t) → Δ ≡ −r · t⁻¹ (mod q_i) (gcd(t, q_i) = 1).
+        // Q 크기 제한 없음 (이전엔 u128 나눗셈이라 Q < 2^127). Δ ≥ 2, 2η < min q_i 는 validate 가 보장.
+        let t_mod = lattice_math::mod_arith::Modulus::new(t);
+        let r = primes.iter().fold(1u64, |acc, &q| t_mod.mul(acc, q));
+        let delta_rns: Vec<u64> = basis
+            .moduli
             .iter()
-            .map(|&q| (delta_int % q as u128) as u64)
+            .map(|m| m.neg(m.mul(r % m.q, m.inv(t % m.q))))
             .collect();
 
         let hps = Arc::new(HpsContext::new(n, &primes, t));
@@ -130,10 +132,11 @@ mod tests {
         assert_eq!(RnsBfvParams::try_new_auto_psi(4, vec![17, 17], 2, u, 1).err(), Some(E::DuplicatePrime(17)));
         assert_eq!(RnsBfvParams::try_new(4, vec![17, 41], vec![3], 2, u, 1).err(), Some(E::LengthMismatch));
         assert_eq!(RnsBfvParams::try_new_auto_psi(4, vec![], 2, u, 1).err(), Some(E::PrimeCount(0)));
-        // SEAL 3 prime (≈ 2^109) × 0x3FFFFFFFFC001 (50 bit) > 2^127.
+        // Q > 2^127 도 이제 허용 (SEAL 3 prime ≈ 2^109 × 50-bit prime ≈ 2^159).
         let mut big = lattice_math::primes::SEAL_N4096_Q_PRIMES.to_vec();
         big.push(lattice_math::primes::N1024_Q50);
-        assert_eq!(RnsBfvParams::try_new_auto_psi(1024, big, 2, u, 1).err(), Some(E::ProductTooLarge));
+        let p = RnsBfvParams::try_new_auto_psi(1024, big, 2, u, 1).expect("Q ≈ 2^159 accepted");
+        assert!(p.basis.q_total.is_none() && p.basis.q_bits() > 127);
         assert!(RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, u, 1).is_ok());
     }
 
@@ -149,7 +152,7 @@ mod tests {
         let params = RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1);
         assert_eq!(params.n, 4);
         assert_eq!(params.k(), 2);
-        assert_eq!(params.basis.q_total, 17 * 41);
+        assert_eq!(params.basis.q_total, Some(17 * 41));
         // Δ should equal floor(697 / 8) = 87. In RNS: 87 mod 17, 87 mod 41.
         assert_eq!(params.delta_rns, vec![87 % 17, 87 % 41]);
     }
