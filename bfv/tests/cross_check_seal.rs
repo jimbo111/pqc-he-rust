@@ -404,9 +404,21 @@ mod live {
     /// (2026-11-10) 처음 가능해진 128-bit 파라미터. 양방향 복호, 우리 HPS 곱 + relin → SEAL, noise budget 일치.
     #[test]
     fn scenario6_n8192_bfv_default() {
-        let primes = bfv_default_primes(8192);
-        assert_eq!(primes.len(), 5);
-        let mut seal = Seal::new(8192, &primes, 7);
+        large_n_against_seal(8192, 5);
+    }
+
+    /// n = 16384, `BFVDefault(16384)` — 9 prime (438 bit), data level 8 prime (≈ 389 bit). HPS 보조 basis 도
+    /// 8 prime 이라 `BaseConverter` 의 ≤ 16 소수 한도를 실제로 쓴다. 느려서 debug 빌드에선 ignore.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore)]
+    fn scenario6b_n16384_bfv_default() {
+        large_n_against_seal(16384, 9);
+    }
+
+    fn large_n_against_seal(n: usize, total_primes: usize) {
+        let primes = bfv_default_primes(n);
+        assert_eq!(primes.len(), total_primes);
+        let mut seal = Seal::new(n, &primes, 7);
         let p = params_for(&seal, &primes);
         assert!(p.basis.q_total.is_none() && p.basis.q_bits() > 127, "data level must exceed 2^127");
         assert_eq!(p.security_level(), Some(128));
@@ -414,12 +426,12 @@ mod live {
         let mut rng = ChaCha20Rng::from_seed([0xB7; 32]);
         let rk = keygen_relin(&mut rng, &p, &sk);
 
-        let (m1, m2) = (plaintext(8192, 70), plaintext(8192, 71));
+        let (m1, m2) = (plaintext(n, 70), plaintext(n, 71));
         let raw1 = seal.encrypt(&m1);
         let c1 = from_raw(&p, &raw1);
-        assert_eq!(decrypt(&p, &sk, &c1), m1, "SEAL n=8192 ct → our decrypt");
+        assert_eq!(decrypt(&p, &sk, &c1), m1, "SEAL n={n} ct → our decrypt");
         let (theirs, ours) = (seal.noise_budget(&raw1, 2), invariant_noise_budget(&p, &sk, &c1));
-        eprintln!("n=8192 fresh: budget SEAL {theirs} / ours {ours} (Q bits {})", p.basis.q_bits());
+        eprintln!("n={n} fresh: budget SEAL {theirs} / ours {ours} (Q bits {})", p.basis.q_bits());
         assert!(theirs.abs_diff(ours) <= 1);
 
         // 우리 쪽에서 SEAL pk 없이 암호화하려면 우리 pk 가 필요 → 같은 sk 로 우리 keygen 대신 SEAL 암호문 사용.
@@ -427,19 +439,19 @@ mod live {
         let prod = relinearize(&p, &hom_mul(&p, &c1, &c2), &rk);
         let raw = to_raw(&p, &prod);
         let want = negacyclic_mul_mod_t(&m1, &m2);
-        assert_eq!(seal.decrypt(&raw, 2), want, "our n=8192 HomMul + relin → SEAL decrypt");
+        assert_eq!(seal.decrypt(&raw, 2), want, "our n={n} HomMul + relin → SEAL decrypt");
         assert_eq!(decrypt(&p, &sk, &prod), want);
         let seal_prod = seal.multiply(&raw1, &to_raw(&p, &c2), true);
         let (b_ours, b_seal) = (seal.noise_budget(&raw, 2), seal.noise_budget(&seal_prod, 2));
-        eprintln!("n=8192 after mul+relin: our {b_ours} / SEAL {b_seal}");
+        eprintln!("n={n} after mul+relin: our {b_ours} / SEAL {b_seal}");
         assert!(b_ours.abs_diff(b_seal) <= 2);
 
         // 우리 keygen / encrypt 도 n = 8192 big-Q 에서: 우리 키를 SEAL 에 주입해 SEAL 이 복호.
         let (sk2, pk2) = keygen(&mut rng, &p);
-        let mut seal2 = Seal::new(8192, &primes, 8);
+        let mut seal2 = Seal::new(n, &primes, 8);
         seal2.set_secret_key(&sk_to_raw(&sk2));
         let ct = encrypt(&mut rng, &p, &pk2, &m1);
-        assert_eq!(seal2.decrypt(&to_raw(&p, &ct), 2), m1, "our n=8192 encrypt → SEAL decrypt");
+        assert_eq!(seal2.decrypt(&to_raw(&p, &ct), 2), m1, "our n={n} encrypt → SEAL decrypt");
     }
 
     /// 시나리오 7 — Galois 회전. 같은 SEAL 행렬 배치 암호문을 SEAL `rotate_rows` / `rotate_columns` 와 우리
