@@ -50,6 +50,19 @@ int seal_decrypt(SealCtx *ctx, const uint64_t *ct, size_t dim, uint64_t *m_out);
 // SEAL invariant noise budget (bits). 실패 시 음수.
 int seal_noise_budget(SealCtx *ctx, const uint64_t *ct, size_t dim);
 
+// --- level 지정판 (2026-11-10). `k` = 암호문이 가진 prime 수 (data level 이면 k_data, mod switch 후 더 작음).
+int seal_decrypt_at(SealCtx *ctx, const uint64_t *ct, size_t dim, size_t k, uint64_t *m_out);
+int seal_noise_budget_at(SealCtx *ctx, const uint64_t *ct, size_t dim, size_t k);
+// SEAL Evaluator::mod_switch_to_next: k primes → k−1 primes (dim 성분 그대로).
+int seal_mod_switch_to_next(SealCtx *ctx, const uint64_t *ct, size_t dim, size_t k, uint64_t *out);
+
+// SEAL CoeffModulus::BFVDefault(n) (128-bit). `out` 에 최대 `cap` 개, 실제 개수를 `*len` 에. 성공 0.
+int seal_bfv_default_primes(uint32_t n, uint64_t *out, size_t cap, size_t *len);
+
+// SEAL BatchEncoder: slots (N 개, ∈ [0, t)) → 평문 다항식 계수 (N 개), 그리고 역방향.
+int seal_batch_encode(SealCtx *ctx, const uint64_t *slots, uint64_t *poly_out);
+int seal_batch_decode(SealCtx *ctx, const uint64_t *poly, uint64_t *slots_out);
+
 // SEAL Evaluator::multiply (2 × 2 → 3 성분). `relin` ≠ 0 이면 relinearize_inplace 후 2 성분.
 int seal_multiply(SealCtx *ctx, const uint64_t *a, const uint64_t *b, int relin, uint64_t *out);
 

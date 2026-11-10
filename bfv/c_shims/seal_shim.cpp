@@ -53,16 +53,25 @@ void derive_public_keys(SealCtx *ctx) {
     keygen.create_relin_keys(*ctx->rk);
 }
 
-// raw (dim × k_data × N) → data level Ciphertext (계수 도메인).
-Ciphertext import_ct(SealCtx *ctx, const uint64_t *raw, std::size_t dim) {
+// coeff_modulus 크기가 k 인 level 의 context data (data level 부터 아래로).
+std::shared_ptr<const SEALContext::ContextData> level_with(SealCtx *ctx, std::size_t k) {
+    for (auto cd = ctx->context->first_context_data(); cd; cd = cd->next_context_data()) {
+        if (cd->parms().coeff_modulus().size() == k) return cd;
+    }
+    throw std::invalid_argument("no SEAL level with that many primes");
+}
+
+// raw (dim × k × N) → level-k Ciphertext (계수 도메인).
+Ciphertext import_ct_at(SealCtx *ctx, const uint64_t *raw, std::size_t dim, std::size_t k) {
     require(dim >= 2, "ciphertext needs >= 2 components");
-    auto parms_id = ctx->context->first_parms_id();
+    auto cd = level_with(ctx, k);
+    auto parms_id = cd->parms_id();
     Ciphertext ct(*ctx->context, parms_id);
     ct.resize(*ctx->context, parms_id, dim);
-    const auto &q = ctx->context->first_context_data()->parms().coeff_modulus();
-    const std::size_t len = ctx->k_data * ctx->n;
+    const auto &q = cd->parms().coeff_modulus();
+    const std::size_t len = k * ctx->n;
     for (std::size_t c = 0; c < dim; ++c) {
-        for (std::size_t i = 0; i < ctx->k_data; ++i) {
+        for (std::size_t i = 0; i < k; ++i) {
             for (std::size_t j = 0; j < ctx->n; ++j) {
                 require(raw[c * len + i * ctx->n + j] < q[i].value(), "ciphertext residue >= q_i");
             }
@@ -73,10 +82,13 @@ Ciphertext import_ct(SealCtx *ctx, const uint64_t *raw, std::size_t dim) {
     return ct;
 }
 
+Ciphertext import_ct(SealCtx *ctx, const uint64_t *raw, std::size_t dim) {
+    return import_ct_at(ctx, raw, dim, ctx->k_data);
+}
+
 void export_ct(SealCtx *ctx, const Ciphertext &ct, uint64_t *out) {
-    require(ct.parms_id() == ctx->context->first_parms_id(), "ciphertext not at data level");
     require(!ct.is_ntt_form(), "BFV ciphertext unexpectedly in NTT form");
-    const std::size_t len = ctx->k_data * ctx->n;
+    const std::size_t len = ct.coeff_modulus_size() * ctx->n;
     for (std::size_t c = 0; c < ct.size(); ++c) {
         std::memcpy(out + c * len, ct.data(c), len * sizeof(uint64_t));
     }
@@ -214,6 +226,71 @@ int seal_multiply(SealCtx *ctx, const uint64_t *a, const uint64_t *b, int relin,
             ev.relinearize_inplace(prod, *ctx->rk);
         }
         export_ct(ctx, prod, out);
+    });
+}
+
+int seal_decrypt_at(SealCtx *ctx, const uint64_t *ct_raw, size_t dim, size_t k, uint64_t *m_out) {
+    return guarded(ctx, [&] {
+        require(ctx->sk != nullptr, "no secret key");
+        Ciphertext ct = import_ct_at(ctx, ct_raw, dim, k);
+        Decryptor dec(*ctx->context, *ctx->sk);
+        Plaintext pt;
+        dec.decrypt(ct, pt);
+        for (std::size_t j = 0; j < ctx->n; ++j) m_out[j] = j < pt.coeff_count() ? pt[j] : 0;
+    });
+}
+
+int seal_noise_budget_at(SealCtx *ctx, const uint64_t *ct_raw, size_t dim, size_t k) {
+    int budget = -1;
+    int rc = guarded(ctx, [&] {
+        require(ctx->sk != nullptr, "no secret key");
+        Ciphertext ct = import_ct_at(ctx, ct_raw, dim, k);
+        Decryptor dec(*ctx->context, *ctx->sk);
+        budget = dec.invariant_noise_budget(ct);
+    });
+    return rc == 0 ? budget : rc;
+}
+
+int seal_mod_switch_to_next(SealCtx *ctx, const uint64_t *ct_raw, size_t dim, size_t k, uint64_t *out) {
+    return guarded(ctx, [&] {
+        Ciphertext ct = import_ct_at(ctx, ct_raw, dim, k);
+        Evaluator ev(*ctx->context);
+        ev.mod_switch_to_next_inplace(ct);
+        require(ct.coeff_modulus_size() == k - 1, "mod switch did not drop exactly one prime");
+        export_ct(ctx, ct, out);
+    });
+}
+
+int seal_bfv_default_primes(uint32_t n, uint64_t *out, size_t cap, size_t *len) {
+    try {
+        auto q = CoeffModulus::BFVDefault(n);
+        if (q.size() > cap) return -1;
+        for (std::size_t i = 0; i < q.size(); ++i) out[i] = q[i].value();
+        *len = q.size();
+        return 0;
+    } catch (...) {
+        return -2;
+    }
+}
+
+int seal_batch_encode(SealCtx *ctx, const uint64_t *slots, uint64_t *poly_out) {
+    return guarded(ctx, [&] {
+        BatchEncoder enc(*ctx->context);
+        std::vector<uint64_t> v(slots, slots + ctx->n);
+        Plaintext pt;
+        enc.encode(v, pt);
+        for (std::size_t j = 0; j < ctx->n; ++j) poly_out[j] = j < pt.coeff_count() ? pt[j] : 0;
+    });
+}
+
+int seal_batch_decode(SealCtx *ctx, const uint64_t *poly, uint64_t *slots_out) {
+    return guarded(ctx, [&] {
+        BatchEncoder enc(*ctx->context);
+        Plaintext pt(ctx->n);
+        for (std::size_t j = 0; j < ctx->n; ++j) pt[j] = poly[j];
+        std::vector<uint64_t> v;
+        enc.decode(pt, v);
+        std::copy(v.begin(), v.end(), slots_out);
     });
 }
 
