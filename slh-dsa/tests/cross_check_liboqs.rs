@@ -195,20 +195,22 @@ where
 }
 
 // ===========================================================================
-// Tests for 6 fast variants × 2 directions = 12 tests.
+// 12 변종 × 2 방향 = 24 tests. `s` 변종은 서명이 느려 debug 빌드에선 ignore (release 에선 실행).
 // ===========================================================================
 
 macro_rules! interop_pair {
-    ($mod_name:ident, $hash:ty, $param:ty, $alg:expr) => {
+    ($mod_name:ident, $hash:ty, $param:ty, $alg:expr $(, #[$attr:meta])?) => {
         mod $mod_name {
             use super::*;
 
             #[test]
+            $(#[$attr])?
             fn ours_to_liboqs() {
                 super::ours_to_liboqs::<$hash, $param>($alg);
             }
 
             #[test]
+            $(#[$attr])?
             fn liboqs_to_ours() {
                 super::liboqs_to_ours::<$hash, $param>($alg);
             }
@@ -222,3 +224,11 @@ interop_pair!(shake_256f, ShakeHash<32>, SlhDsaShake256f, "SLH_DSA_PURE_SHAKE_25
 interop_pair!(sha2_128f,  Sha2Hash<16>,  SlhDsaSha2_128f,  "SLH_DSA_PURE_SHA2_128F");
 interop_pair!(sha2_192f,  Sha2Hash<24>,  SlhDsaSha2_192f,  "SLH_DSA_PURE_SHA2_192F");
 interop_pair!(sha2_256f,  Sha2Hash<32>,  SlhDsaSha2_256f,  "SLH_DSA_PURE_SHA2_256F");
+
+// `s` 변종 (2026-11-10 추가 — 이전엔 외부 oracle 은 ACVP 뿐).
+interop_pair!(shake_128s, ShakeHash<16>, SlhDsaShake128s, "SLH_DSA_PURE_SHAKE_128S", #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(shake_192s, ShakeHash<24>, SlhDsaShake192s, "SLH_DSA_PURE_SHAKE_192S", #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(shake_256s, ShakeHash<32>, SlhDsaShake256s, "SLH_DSA_PURE_SHAKE_256S", #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(sha2_128s,  Sha2Hash<16>,  SlhDsaSha2_128s,  "SLH_DSA_PURE_SHA2_128S",  #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(sha2_192s,  Sha2Hash<24>,  SlhDsaSha2_192s,  "SLH_DSA_PURE_SHA2_192S",  #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(sha2_256s,  Sha2Hash<32>,  SlhDsaSha2_256s,  "SLH_DSA_PURE_SHA2_256S",  #[cfg_attr(debug_assertions, ignore)]);
