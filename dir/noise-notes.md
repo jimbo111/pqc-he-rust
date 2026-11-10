@@ -147,7 +147,9 @@ SEAL 대조 (`cross_check_seal.rs` 시나리오 6, 다른 seed): fresh SEAL 150 
 1. 필요한 곱셈 depth d 와 평문 modulus t 를 정한다 (batching 이면 t 소수, t ≡ 1 mod 2N).
 2. §2 식으로 필요한 log q 를 어림 → 보안 표 (HE Standard, 결정 B11 이후 `security_level()`) 로 최소 N 결정.
 3. ~~lifted 경로 제약~~ — HPS (Task 9) 이후 HomMul·decrypt, 2026-11-10 이후 Δ·noise budget 까지 Q 크기 제약 없음.
-   남은 제약: 각 소수 < 2^62, Q 의 소수 ≤ 16 개 (`BaseConverter::MAX_FROM`). n = 8192 / 218 bit (§3.4) 동작.
+   남은 제약: 각 소수 < 2^62, Q 의 소수 ≤ 64 개 (`BaseConverter::MAX_FROM`). n = 8192 / 16384 / 32768 (SEAL
+   `BFVDefault`, data level 174 / 389 / 825 bit) 모두 SEAL 과 budget 일치 — fresh 150 / 364 / 800, 곱셈+relin 후
+   122 / 335 / 769.
 4. `invariant_noise_budget` 로 실측 — fresh / 각 곱셈 후 budget 이 0 에 닿기 전에 회로가 끝나는지.
 5. 여유가 모자라면: RNS 변종은 relin 이 거의 공짜이므로 t / N / Q 를 조정. single-prime 은 relin base 를 줄이거나
    (§3.2). 다음 레벨로 mod switch 하는 위치도 조정 가능 (top-level relin key 가 하위 level 에서도 동작).

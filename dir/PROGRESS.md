@@ -687,9 +687,13 @@ HPS 이후에도 `RnsBasis` 의 u128 Q (Δ 계산, noise budget) 때문에 **n =
   sign (자체 검증 포함): SHAKE-128f 80 → 36 ms, 256f 247 → 124, 128s 1260 → 717. sha3 와 byte 동일 (입력 0..700 B,
   출력 ≤ 300 B), ACVP·liboqs 24/24 유지, dudect |t| 1.4. 상태 zeroize (R-14 개선 — sha3 hasher 는 안 지웠음).
 
+### 후속 — n = 32768
+- `6eec3b1` `BaseConverter` 한도 16 → 64 (15 항마다 reduce). SEAL `BFVDefault(32768)` (16 prime, data level 825 bit):
+  양방향, budget 800/800 · 769/769. **HE Standard 128-bit 표의 n 전 범위 (1024–32768) 동작**. SEAL 11/11.
+
 ### Next
 1. 4-way Keccak (SIMD) — 남은 비용은 permutation 자체.
-2. n = 32768 (`BFVDefault` 16 prime — HPS 보조 basis 가 16 소수 한도를 넘을 수 있어 `MAX_FROM` 확장 필요).
+2. (완료) n = 32768 (`BFVDefault` 16 prime — HPS 보조 basis 가 16 소수 한도를 넘을 수 있어 `MAX_FROM` 확장 필요).
 3. 장시간 fuzz.
 
 ---
