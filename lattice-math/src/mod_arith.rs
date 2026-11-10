@@ -17,16 +17,21 @@
 //!   intrinsic 없음), 분기를 코드에 쓰지 않는 것까지가 범위.
 //! - `pow` / `inv` 는 공개값 (ψ, N, CRT 상수) 전용 — variable-time.
 
-/// `x ≥ y` 이면 all-ones, 아니면 0 (분기 없음).
+/// `cond` 이면 all-ones, 아니면 0 — **optimizer 에 불투명한** mask.
+///
+/// `x − (q & mask)` 같은 mask 산술도 LLVM 은 "select" 로 인식해 x86 에서 **조건 분기 (`jb`)** 로 바꿀 수 있다
+/// (실측: NTT 최종 보정 loop, `add/sub/neg` — dudect |t| ≈ 180–230, `tests/ct_smoke.rs`). mask 를
+/// `core::hint::black_box` 로 통과시키면 컴파일러가 조건을 다시 볼 수 없어 분기로 되돌리지 못한다
+/// (`subtle` crate 와 같은 기법; best-effort — 언어 수준 CT 보장은 아님).
 #[inline(always)]
-const fn ge_mask(x: u64, y: u64) -> u64 {
-    ((x >= y) as u64).wrapping_neg()
+pub fn ct_mask(cond: bool) -> u64 {
+    core::hint::black_box((cond as u64).wrapping_neg())
 }
 
-/// `[0, 2q)` → `[0, q)` 보정 1 회 (branchless).
+/// `[0, 2q)` → `[0, q)` 보정 1 회 (branchless, [`ct_mask`]).
 #[inline(always)]
-const fn csub(x: u64, q: u64) -> u64 {
-    x.wrapping_sub(q & ge_mask(x, q))
+fn csub(x: u64, q: u64) -> u64 {
+    x.wrapping_sub(q & ct_mask(x >= q))
 }
 
 /// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q) (lazy 변종 제외).
@@ -80,7 +85,7 @@ impl Modulus {
     /// `a - b mod q`. 입력은 [0, q) 범위 가정. branchless.
     #[inline]
     pub fn sub(&self, a: u64, b: u64) -> u64 {
-        a.wrapping_sub(b).wrapping_add(self.q & ((a < b) as u64).wrapping_neg())
+        a.wrapping_sub(b).wrapping_add(self.q & ct_mask(a < b))
     }
 
     /// `a * b mod q` — 임의의 u64 입력 허용 (Barrett, [`Self::reduce_u128`]).
@@ -145,7 +150,7 @@ impl Modulus {
     /// `-a mod q` (a ∈ [0, q)). branchless.
     #[inline]
     pub fn neg(&self, a: u64) -> u64 {
-        (self.q - a) & ((a != 0) as u64).wrapping_neg()
+        (self.q - a) & ct_mask(a != 0)
     }
 }
 

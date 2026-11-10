@@ -26,7 +26,7 @@ pub use uniform::sample_uniform_poly;
 pub fn signed_to_mod(x: i64, q: u64) -> u64 {
     debug_assert!(x.unsigned_abs() < q);
     let v = (x as u64).wrapping_add(q); // x < 0 → q − |x|; x ≥ 0 → q + x (≥ q)
-    let ge = ((v >= q) as u64).wrapping_neg(); // all-ones mask if v ≥ q
+    let ge = crate::mod_arith::ct_mask(v >= q); // all-ones mask if v ≥ q (optimizer 에 불투명)
     v.wrapping_sub(q & ge)
 }
 

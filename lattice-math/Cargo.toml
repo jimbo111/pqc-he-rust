@@ -13,3 +13,4 @@ rand_core = { workspace = true }
 
 [dev-dependencies]
 rand_chacha = { workspace = true }
+cross-test-harness = { path = "../cross-test-harness" }
