@@ -16,6 +16,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+cc = "1"
 # 공통 의존 — 각 crate 가 `workspace = true` 로 inherit.
 zeroize = { version = "1.8", features = ["derive"] }
 subtle = "2.5"

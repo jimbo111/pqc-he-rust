@@ -5,19 +5,22 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "BFV homomorphic encryption — single-prime + multi-prime RNS (lifted-CRT HomMul; HPS auxiliary basis 미구현). SEAL 4.3.2 cross-check shim 은 stub."
+description = "BFV homomorphic encryption — single-prime + multi-prime RNS (HPS HomMul, special-prime relin), SEAL 4.3.2 cross-check (feature seal-interop)."
 
 [features]
 default = []
-# SEAL 4.3.2 black-box equivalence cross-check — **현재 stub**.
-# build.rs 없음 → c_shims/seal_shim.cpp 는 컴파일되지 않으며, shim 의 모든 함수도 NOT_IMPLEMENTED.
-# 활성화 절차는 tests/cross_check_seal.rs + dir/cross-test-harness.md §3 참조.
-seal-interop = []
+# SEAL 4.3.2 black-box cross-check (REVIEW R-23). build.rs 가 env SEAL_PREFIX (SEAL install prefix) 의
+# c_shims/seal_shim.cpp 를 cc 로 컴파일하고 libseal-4.3 를 static link → cfg(seal_linked).
+# SEAL_PREFIX 가 없으면 경고만 내고 shim 없이 빌드 (테스트는 활성화 안내만 출력).
+seal-interop = ["dep:cc"]
 
 [dependencies]
 lattice-math = { path = "../lattice-math" }
 zeroize = { workspace = true }
 rand_core = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true, optional = true }
 
 [dev-dependencies]
 rand_chacha = { workspace = true }
