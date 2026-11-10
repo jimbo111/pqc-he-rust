@@ -40,9 +40,10 @@ use super::params::RnsBfvParams;
 
 extern crate alloc;
 
-/// RNS relinearization key — `k` 개의 `(b_i, a_i)`, 각 성분은 `q_0..q_{k−1}, P` 위의 NTT 도메인 residue.
+/// Special-prime key-switching key `s_from → s` — `k` 개의 `(b_i, a_i)`, 각 성분은 `q_0..q_{k−1}, P` 위의
+/// NTT 도메인 residue. relin (`s_from = s²`) 과 Galois 회전 (`s_from = s(X^g)`, [`super::galois`]) 이 공유.
 #[derive(Clone, Debug)]
-pub struct RnsRelinKey {
+pub struct KeySwitchKey {
     /// 특수 소수 P.
     pub special_prime: u64,
     special_ntt: NttTables,
@@ -51,6 +52,9 @@ pub struct RnsRelinKey {
     /// `keys[i] = (b_i, a_i)`; residues 순서 `[q_0, …, q_{k−1}, P]`.
     pub keys: Vec<(RnsPoly, RnsPoly)>,
 }
+
+/// RNS relinearization key (`s² → s`).
+pub type RnsRelinKey = KeySwitchKey;
 
 /// `2^61` 아래에서 가장 큰 `≡ 1 mod 2N` 소수 중 `q_primes` 에 없는 것.
 fn choose_special_prime(n: usize, q_primes: &[u64]) -> u64 {
@@ -65,8 +69,22 @@ fn choose_special_prime(n: usize, q_primes: &[u64]) -> u64 {
     }
 }
 
-/// Relin key 생성 (top-level `params`).
-pub fn keygen_relin<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey) -> RnsRelinKey {
+/// `sk` 의 signed 계수 (|s_j| ≤ 1) — q_0 residue 에서 복원. secret → `Zeroizing`.
+pub(crate) fn secret_signed(params: &RnsBfvParams, sk: &RnsSecretKey) -> Zeroizing<Vec<i64>> {
+    let q0 = params.basis.primes[0];
+    Zeroizing::new(
+        sk.s_coeff.residues[0].iter().map(|&c| if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 }).collect(),
+    )
+}
+
+/// Key-switching key 생성. `from_qp` = 바꿀 대상 비밀 `s_from` 의 QP 위 NTT residue (`[q_0..q_{k−1}, P]`)
+/// 를 만드는 함수 — `s` 의 QP NTT residue 를 받는다.
+pub(crate) fn keyswitch_keygen<R: RngCore>(
+    rng: &mut R,
+    params: &RnsBfvParams,
+    sk: &RnsSecretKey,
+    from_qp: impl FnOnce(&[Modulus], &[&NttTables], &[Vec<u64>]) -> Zeroizing<Vec<Vec<u64>>>,
+) -> KeySwitchKey {
     let n = params.n;
     let k = params.k();
     let q_primes = params.basis.primes.clone();
@@ -79,11 +97,6 @@ pub fn keygen_relin<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecr
     let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([p_mod]).collect();
     let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([&special_ntt]).collect();
 
-    // s (signed, |s_j| ≤ 1) 를 q_0 residue 에서 복원 → QP 각 modulus 로. 모두 secret → Zeroizing.
-    let q0 = q_primes[0];
-    let s_signed: Zeroizing<Vec<i64>> = Zeroizing::new(
-        sk.s_coeff.residues[0].iter().map(|&c| if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 }).collect(),
-    );
     let to_qp_ntt = |x: &[i64]| -> Zeroizing<Vec<Vec<u64>>> {
         let mut out = Zeroizing::new(Vec::with_capacity(k + 1));
         for (m, tab) in moduli.iter().zip(&tables) {
@@ -93,10 +106,8 @@ pub fn keygen_relin<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecr
         }
         out
     };
-    let s_qp = to_qp_ntt(&s_signed);
-    let s2_qp: Zeroizing<Vec<Vec<u64>>> = Zeroizing::new(
-        s_qp.iter().zip(&moduli).map(|(r, m)| r.iter().map(|&x| m.mul(x, x)).collect()).collect(),
-    );
+    let s_qp = to_qp_ntt(&secret_signed(params, sk));
+    let target = from_qp(&moduli, &tables, &s_qp);
 
     let keys = (0..k)
         .map(|i| {
@@ -112,7 +123,7 @@ pub fn keygen_relin<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecr
                 let b_l: Vec<u64> = (0..n)
                     .map(|j| {
                         let v = m.add(m.neg(m.mul(a_l[j], s_qp[l][j])), e_qp[l][j]);
-                        if l == i { m.add(v, m.mul(p_mod_ql, s2_qp[l][j])) } else { v }
+                        if l == i { m.add(v, m.mul(p_mod_ql, target[l][j])) } else { v }
                     })
                     .collect();
                 b.push(b_l);
@@ -122,33 +133,40 @@ pub fn keygen_relin<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecr
         })
         .collect();
 
-    RnsRelinKey { special_prime: p, special_ntt, q_primes, keys }
+    KeySwitchKey { special_prime: p, special_ntt, q_primes, keys }
 }
 
-/// 3 성분 → 2 성분. `params` 는 키 생성 level 또는 그 하위 level (`next_level_params` 로 만든 것).
-pub fn relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinKey) -> RnsCiphertext {
-    assert_eq!(ct.dim(), 3, "relinearize expects 3-component input");
+/// Relin key 생성 (top-level `params`) — `s² → s`.
+pub fn keygen_relin<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey) -> RnsRelinKey {
+    keyswitch_keygen(rng, params, sk, |moduli, _, s_qp| {
+        Zeroizing::new(s_qp.iter().zip(moduli).map(|(r, m)| r.iter().map(|&x| m.mul(x, x)).collect()).collect())
+    })
+}
+
+/// Key switching: NTT 도메인 다항식 `c` (s_from 의 계수) → `(δ_b, δ_a)` with `δ_b + δ_a·s ≈ c·s_from`.
+/// `params` 는 키 생성 level 또는 그 하위 level.
+pub(crate) fn key_switch(params: &RnsBfvParams, c_ntt: &RnsPoly, key: &KeySwitchKey) -> (RnsPoly, RnsPoly) {
     let n = params.n;
     let l = params.k();
-    assert!(l <= rk.keys.len(), "ciphertext level above the relin key level");
-    assert_eq!(&rk.q_primes[..l], &params.basis.primes[..], "relin key was made for a different basis");
-    let p = rk.special_prime;
+    assert!(l <= key.keys.len(), "ciphertext level above the key-switching key level");
+    assert_eq!(&key.q_primes[..l], &params.basis.primes[..], "key was made for a different basis");
+    let p = key.special_prime;
     let p_mod = Modulus::new(p);
-    let k_key = rk.keys.len();
+    let k_key = key.keys.len();
 
     // 대상 modulus: q_0..q_{l−1}, P. 키 residue index: j (<l) 그대로, P 는 k_key.
     let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([p_mod]).collect();
-    let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([&rk.special_ntt]).collect();
+    let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([&key.special_ntt]).collect();
     let key_index = |j: usize| if j < l { j } else { k_key };
 
-    // d_i = [c2]_{q_i} (계수 도메인).
-    let mut c2 = ct.components[2].clone();
-    c2.ntt_inverse_assign(&params.ntt_tables);
+    // d_i = [c]_{q_i} (계수 도메인).
+    let mut c = c_ntt.clone();
+    c.ntt_inverse_assign(&params.ntt_tables);
 
     let mut acc_b = vec![vec![0u64; n]; l + 1];
     let mut acc_a = vec![vec![0u64; n]; l + 1];
-    for (i, d_i) in c2.residues.iter().enumerate() {
-        let (key_b, key_a) = &rk.keys[i];
+    for (i, d_i) in c.residues.iter().enumerate() {
+        let (key_b, key_a) = &key.keys[i];
         for (j, (m, tab)) in moduli.iter().zip(&tables).enumerate() {
             // d_i < q_i: 작은 정수 → modulus j 로 reduce 후 NTT.
             let mut d = Vec::with_capacity(n);
@@ -166,7 +184,7 @@ pub fn relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinKey) 
     let p_inv: Vec<u64> = params.basis.moduli.iter().map(|m| m.inv(p % m.q)).collect();
     let mod_down = |mut acc: Vec<Vec<u64>>| -> Vec<Vec<u64>> {
         let mut x_p = acc.pop().expect("P residue");
-        ntt_inverse(&mut x_p, &rk.special_ntt);
+        ntt_inverse(&mut x_p, &key.special_ntt);
         acc.iter_mut()
             .enumerate()
             .map(|(j, x_j)| {
@@ -179,9 +197,13 @@ pub fn relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinKey) 
             })
             .collect()
     };
-    let delta_b = RnsPoly { residues: mod_down(acc_b) };
-    let delta_a = RnsPoly { residues: mod_down(acc_a) };
+    (RnsPoly { residues: mod_down(acc_b) }, RnsPoly { residues: mod_down(acc_a) })
+}
 
+/// 3 성분 → 2 성분. `params` 는 키 생성 level 또는 그 하위 level (`next_level_params` 로 만든 것).
+pub fn relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinKey) -> RnsCiphertext {
+    assert_eq!(ct.dim(), 3, "relinearize expects 3-component input");
+    let (delta_b, delta_a) = key_switch(params, &ct.components[2], rk);
     let mut c0 = ct.components[0].clone();
     let mut c1 = ct.components[1].clone();
     c0.add_assign(&delta_b, &params.basis);
