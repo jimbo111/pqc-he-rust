@@ -415,6 +415,14 @@ mod live {
         large_n_against_seal(16384, 9);
     }
 
+    /// n = 32768, `BFVDefault(32768)` — 16 prime (881 bit), data level 15 prime. HPS 보조 basis 도 ~16 prime
+    /// → 이전 `BaseConverter` 한도 16 을 넘는다 (2026-11-10 64 로 확장). 느려서 debug 에선 ignore.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore)]
+    fn scenario6c_n32768_bfv_default() {
+        large_n_against_seal(32768, 16);
+    }
+
     fn large_n_against_seal(n: usize, total_primes: usize) {
         let primes = bfv_default_primes(n);
         assert_eq!(primes.len(), total_primes);

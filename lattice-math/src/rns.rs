@@ -249,12 +249,14 @@ pub struct BaseConverter {
 }
 
 impl BaseConverter {
-    /// 원본 basis 의 최대 원소 수 — `Σ_i y_i·(A/a_i mod b_j)` 를 u128 에 지연 누적 (각 항 < 2^124).
-    pub const MAX_FROM: usize = 16;
+    /// 원본 basis 의 최대 원소 수. `Σ_i y_i·(A/a_i mod b_j)` 는 u128 에 지연 누적하되 (각 항 < 2^124)
+    /// 15 항마다 한 번 reduce 해 overflow 를 막는다 — 이전 한도 16 (n = 32768 의 `BFVDefault` 16 prime + HPS 보조
+    /// basis 를 못 담음) 을 64 로 (2026-11-10). f64 보정 오차 `k·2^-52` 는 k = 64 에서도 무시 가능.
+    pub const MAX_FROM: usize = 64;
 
     /// `from` (pairwise coprime) → `to`. 각 원소 `2 ≤ m < 2^62`.
     pub fn new(from: &[u64], to: &[u64]) -> Self {
-        assert!(!from.is_empty() && from.len() <= Self::MAX_FROM, "BaseConverter: 1..=16 source moduli");
+        assert!(!from.is_empty() && from.len() <= Self::MAX_FROM, "BaseConverter: 1..=64 source moduli");
         let from_m: Vec<Modulus> = from.iter().map(|&a| Modulus::new(a)).collect();
         let to_m: Vec<Modulus> = to.iter().map(|&b| Modulus::new(b)).collect();
         // (A/a_i) mod a_i 의 역원 — 없으면 (a 들이 coprime 이 아님) inv 가 panic.
@@ -313,8 +315,12 @@ impl BaseConverter {
             for (j, mb) in self.to.iter().enumerate() {
                 let row = &self.a_hat_mod_b[j];
                 let mut acc: u128 = 0;
-                for i in 0..k {
-                    acc += y[i] as u128 * row[i] as u128;
+                for (i, (&yi, &ri)) in y[..k].iter().zip(row).enumerate() {
+                    acc += yi as u128 * ri as u128;
+                    // 항 < 2^124 → 15 항 + 직전 나머지 (< 2^62) < 2^128.
+                    if i % 15 == 14 {
+                        acc = mb.reduce_u128(acc) as u128;
+                    }
                 }
                 let s = mb.reduce_u128(acc);
                 output[j].as_mut()[c] = mb.sub(s, mb.mul(v, self.a_mod_b[j]));
@@ -527,5 +533,29 @@ mod tests {
             assert_eq!(b.centered_abs_bits(&b.to_rns(x)), 128 - c.leading_zeros(), "x={x}");
         }
         assert_eq!(b.q_bits(), 128 - q.leading_zeros());
+    }
+
+    /// 40 개 (> 이전 한도 16) 원본 소수 — 주기적 reduce 경로 포함, 작은 centered 값이 정확히 옮겨지는지.
+    #[test]
+    fn base_converter_with_many_source_moduli() {
+        let mut from = Vec::new();
+        let mut p = (1u64 << 61) - 1;
+        while from.len() < 40 {
+            if crate::primes::is_prime_u64(p) {
+                from.push(p);
+            }
+            p -= 2;
+        }
+        let to = [0xFFFFEE001u64, 65537];
+        let conv = BaseConverter::new(&from, &to);
+        let xs: [i128; 5] = [0, 1, -1, 987_654_321_987, -(1i128 << 120)];
+        let input: Vec<Vec<u64>> = from.iter().map(|&q| xs.iter().map(|&x| x.rem_euclid(q as i128) as u64).collect()).collect();
+        let mut out = vec![vec![0u64; xs.len()]; to.len()];
+        conv.convert(&input, &mut out);
+        for (c, &x) in xs.iter().enumerate() {
+            for (j, &b) in to.iter().enumerate() {
+                assert_eq!(out[j][c] as i128, x.rem_euclid(b as i128), "x={x} b={b}");
+            }
+        }
     }
 }
