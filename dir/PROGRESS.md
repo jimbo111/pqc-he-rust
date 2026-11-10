@@ -674,10 +674,18 @@ HPS 이후에도 `RnsBasis` 의 u128 Q (Δ 계산, noise budget) 때문에 **n =
   벡터를 우리가 decode 하면 순서가 섞였다. 행렬 배치를 추가해 해결 (raw 는 하위 호환으로 유지).
 - f64 로 noise budget 을 구하면 잡음이 작을 때 상쇄 오차로 틀린다 — 정확한 Garner 재구성을 택한 이유.
 
+### 후속 — Galois 회전 + n = 16384
+- `2786767` relin 의 key switching 을 `KeySwitchKey` 로 일반화 (relin = s² → s). `8a2532e` Galois 회전
+  (`σ_g` 후 `s(X^g) → s` key switch; SEAL 과 같은 Galois 원소 규칙). 회전당 ≤ 1 bit.
+- `193f3bd` SEAL 시나리오 7: step 1, 7, −2, 열 교환 — 양방향 복호 일치. budget 우리 48 / SEAL 46 (fresh 49):
+  우리 special prime 61 bit vs SEAL 의 37-bit 마지막 prime → key-switch 잡음이 더 작다 (N16).
+- `5944a8f` n = 16384 (`BFVDefault`, data level 389 bit, HPS 보조 8 prime): 양방향, budget 364/364 · 335/335.
+- SEAL 10/10, 테스트 281 (default) / 286 / 296 (+ SEAL).
+
 ### Next
-1. Galois 회전 키 (`X → X^{3^k}` key switching — special prime 기반 relin 과 같은 틀) → SEAL `rotate_rows` 대조.
-2. n = 16384 (9 prime, 438 bit) — `BaseConverter` ≤ 16 소수 안.
-3. SHAKE 성능 (Keccak x4).
+1. SHAKE 성능 (Keccak x4).
+2. n = 32768 (`BFVDefault` 16 prime — HPS 보조 basis 가 16 소수 한도를 넘을 수 있어 `MAX_FROM` 확장 필요).
+3. 장시간 fuzz.
 
 ---
 
@@ -688,7 +696,7 @@ HPS 이후에도 `RnsBasis` 의 u128 Q (Δ 계산, noise budget) 때문에 **n =
 | 총 Task 수 | 11 |
 | 완료 Phase 수 | Track 1: 0–12 · Track 2: 1–12 + RNS infra |
 | 실 코드 라인 (Rust + shim) | ~10,700 |
-| 테스트 | **279 pass** (release, default) / **284** 모든 feature / **291** + SEAL (+11 `#[ignore]`: s 변종 6, timing 5) |
+| 테스트 | **281 pass** (release, default) / **286** 모든 feature / **296** + SEAL (+11 `#[ignore]`: s 변종 6, timing 5) |
 | 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
 | 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **1** (SEAL 4.3.2) |
 | REVIEW-2026-11 | 37 건 전부 처리, 결정 전부 확정 |

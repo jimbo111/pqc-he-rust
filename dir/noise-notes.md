@@ -41,6 +41,7 @@ SEAL `Decryptor::invariant_noise_budget` 와 같은 정의 → SEAL cross-check 
 | **HomMul** (tensor + `t/q` scale) | `≈ t·(1 + ‖s‖₁)·(‖v₁‖ + ‖v₂‖)` + 반올림 `≈ t·‖s‖₁²` | ≈ `log₂(t·(h+1)·2)` — h=64, t=2 이면 ≈ 8 |
 | **Relin** (single-prime, base 2^w) | `Σᵢ dᵢ·eᵢ`, `‖dᵢ‖∞ < 2^w` → 전형 `≈ √N·2^w·η·√k` | 첫 곱셈 직후엔 이것이 지배적 — w 를 줄이면 회복 (§3.2) |
 | **Relin** (RNS, special prime P) | `(Σᵢ dᵢ·eᵢ)/P + 반올림 ½·(1 + ‖s‖₁)` (`dᵢ < qᵢ`) | **≤ 1** — P ≈ 2^61 이 key-switch 잡음을 지운다 (§3.3) |
+| **Galois 회전** (같은 key switching) | 위와 같음 (σ_g 는 잡음 크기를 보존) | **≤ 1** (SEAL 4.3.2 은 37-bit special prime 이라 ≈ 3 — 실측 49 → 46 vs 우리 49 → 48) |
 | **Mod switch** (q_ℓ 제거) | `v·Q'/Q + (반올림 ≤ ½)·(1 + ‖s‖₁)` | ≈ `log₂ q_ℓ` 만큼 budget 감소 (q 가 줄어드니 당연), 반올림 항은 무시 가능 |
 
 곱셈 1 회당 소모가 `log₂(t·h)` 수준이라는 것이 핵심: **depth d 회로에는 대략**
