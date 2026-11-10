@@ -2,7 +2,8 @@
 
 > KCMVP 검증대상 **외** PQC + 고급 암호 R&D. `/crypto-module` 본체와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
 
-**현재 단계 (2026-11-09 Task 9):** 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**, 외부 코드 빌드 권한 대기). 아래 표는 **코드 기준**.
+**현재 단계 (2026-11-10 Task 10):** Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정.
+이전 (2026-11-09 Task 9): 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**, 외부 코드 빌드 권한 대기). 아래 표는 **코드 기준**.
 
 ---
 
@@ -11,7 +12,7 @@
 | Track | Scope | 상태 | Plan |
 |---|---|:---:|---|
 | **1** | SLH-DSA / SPHINCS+ (FIPS 205) — 12 param sets | ✅ 12 변종 ACVP (sigGen hedged+ctx, sigVer) · fast 6 liboqs · 타입 API | [`track-1-slh-dsa.md`](./track-1-slh-dsa.md) |
-| **2** | lattice-math foundation + BFV homomorphic encryption | 🟡 HPS + RNS relin ✅ — SEAL shim 대기 (B2) | [`track-2-lattice-bfv.md`](./track-2-lattice-bfv.md) |
+| **2** | lattice-math foundation + BFV homomorphic encryption | ✅ HPS + RNS relin + **SEAL 4.3.2 양방향 cross-check** | [`track-2-lattice-bfv.md`](./track-2-lattice-bfv.md) |
 | **infra** | Cross-test harness (liboqs / SEAL / OpenFHE / ACVP) | 🟡 ACVP + liboqs 활성 · SEAL stub · OpenFHE 미착수 · CI 최소 (unit + ACVP) | [`cross-test-harness.md`](./cross-test-harness.md) |
 
 상태 마커: 📐 계획 / 🚧 진행중 / ✅ 완료 / ❌ 보류
@@ -51,7 +52,7 @@
 | 7 | HomAdd + HomMul | ✅ 2026-05-10 lifted i128 · **2026-11-09 `f5137a0` HPS** (보조 basis NTT tensor + exact scale-and-round, Q 무제한, 이전 구현과 bit-exact). n=4096 single-prime 110 → 2.6 ms, SEAL-scale 6.8 ms. noise budget + `toy_n1024_q50` (uniform depth 3) |
 | 8 | Relinearization | ✅ 2026-05-10 single-prime base-2^w · **2026-11-09 `966d093` RNS special-prime hybrid key switching** (비용 ≤ 1 bit, mod switch 후에도 top-level key 사용) |
 | 9 | CRT batching encoder (SIMD slot multiply) | ✅ 2026-05-10 · 2026-11-09 `rns_bfv` + SEAL 파라미터에서 slot 별 곱 테스트 |
-| 10 | SEAL 4.3.2 cross-check | 🔴 **stub** — 우리 쪽 준비 완료 (HPS, relin, mod switch, noise budget). SEAL clone·build 권한 대기 (결정 B2) |
+| 10 | SEAL 4.3.2 cross-check | ✅ 2026-11-10 `b0b79d3` — C++ shim + `build.rs` (`SEAL_PREFIX`). 5 test: 양방향 복호, 우리 HomAdd/HPS HomMul/relin → SEAL, SEAL multiply(+relin) → 우리, 음성 대조. noise budget SEAL 과 일치 (49/49, 곱셈 후 21/21) |
 | 11 | Perf benchmark (std::time, no Criterion dep) | ✅ 2026-11-09 — **n=4096 HomMul ≤ 10 ms 달성** (SEAL-scale 6.8 ms, single-prime 2.6 ms). 측정값은 REVIEW §7 |
 | 12 | Modulus switching (leveled circuits) | ✅ 2026-05-10 **RNS multi-prime 구현** — 2→1, 3→2→1 chain 검증. 2026-11-09 **RNS-native** 로 교체 (R-06): bound 없음, SEAL n=4096 3→2→1 ✅, 이전 구현과 bit-exact |
 | **추가** | **RNS BFV multi-prime infrastructure** | ✅ `rns_bfv` — keygen/encrypt/decrypt (RNS-native)/HomAdd/HomMul (HPS)/relin (special prime)/mod_switch/batching. `security_level()` (HE Standard). SEAL 파라미터 depth 2 (t = 65537) |

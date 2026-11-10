@@ -105,7 +105,9 @@ base 를 줄이면 relin key 와 relin 시간이 k 에 비례해 늘지만 depth
 **SEAL cross-check 주의 (결정 B2)**: SEAL 은 `BFVDefault(4096)` 의 마지막 prime 을 key-switching 용
 special prime 으로 따로 두고 **처음 2 개 prime (≈72 bit) 위에서 암호화**한다. SEAL 예제
 (`1_bfv_basics`, t = 1024, uniform ternary) 가 보고하는 fresh budget ≈ 55 bit 는 우리 2-prime uniform 49 bit
-(t = 2^16, 6 비트 더 큼) 와 정확히 같은 범위다. → 시나리오 1·2 는 우리 쪽도 **2-prime data level** 로 맞춰야
+(t = 2^16, 6 비트 더 큼) 와 정확히 같은 범위다. **2026-11-10 SEAL 4.3.2 live cross-check 로 확인**: 같은 암호문에
+SEAL `invariant_noise_budget` = 49 = 우리 값; 곱셈 1 회 후 우리 HPS 21 / SEAL 21, 우리 relin 후 21.
+→ 시나리오 1·2 는 우리 쪽도 **2-prime data level** 로 맞춰야
 암호문이 호환된다.
 
 **HomMul + RNS relin (HPS, special prime — Task 9)**, uniform, 상수 평문 3 의 반복 제곱 (`seal_scale.rs`

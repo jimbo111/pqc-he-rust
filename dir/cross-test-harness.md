@@ -108,6 +108,14 @@ Test 코드 패턴은 [`track-1-slh-dsa.md` Phase 11](./track-1-slh-dsa.md#phase
 
 ## 3. Microsoft SEAL (Track 2)
 
+> **2026-11-10 실제 구현 (`b0b79d3`) — 아래 원 계획과 다른 점**:
+> - SEAL C API (`SEAL_BUILD_SEAL_C`) 대신 **C++ API 를 직접** 쓰는 shim (`bfv/c_shims/seal_shim.{h,cpp}`).
+> - SEAL 빌드: `-DSEAL_BUILD_DEPS=OFF -DSEAL_USE_MSGSL=OFF -DSEAL_USE_ZLIB=OFF -DSEAL_USE_ZSTD=OFF -DBUILD_SHARED_LIBS=OFF
+>   -DCMAKE_POSITION_INDEPENDENT_CODE=ON` (네트워크 의존성 0, static). env 이름은 **`SEAL_PREFIX`** (install prefix).
+> - 교환 형식: data level (마지막 special prime 제외) 의 계수 도메인 RNS residue — SEAL BFV 암호문 내부 배치 그대로.
+> - 실행: `SEAL_PREFIX=<prefix> cargo test -p bfv --release --features seal-interop --test cross_check_seal` (5 test).
+>   CI job `seal-interop` 이 같은 절차.
+
 > **현 상태 (2026-09-15)**: `bfv/c_shims/seal_shim.{h,cpp}` 는 API 골격만 — `HAVE_SEAL` 분기 안의 4 함수(`seal_keypair_export / encrypt_raw / decrypt_raw / hom_mul_raw`)가 전부 `return -1` (NOT_IMPLEMENTED). `bfv/build.rs` 자체가 없어 shim 은 컴파일되지 않고, `cargo test -p bfv --features seal-interop` 은 placeholder test 1개만 돈다. 아래 §3.1–3.5 는 여전히 유효한 **활성화 계획**이며, 선행 조건은 HPS HomMul (SEAL-scale 파라미터에서 우리 HomMul 이 돌아야 시나리오 3/4 가능).
 
 ### 3.1 ⚠️ brew formula 한계

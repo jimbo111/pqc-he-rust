@@ -598,16 +598,50 @@ A2/A4/C1/C2 는 현행 유지로 표시. 테스트 268 (default) / 273 (모든 f
 
 ---
 
+## Task 10 — 사용자 결정 반영 + SEAL 4.3.2 live cross-check (2026-11-10)
+
+### What
+- 사용자 결정: 잠정 결정 전부 **확정**, B2 = **이 빌드 환경에서 SEAL 4.3.2 clone·build 허용**, B8 = **single-prime 유지**.
+- `b0b79d3` — SEAL v4.3.2 (static) + C++ shim + `bfv/build.rs` + 5 cross-check test. `623aca2` — CI job `seal-interop`.
+
+### Why
+Track 2 는 "외부 oracle ≥ 1" 원칙 (CONTRIBUTING.md) 을 충족하지 못한 유일한 Track 이었다.
+
+### How
+- SEAL 빌드 옵션: 선택 의존성 (GSL, zlib, zstd, HEXL) 을 모두 끄고 static + PIC — 네트워크 fetch 없음, 40 개 object.
+- 교환 형식: **data level 계수 도메인 RNS residue**. SEAL BFV 암호문의 내부 배치 그대로라 serialization (version-locked)
+  이 필요 없다. 비밀키는 SEAL 내부에서 key level NTT 형태라 shim 이 SEAL 의 `inverse_ntt_negacyclic_harvey` /
+  `ntt_negacyclic_harvey` 로 변환, 우리 sk 주입 시 ternary 계수를 special prime 까지 확장.
+- `build.rs`: `SEAL_PREFIX` 가 없으면 경고만 → feature 를 켠 clippy / MSRV 게이트가 SEAL 없는 머신에서도 통과.
+
+### Up to where
+- 5 test 녹색 (SEAL v4.3.2): SEAL keygen/encrypt → 우리 decrypt; 우리 keygen/encrypt → SEAL decrypt (sk 주입);
+  우리 HomAdd / HPS HomMul (3 성분) / HomMul + special-prime relin → SEAL decrypt; SEAL multiply (± relin) → 우리 decrypt;
+  음성 대조 (다른 키 → 실패·budget 0, c0 += Δ → 계수 0 만 +1).
+- **noise budget 일치**: fresh SEAL 49 / 우리 49, 곱셈 1 회 우리 HPS 21 / SEAL 21, 우리 relin 후 21.
+- 테스트 268 (default) / 273 (모든 feature) / 277 (+ `SEAL_PREFIX`). clippy·rustdoc 0, MSRV 1.85 ✅ (SEAL 유무 양쪽).
+
+### Bugs / 발견
+- 음성 대조 첫 버전 ("Δ/2 를 더하면 복호가 바뀐다") 이 틀렸다 — Δ/2 는 반올림 경계라 잡음 부호에 따라 갈림. Δ 로 고침 (REVIEW N14).
+- plan 의 "SEAL_BUILD_SEAL_C=ON" 은 불필요 — shim 이 C++ API 를 직접 쓰면 된다.
+
+### Next
+1. Track 1 Phase 12 (cargo-fuzz + CT smoke).
+2. SEAL 시나리오 확장: batching 평문, mod switch 후 level (SEAL `mod_switch_to_next`), n = 8192.
+3. CI minutes 복구 시 `liboqs-interop` (macOS) 로 A1 확인.
+
+---
+
 ## 작업 진행 통계
 
-| 항목 | 값 (2026-11-09 Task 9) |
+| 항목 | 값 (2026-11-10 Task 10) |
 |---|---|
-| 총 Task 수 | 9 |
-| 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–9, 11, 12 + RNS infra (10 stub) |
-| 실 Rust 코드 라인 | ~9,800 |
+| 총 Task 수 | 10 |
+| 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–12 + RNS infra |
+| 실 코드 라인 (Rust + shim) | ~10,700 |
 | 테스트 | **268 pass** (release, default) / **273** 모든 feature (+6 `#[ignore]` s 변종, 6/6 pass) |
 | 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
-| 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **0** (SEAL stub — 권한 대기) |
-| REVIEW-2026-11 | R-23 (SEAL) 외 전부 패치/부분 패치. B2 외 모든 결정 잠정 적용 (DECISIONS-PENDING 하단) |
+| 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **1** (SEAL 4.3.2) |
+| REVIEW-2026-11 | 37 건 전부 처리, 결정 전부 확정 |
 
-**다음 마일스톤**: B2 — SEAL 빌드 환경 → shim 시나리오 1–4 → Track 2 의 첫 외부 oracle.
+**다음 마일스톤**: Track 1 Phase 12 (fuzz / CT smoke), SEAL 시나리오 확장.
