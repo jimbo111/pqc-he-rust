@@ -1,0 +1,41 @@
+[package]
+name = "crypto-module-extra-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+# cargo-fuzz (libFuzzer, nightly) 전용 — 자체 workspace 라 stable `cargo test --workspace` 에 포함되지 않는다.
+# 실행: cargo +nightly fuzz run <target> -- -max_total_time=60   (이 디렉터리 또는 repo root 에서)
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+slh-dsa = { path = "../slh-dsa" }
+bfv = { path = "../bfv" }
+rand_chacha = "0.3"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "slh_verify_arbitrary"
+path = "fuzz_targets/slh_verify_arbitrary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slh_sign_verify"
+path = "fuzz_targets/slh_sign_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bfv_params_try_new"
+path = "fuzz_targets/bfv_params_try_new.rs"
+test = false
+doc = false
+bench = false
