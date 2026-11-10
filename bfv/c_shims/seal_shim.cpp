@@ -261,6 +261,23 @@ int seal_mod_switch_to_next(SealCtx *ctx, const uint64_t *ct_raw, size_t dim, si
     });
 }
 
+int seal_rotate(SealCtx *ctx, const uint64_t *ct_raw, int step, uint64_t *out) {
+    return guarded(ctx, [&] {
+        require(ctx->sk != nullptr, "no secret key");
+        Ciphertext ct = import_ct(ctx, ct_raw, 2);
+        KeyGenerator keygen(*ctx->context, *ctx->sk);
+        GaloisKeys gk;
+        keygen.create_galois_keys(std::vector<int>{step}, gk);
+        Evaluator ev(*ctx->context);
+        if (step == 0) {
+            ev.rotate_columns_inplace(ct, gk);
+        } else {
+            ev.rotate_rows_inplace(ct, step, gk);
+        }
+        export_ct(ctx, ct, out);
+    });
+}
+
 int seal_bfv_default_primes(uint32_t n, uint64_t *out, size_t cap, size_t *len) {
     try {
         auto q = CoeffModulus::BFVDefault(n);

@@ -63,6 +63,10 @@ int seal_bfv_default_primes(uint32_t n, uint64_t *out, size_t cap, size_t *len);
 int seal_batch_encode(SealCtx *ctx, const uint64_t *slots, uint64_t *poly_out);
 int seal_batch_decode(SealCtx *ctx, const uint64_t *poly, uint64_t *slots_out);
 
+// SEAL Evaluator::rotate_rows (step ≠ 0) / rotate_columns (step == 0) — 2 성분 data-level 암호문.
+// 현재 sk 로 그 step 의 Galois key 를 만든다.
+int seal_rotate(SealCtx *ctx, const uint64_t *ct, int step, uint64_t *out);
+
 // SEAL Evaluator::multiply (2 × 2 → 3 성분). `relin` ≠ 0 이면 relinearize_inplace 후 2 성분.
 int seal_multiply(SealCtx *ctx, const uint64_t *a, const uint64_t *b, int relin, uint64_t *out);
 

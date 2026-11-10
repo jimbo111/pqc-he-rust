@@ -49,6 +49,7 @@ mod live {
         mod_switch::{mod_switch, next_level_params, switch_sk},
         ops::{hom_add, hom_mul},
         params::RnsBfvParams,
+        galois::{keygen_galois, rotate_columns, rotate_rows},
         relin::{keygen_relin, relinearize},
     };
     use bfv::SecretDist;
@@ -79,6 +80,7 @@ mod live {
         fn seal_bfv_default_primes(n: u32, out: *mut u64, cap: usize, len: *mut usize) -> c_int;
         fn seal_batch_encode(ctx: *mut SealCtx, slots: *const u64, poly_out: *mut u64) -> c_int;
         fn seal_batch_decode(ctx: *mut SealCtx, poly: *const u64, slots_out: *mut u64) -> c_int;
+        fn seal_rotate(ctx: *mut SealCtx, ct: *const u64, step: c_int, out: *mut u64) -> c_int;
     }
 
     const T: u64 = 65537; // batching 호환 (65537 ≡ 1 mod 2N, N ≤ 32768)
@@ -162,6 +164,12 @@ mod live {
             let mut p = vec![0u64; self.n];
             self.check(unsafe { seal_batch_encode(self.ctx, slots.as_ptr(), p.as_mut_ptr()) }, "batch_encode");
             p
+        }
+        fn rotate(&mut self, ct: &[u64], step: i32) -> Vec<u64> {
+            assert_eq!(ct.len(), 2 * self.k * self.n);
+            let mut out = vec![0u64; ct.len()];
+            self.check(unsafe { seal_rotate(self.ctx, ct.as_ptr(), step, out.as_mut_ptr()) }, "rotate");
+            out
         }
         fn batch_decode(&mut self, poly: &[u64]) -> Vec<u64> {
             let mut s = vec![0u64; self.n];
@@ -432,6 +440,43 @@ mod live {
         seal2.set_secret_key(&sk_to_raw(&sk2));
         let ct = encrypt(&mut rng, &p, &pk2, &m1);
         assert_eq!(seal2.decrypt(&to_raw(&p, &ct), 2), m1, "our n=8192 encrypt → SEAL decrypt");
+    }
+
+    /// 시나리오 7 — Galois 회전. 같은 SEAL 행렬 배치 암호문을 SEAL `rotate_rows` / `rotate_columns` 와 우리
+    /// `rotate_rows` / `rotate_columns` 로 각각 돌린 뒤, 둘 다 SEAL 로 복호·decode 해 같은 slot 벡터인지 + 기대한
+    /// 회전인지. SEAL 회전 결과를 우리가 복호한 것도 같아야 한다. noise budget 비교.
+    #[test]
+    fn scenario7_rotations_match_seal() {
+        let p = params();
+        let mut seal = Seal::n4096(9);
+        let sk = sk_from_raw(&p, &seal.keygen());
+        let mut rng = ChaCha20Rng::from_seed([0xB9; 32]);
+        let steps = [1i64, 7, -2, 0];
+        let gk = keygen_galois(&mut rng, &p, &sk, &steps);
+        let enc = BatchEncoder::new(4096, T, find_primitive_2n_root(4096, T));
+        let x = plaintext(4096, 90);
+        let px = seal.batch_encode(&x);
+        let raw = seal.encrypt(&px);
+        let ct = from_raw(&p, &raw);
+        let row = 2048usize;
+        for step in steps {
+            let ours = if step == 0 { rotate_columns(&p, &ct, &gk) } else { rotate_rows(&p, &ct, step, &gk) };
+            let ours_raw = to_raw(&p, &ours);
+            let theirs_raw = seal.rotate(&raw, step as i32);
+            let dec_ours = seal.decrypt(&ours_raw, 2);
+            let got_ours = seal.batch_decode(&dec_ours);
+            let got_theirs = enc.decode_matrix(&decrypt(&p, &sk, &from_raw(&p, &theirs_raw)));
+            let want: Vec<u64> = if step == 0 {
+                (0..4096).map(|i| x[(i + row) % 4096]).collect()
+            } else {
+                (0..4096).map(|i| x[(i / row) * row + ((i % row) as i64 + step).rem_euclid(row as i64) as usize]).collect()
+            };
+            assert_eq!(got_ours, want, "our rotation (step {step}) → SEAL decrypt/decode");
+            assert_eq!(got_theirs, want, "SEAL rotation (step {step}) → our decrypt/decode");
+            let (b_ours, b_seal) = (seal.noise_budget(&ours_raw, 2), seal.noise_budget(&theirs_raw, 2));
+            eprintln!("rotation step {step}: budget ours {b_ours} / SEAL {b_seal}");
+            assert!(b_ours + 1 >= b_seal, "our rotation must not cost more than SEAL's (+1)");
+        }
     }
 
     /// 음성 대조: 다른 키 → 실패·budget 0. c0 의 계수 0 에 Δ 를 더하면 복호 결과 계수 0 만 정확히 +1.
