@@ -257,6 +257,7 @@ version = "0.1.0"
 dependencies = [
  "cross-test-harness",
  "hmac",
+ "keccak",
  "rand_chacha",
  "rand_core",
  "sha2",
