@@ -635,10 +635,17 @@ Track 2 는 "외부 oracle ≥ 1" 원칙 (CONTRIBUTING.md) 을 충족하지 못�
 - 시도했지만 이 환경 정책에 막힌 것: liboqs 0.15.0 clone·build (A1 확인용), nightly + cargo-fuzz 설치.
   우회하지 않았다 — 사용자 허용 시 진행.
 
+### 후속 — 사용자가 liboqs 빌드·nightly 를 허용
+- `b681ca0` liboqs 0.15.0 (static, OpenSSL off) 빌드 → `build.rs` 의 `LIBOQS_PREFIX` 경로로 interop **12/12 → A1 확인**.
+  `s` 변종 6 개 양방향 추가 → **24/24** (release; debug 에선 ignore).
+- `26aa974` cargo-fuzz 3 target (ASan, 각 180 s): SLH-DSA verify 임의 입력 115k / sign-verify 12k / BFV `try_new` 228k runs,
+  0 crash. `try_new` target 은 Ok 경로 (round-trip) 가 실제로 분당 ≈ 2k 회 실행됨을 임시 probe 로 확인.
+- CI 는 사용자 지시대로 무시 (minutes 소진) — 모든 결과는 로컬 실측.
+
 ### Next
-1. A1 확인 — liboqs 0.15.0 빌드 허용 또는 macOS CI job.
-2. SEAL 시나리오 확장: batching 평문, mod switch 후 level (SEAL `mod_switch_to_next`), n = 8192.
-3. coverage-guided cargo-fuzz (nightly) — 성질은 `slh-dsa/tests/fuzz_properties.rs` 그대로 target 으로.
+1. SEAL 시나리오 확장: batching 평문, mod switch 후 level (SEAL `mod_switch_to_next`), n = 8192.
+2. 장시간 fuzz (target 당 수 시간), 192/256 변종 target.
+3. SHAKE 성능 (Keccak x4 배치).
 
 ---
 

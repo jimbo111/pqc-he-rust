@@ -23,6 +23,10 @@
 
 ## 2. liboqs (Track 1)
 
+> **2026-11-10 실측 (`b681ca0`)**: Linux 에서 liboqs 0.15.0 을 `-DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=OFF
+> -DOQS_USE_OPENSSL=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON` 으로 빌드 → `LIBOQS_PREFIX=<prefix>` 로 `slh-dsa/build.rs`
+> (whole-archive static link) 그대로 동작. 12 변종 × 2 방향 = 24 test 녹색.
+
 ### 2.1 설치 (macOS)
 
 ```bash

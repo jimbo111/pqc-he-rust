@@ -34,8 +34,8 @@
 | 8 | `slh_keygen / slh_sign / slh_verify` API | ✅ 2026-05-10 (5 tests, ACVP gate 통과) |
 | 9 | 12 param 일괄 활성화 | ✅ 2026-05-10 (6 fast + 6 slow ignored) |
 | 10 | NIST ACVP curated KAT | ✅ 2026-05-10 fast 6 keyGen + sigGen · **2026-11-09 `e7c7a0a`**: 12 변종 external hedged+ctx sigGen, sigVer 14 (7 결과 유형), `s` 변종 포함 — 타입 API 도 같은 벡터로 byte-exact |
-| 11 | liboqs 0.15.0 양방향 interop | ✅ 2026-05-10 — **fast 6 × 2 방향 = 12 tests** (plan 24 대비; `s` 6 미포함). Rust binding 없이 raw `extern "C"` |
-| 12 | fuzz + CT smoke | ✅ 2026-11-10 `bcaa26c` — fuzz 성질 테스트 (stable, ChaCha 시드: self-verify / bit flip / 임의 입력 panic 없음; cargo-fuzz 는 nightly 설치가 막혀 미도입). dudect 서명 timing (고정 키 vs 무작위 키): SHA2-128f \|t\| 0.7, SHAKE-128f 1.2 |
+| 11 | liboqs 0.15.0 양방향 interop | ✅ 2026-05-10 fast 6 × 2 · **2026-11-10 `b681ca0` 12 변종 × 2 = 24 test** (plan 대로), Linux 에서 liboqs 0.15.0 빌드해 실측 (A1 확인) |
+| 12 | fuzz + CT smoke | ✅ 2026-11-10 `bcaa26c` 성질 테스트 (stable) + **`26aa974` cargo-fuzz 3 target** (ASan, 각 180 s, 0 crash — `fuzz/README.md`). dudect 서명 timing (고정 키 vs 무작위 키): SHA2-128f \|t\| 0.7, SHAKE-128f 1.2 |
 | **추가** | 타입 API · hedged 기본 · verify-before-release · Alg 21 keygen (B4/B12) · SHA-2 midstate (R-28) | ✅ 2026-11-09 `b761c5a`, `c4770f9` — SHA2-128f sign 18 → 9.3 ms (자체 검증 포함) |
 
 ## Track 2 — BFV Phase 체크포인트
