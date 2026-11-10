@@ -1,0 +1,180 @@
+//! Galois 자기동형 — batching slot 회전 (SEAL `rotate_rows` / `rotate_columns` 와 같은 의미).
+//!
+//! `σ_g : a(X) → a(X^g) mod (X^N + 1)` (g 홀수) 는 평문의 slot 을 permute 한다. [`crate::encoder::BatchEncoder`]
+//! 의 행렬 배치 (`encode_matrix`, SEAL 과 같음) 에서:
+//! - `g = 3^k mod 2N` → 각 행을 **왼쪽으로 k 칸** 회전 (k < 0 이면 `3^{N/2 + k}` = 오른쪽).
+//! - `g = 2N − 1` → 두 행 교환 (`rotate_columns`).
+//!
+//! 암호문에 σ_g 를 성분별로 적용하면 `c0(X^g) + c1(X^g)·s(X^g)` — 비밀이 `s(X^g)` 로 바뀐다. 그래서
+//! `c1(X^g)` 를 `s(X^g) → s` key-switching key ([`super::relin::KeySwitchKey`], relin 과 같은 special-prime
+//! hybrid 방식) 로 바꿔 `(c0(X^g) + δ_b, δ_a)` 를 만든다. 잡음 비용 ≈ relin (≤ 1 bit).
+//!
+//! 2026-11-10: SEAL 4.3.2 `rotate_rows` / `rotate_columns` 와 대조 (`bfv/tests/cross_check_seal.rs` 시나리오 7).
+
+use alloc::vec::Vec;
+use lattice_math::rns_poly::RnsPoly;
+use rand_core::RngCore;
+use zeroize::Zeroizing;
+
+use super::ciphertext::RnsCiphertext;
+use super::keygen::RnsSecretKey;
+use super::params::RnsBfvParams;
+use super::relin::{key_switch, keyswitch_keygen, secret_signed, KeySwitchKey};
+use lattice_math::ntt::ntt_forward;
+use lattice_math::sampler::signed_to_mod;
+
+extern crate alloc;
+
+/// SEAL `GaloisTool::get_elt_from_step` 와 같은 규칙: step 0 → `2N − 1` (열 교환), 그 외 행 회전.
+pub fn galois_elt_from_step(n: usize, step: i64) -> u64 {
+    let m = 2 * n as u64;
+    if step == 0 {
+        return m - 1;
+    }
+    let half = (n / 2) as i64;
+    assert!(step.abs() < half, "row rotation step must satisfy |step| < N/2");
+    let k = if step < 0 { (half + step) as u64 } else { step as u64 };
+    (0..k).fold(1u64, |acc, _| acc * 3 % m)
+}
+
+/// 계수 벡터에 σ_g 적용 (부호 있는 permutation): 계수 j → 위치 `j·g mod 2N` (≥ N 이면 −).
+fn apply_galois_coeffs<T: Copy>(src: &[T], g: u64, neg: impl Fn(T) -> T, zero: T) -> Vec<T> {
+    let n = src.len();
+    let m = 2 * n as u64;
+    let mut out = alloc::vec![zero; n];
+    for (j, &c) in src.iter().enumerate() {
+        let e = (j as u64 * g) % m;
+        if e < n as u64 {
+            out[e as usize] = c;
+        } else {
+            out[(e - n as u64) as usize] = neg(c);
+        }
+    }
+    out
+}
+
+/// 다항식 (NTT 도메인) 에 σ_g 적용 — INTT → 계수 permutation → NTT.
+fn apply_galois_poly(params: &RnsBfvParams, p: &RnsPoly, g: u64) -> RnsPoly {
+    let mut coeff = p.clone();
+    coeff.ntt_inverse_assign(&params.ntt_tables);
+    let residues = coeff
+        .residues
+        .iter()
+        .zip(&params.basis.moduli)
+        .map(|(r, m)| apply_galois_coeffs(r, g, |x| m.neg(x), 0u64))
+        .collect();
+    let mut out = RnsPoly { residues };
+    out.ntt_forward_assign(&params.ntt_tables);
+    out
+}
+
+/// Galois key 집합 — Galois 원소 g 마다 `s(X^g) → s` key-switching key.
+#[derive(Clone, Debug)]
+pub struct GaloisKeys {
+    keys: Vec<(u64, KeySwitchKey)>,
+}
+
+impl GaloisKeys {
+    fn get(&self, g: u64) -> &KeySwitchKey {
+        &self.keys.iter().find(|(e, _)| *e == g).unwrap_or_else(|| panic!("no Galois key for element {g}")).1
+    }
+
+    /// 키가 있는 Galois 원소들.
+    pub fn elements(&self) -> Vec<u64> {
+        self.keys.iter().map(|(e, _)| *e).collect()
+    }
+}
+
+/// 주어진 회전 step 들 (0 = 열 교환) 에 대한 Galois key 생성.
+pub fn keygen_galois<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey, steps: &[i64]) -> GaloisKeys {
+    let keys = steps
+        .iter()
+        .map(|&step| {
+            let g = galois_elt_from_step(params.n, step);
+            let key = keyswitch_keygen(rng, params, sk, |moduli, tables, _s_qp| {
+                // s(X^g) — ternary 계수의 부호 있는 permutation, QP 각 modulus 의 NTT 로.
+                let s_g: Zeroizing<Vec<i64>> = Zeroizing::new(apply_galois_coeffs(&secret_signed(params, sk), g, |x| -x, 0i64));
+                let mut out = Zeroizing::new(Vec::with_capacity(moduli.len()));
+                for (m, tab) in moduli.iter().zip(tables) {
+                    let mut r: Vec<u64> = s_g.iter().map(|&v| signed_to_mod(v, m.q)).collect();
+                    ntt_forward(&mut r, tab);
+                    out.push(r);
+                }
+                out
+            });
+            (g, key)
+        })
+        .collect();
+    GaloisKeys { keys }
+}
+
+/// 2 성분 암호문에 σ_g 적용 + key switch.
+pub fn apply_galois(params: &RnsBfvParams, ct: &RnsCiphertext, g: u64, gk: &GaloisKeys) -> RnsCiphertext {
+    assert_eq!(ct.dim(), 2, "apply_galois expects a relinearized (2-component) ciphertext");
+    let key = gk.get(g);
+    let c0 = apply_galois_poly(params, &ct.components[0], g);
+    let c1 = apply_galois_poly(params, &ct.components[1], g);
+    let (delta_b, delta_a) = key_switch(params, &c1, key);
+    let mut c0 = c0;
+    c0.add_assign(&delta_b, &params.basis);
+    RnsCiphertext { components: alloc::vec![c0, delta_a] }
+}
+
+/// 행 회전 (SEAL `rotate_rows`): step > 0 왼쪽, < 0 오른쪽. `|step| < N/2`.
+pub fn rotate_rows(params: &RnsBfvParams, ct: &RnsCiphertext, step: i64, gk: &GaloisKeys) -> RnsCiphertext {
+    assert_ne!(step, 0, "use rotate_columns for the row swap");
+    apply_galois(params, ct, galois_elt_from_step(params.n, step), gk)
+}
+
+/// 두 행 교환 (SEAL `rotate_columns`).
+pub fn rotate_columns(params: &RnsBfvParams, ct: &RnsCiphertext, gk: &GaloisKeys) -> RnsCiphertext {
+    apply_galois(params, ct, galois_elt_from_step(params.n, 0), gk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encoder::BatchEncoder;
+    use crate::rns_bfv::decrypt::{decrypt, invariant_noise_budget};
+    use crate::rns_bfv::encrypt::encrypt;
+    use crate::rns_bfv::keygen::keygen;
+    use lattice_math::primes::find_primitive_2n_root;
+    use rand_chacha::rand_core::SeedableRng;
+    use rand_chacha::ChaCha20Rng;
+
+    #[test]
+    fn rotations_permute_matrix_slots_like_seal() {
+        let (n, t) = (1024usize, 65537u64);
+        let p = RnsBfvParams::new_auto_psi(n, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], t, crate::SecretDist::UniformTernary, 21);
+        let enc = BatchEncoder::new(n, t, find_primitive_2n_root(n, t));
+        let mut rng = ChaCha20Rng::from_seed([0x9A; 32]);
+        let (sk, pk) = keygen(&mut rng, &p);
+        let gk = keygen_galois(&mut rng, &p, &sk, &[1, 5, -3, 0]);
+        let slots: Vec<u64> = (0..n as u64).map(|i| i * 31 + 7).collect();
+        let ct = encrypt(&mut rng, &p, &pk, &enc.encode_matrix(&slots));
+        let row = n / 2;
+        let before = invariant_noise_budget(&p, &sk, &ct);
+        for step in [1i64, 5, -3] {
+            let r = rotate_rows(&p, &ct, step, &gk);
+            let got = enc.decode_matrix(&decrypt(&p, &sk, &r));
+            let want: Vec<u64> = (0..n)
+                .map(|i| slots[(i / row) * row + ((i % row) as i64 + step).rem_euclid(row as i64) as usize])
+                .collect();
+            assert_eq!(got, want, "rotate_rows({step})");
+            assert!(before - invariant_noise_budget(&p, &sk, &r) <= 1, "rotation must cost ≤ 1 bit");
+        }
+        let sw = enc.decode_matrix(&decrypt(&p, &sk, &rotate_columns(&p, &ct, &gk)));
+        let want: Vec<u64> = (0..n).map(|i| slots[(i + row) % n]).collect();
+        assert_eq!(sw, want, "rotate_columns swaps the rows");
+    }
+
+    #[test]
+    fn galois_elements_match_seal_rule() {
+        assert_eq!(galois_elt_from_step(4096, 0), 8191);
+        assert_eq!(galois_elt_from_step(4096, 1), 3);
+        assert_eq!(galois_elt_from_step(4096, 2), 9);
+        // −1 → 3^(N/2 − 1) mod 2N; 3^(N/2) ≡ 1 (mod 2N) 이므로 3^(−1).
+        let g = galois_elt_from_step(4096, -1);
+        assert_eq!(g * 3 % 8192, 1);
+    }
+}
