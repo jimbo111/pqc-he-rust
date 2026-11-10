@@ -2,7 +2,7 @@
 
 > KCMVP 검증대상 **외** PQC + 고급 암호 R&D. `/crypto-module` 본체와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
 
-**현재 단계 (2026-11-10 Task 10):** Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정.
+**현재 단계 (2026-11-10 Task 10):** Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정. Track 1 Phase 12 ✅. dudect 로 찾은 lattice-math timing 누출 (LLVM 이 mask 를 분기로 되돌림) 수정.
 이전 (2026-11-09 Task 9): 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**, 외부 코드 빌드 권한 대기). 아래 표는 **코드 기준**.
 
 ---
@@ -35,7 +35,7 @@
 | 9 | 12 param 일괄 활성화 | ✅ 2026-05-10 (6 fast + 6 slow ignored) |
 | 10 | NIST ACVP curated KAT | ✅ 2026-05-10 fast 6 keyGen + sigGen · **2026-11-09 `e7c7a0a`**: 12 변종 external hedged+ctx sigGen, sigVer 14 (7 결과 유형), `s` 변종 포함 — 타입 API 도 같은 벡터로 byte-exact |
 | 11 | liboqs 0.15.0 양방향 interop | ✅ 2026-05-10 — **fast 6 × 2 방향 = 12 tests** (plan 24 대비; `s` 6 미포함). Rust binding 없이 raw `extern "C"` |
-| 12 | cargo-fuzz + CT smoke | ⏸️ 미착수 |
+| 12 | fuzz + CT smoke | ✅ 2026-11-10 `bcaa26c` — fuzz 성질 테스트 (stable, ChaCha 시드: self-verify / bit flip / 임의 입력 panic 없음; cargo-fuzz 는 nightly 설치가 막혀 미도입). dudect 서명 timing (고정 키 vs 무작위 키): SHA2-128f \|t\| 0.7, SHAKE-128f 1.2 |
 | **추가** | 타입 API · hedged 기본 · verify-before-release · Alg 21 keygen (B4/B12) · SHA-2 midstate (R-28) | ✅ 2026-11-09 `b761c5a`, `c4770f9` — SHA2-128f sign 18 → 9.3 ms (자체 검증 포함) |
 
 ## Track 2 — BFV Phase 체크포인트

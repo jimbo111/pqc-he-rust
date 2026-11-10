@@ -625,10 +625,20 @@ Track 2 는 "외부 oracle ≥ 1" 원칙 (CONTRIBUTING.md) 을 충족하지 못�
 - 음성 대조 첫 버전 ("Δ/2 를 더하면 복호가 바뀐다") 이 틀렸다 — Δ/2 는 반올림 경계라 잡음 부호에 따라 갈림. Δ 로 고침 (REVIEW N14).
 - plan 의 "SEAL_BUILD_SEAL_C=ON" 은 불필요 — shim 이 C++ API 를 직접 쓰면 된다.
 
+### 후속 (같은 날) — Track 1 Phase 12 + dudect 가 찾은 timing 누출
+- `a8ebf01` dudect 하네스 (Welch t, cropping, 중앙값) + 양성 대조 (early-exit 비교 |t| ≈ 38,000).
+- `6b3e85f` **수정**: source 상 branchless 인 `x − (q & mask)` 를 LLVM 이 `jb` 분기로 되돌려 NTT 최종 보정과
+  add/sub/neg 가 데이터 의존 시간 (fixed/random 중앙값 291/327 ns, NTT 7298/6953 ns). `ct_mask` = mask 를
+  `core::hint::black_box` 로 통과 → 중앙값 동일, |t| ≤ 1.7. 비용: NTT ≈ +10 %.
+  이전 `u128 %` 는 이 CPU 에선 누출 없음 (현대 divider) — B7 의 "나눗셈은 variable-time" 전제는 이 머신에선 미확인.
+- `bcaa26c` fuzz 성질 테스트 (stable) + 서명 timing (SHA2-128f |t| 0.7, SHAKE-128f 1.2).
+- 시도했지만 이 환경 정책에 막힌 것: liboqs 0.15.0 clone·build (A1 확인용), nightly + cargo-fuzz 설치.
+  우회하지 않았다 — 사용자 허용 시 진행.
+
 ### Next
-1. Track 1 Phase 12 (cargo-fuzz + CT smoke).
+1. A1 확인 — liboqs 0.15.0 빌드 허용 또는 macOS CI job.
 2. SEAL 시나리오 확장: batching 평문, mod switch 후 level (SEAL `mod_switch_to_next`), n = 8192.
-3. CI minutes 복구 시 `liboqs-interop` (macOS) 로 A1 확인.
+3. coverage-guided cargo-fuzz (nightly) — 성질은 `slh-dsa/tests/fuzz_properties.rs` 그대로 target 으로.
 
 ---
 
@@ -637,11 +647,11 @@ Track 2 는 "외부 oracle ≥ 1" 원칙 (CONTRIBUTING.md) 을 충족하지 못�
 | 항목 | 값 (2026-11-10 Task 10) |
 |---|---|
 | 총 Task 수 | 10 |
-| 완료 Phase 수 | Track 1: 0–11 (12 미착수) · Track 2: 1–12 + RNS infra |
+| 완료 Phase 수 | Track 1: 0–12 · Track 2: 1–12 + RNS infra |
 | 실 코드 라인 (Rust + shim) | ~10,700 |
-| 테스트 | **268 pass** (release, default) / **273** 모든 feature (+6 `#[ignore]` s 변종, 6/6 pass) |
+| 테스트 | **273 pass** (release, default) / **278** 모든 feature / **282** + SEAL (+11 `#[ignore]`: s 변종 6, timing 5) |
 | 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
 | 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **1** (SEAL 4.3.2) |
 | REVIEW-2026-11 | 37 건 전부 처리, 결정 전부 확정 |
 
-**다음 마일스톤**: Track 1 Phase 12 (fuzz / CT smoke), SEAL 시나리오 확장.
+**다음 마일스톤**: A1 확인 (liboqs), SEAL 시나리오 확장.

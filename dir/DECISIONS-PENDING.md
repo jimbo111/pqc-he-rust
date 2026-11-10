@@ -24,7 +24,8 @@
 ## A. 이미 적용됨 — 확인 또는 되돌림 결정 (1순위: 로컬에서 `cargo test --workspace` 먼저)
 
 ### A1. `oqs-sys` 의존성 제거 + `slh-dsa/build.rs` 재작성
-- [x] 확정 (2026-11-10) — **유지**. 남은 확인은 liboqs link 1 회: macOS CI job `liboqs-interop` (`f61fa92`) 이 녹색이 되면 확정 (Actions minutes 소진 중이라 미실행).
+- [x] 확정 (2026-11-10) — **유지**. (2026-11-10: 이 빌드 환경에서 liboqs 0.15.0 clone·build 를 시도했으나 권한 정책에 막힘 —
+  SEAL 허용과 별개. 사용자가 허용하면 같은 방식으로 확인 가능.) 남은 확인은 liboqs link 1 회: macOS CI job `liboqs-interop` (`f61fa92`) 이 녹색이 되면 확정 (Actions minutes 소진 중이라 미실행).
 - **배경**: `oqs-sys` 는 feature 에 선언만 되고 코드에서 미사용 (test 가 raw `extern "C"`). 제거 시 bindgen/cmake/libclang 빌드 요구 사라짐. `build.rs` 는 `LIBOQS_PREFIX` env 우선, macOS 만 brew fallback.
 - **위험**: macOS 에서 `cargo test -p slh-dsa --features liboqs-interop` 이 link 실패할 가능성 (이전엔 oqs-sys 의 build script 가 link flag 를 일부 제공했을 수 있음).
 - **확인 명령**: `cargo test -p slh-dsa --release --features liboqs-interop` (brew liboqs 설치 머신).

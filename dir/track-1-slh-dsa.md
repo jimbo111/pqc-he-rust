@@ -1,7 +1,7 @@
 # Track 1 — SLH-DSA / SPHINCS+ (FIPS 205) Pure-Rust Implementation
 
 
-**상태 (2026-09-15):** ✅ Phase 0–11 구현 완료 (`slh-dsa/`, ~3,400 LOC). Phase 12 미착수. **plan 대비 축소**: ACVP 는 fast 6 변종 × keyGen/sigGen 만 (sigVer 없음, `s` 변종 없음); liboqs 는 fast 6 × 2 방향 = 12 tests. 아래 Phase 본문은 원 계획 그대로 — 실제 구현과 다른 점은 §6 완료 기준 참조.
+**상태 (2026-11-10):** ✅ Phase 0–12 (Phase 12 = stable 성질 테스트 + dudect). 이전 (2026-09-15): Phase 0–11 구현 완료 (`slh-dsa/`, ~3,400 LOC). **plan 대비 축소**: ACVP 는 fast 6 변종 × keyGen/sigGen 만 (sigVer 없음, `s` 변종 없음); liboqs 는 fast 6 × 2 방향 = 12 tests. 아래 Phase 본문은 원 계획 그대로 — 실제 구현과 다른 점은 §6 완료 기준 참조.
 
 **Goal:** FIPS 205 final standard (Aug 2024) 의 모든 12 parameter set 을 from-scratch pure-Rust 로 구현하고, NIST ACVP JSON KAT + liboqs 0.15.0 양방향 wire-format 으로 cross-validate.
 
@@ -684,9 +684,9 @@ fn liboqs_to_ours_shake_128f() {
 
 ### Phase 12 — Fuzz + sanity
 
-- [ ] **12.1** `cargo-fuzz` target: random msg/seed → keygen → sign → verify(self) MUST PASS. random bit flip in sig → verify MUST FAIL.
-- [ ] **12.2** Constant-time smoke (informational, not enforced): `dudect` 또는 `cycle counter` 로 sign() 의 secret-dependent branch 가 있는지 sweep.
-- [ ] **12.3** Commit: `test(slh-dsa): fuzz target + CT smoke harness`
+- [x] **12.1** (2026-11-10 `bcaa26c` — cargo-fuzz 대신 stable 결정적 성질 테스트 `tests/fuzz_properties.rs`; nightly 설치 불가) `cargo-fuzz` target: random msg/seed → keygen → sign → verify(self) MUST PASS. random bit flip in sig → verify MUST FAIL.
+- [x] **12.2** (2026-11-10 `a8ebf01`, `bcaa26c` — `tests/ct_smoke.rs`, 고정 키 vs 무작위 키 |t| < 1.2) Constant-time smoke (informational, not enforced): `dudect` 또는 `cycle counter` 로 sign() 의 secret-dependent branch 가 있는지 sweep.
+- [x] **12.3** Commit: `test(slh-dsa): fuzz target + CT smoke harness`
 
 ---
 
