@@ -17,7 +17,6 @@
 //! 블록에 남지 않는다 (verify-before-release 가 서명을 폐기할 때 `sig.zeroize()` 하나로 충분).
 //! `Vec` 을 반환하는 같은 이름의 함수는 테스트 / KAT 용 얇은 wrapper.
 
-use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use crate::adrs::{Adrs, AdrsType};
@@ -25,35 +24,46 @@ use crate::hash::HashFns;
 use crate::params::SlhParam;
 
 /// WOTS+ chain 값 전체 (`LEN · N` bytes) 의 최대 크기 — FIPS 205 Table 2 에서 LEN ≤ 67, N ≤ 32.
-pub(crate) const MAX_WOTS_BYTES: usize = 67 * 32;
+pub(crate) const MAX_WOTS_BYTES: usize = MAX_WOTS_LEN * 32;
 
-/// FIPS 205 Algorithm 1 — `base_w`. `x` (byte slice) → `out_len` digits in base `w`, **big-endian**.
+/// WOTS+ chain 개수 `LEN` 의 최대값 (FIPS 205 Table 2: N = 32 → LEN1 = 64, LEN2 = 3).
+pub(crate) const MAX_WOTS_LEN: usize = 67;
+
+/// FIPS 205 Algorithm 1 — `base_w`. `x` (byte slice) → `out.len()` digits in base `w`, **big-endian**,
+/// 호출자 버퍼에 (heap 할당 없음).
 ///
-/// w=16 의 경우 nibble 단위 추출. `x.len() ≥ ceil(out_len * log2(w) / 8)` 필요.
-pub fn base_w(x: &[u8], w: usize, out_len: usize) -> Vec<u8> {
+/// w=16 의 경우 nibble 단위 추출. `x.len() ≥ ceil(out.len() * log2(w) / 8)` 필요.
+pub fn base_w_into(x: &[u8], w: usize, out: &mut [u8]) {
     let log_w = (w as u32).trailing_zeros() as usize; // w=16 → 4
     let mut total: u32 = 0;
     let mut bits: usize = 0;
     let mut consumed_in: usize = 0;
-    let mut out = Vec::with_capacity(out_len);
-    for _ in 0..out_len {
+    for o in out.iter_mut() {
         if bits == 0 {
             total = x[consumed_in] as u32;
             consumed_in += 1;
             bits = 8;
         }
         bits -= log_w;
-        out.push(((total >> bits) & (w as u32 - 1)) as u8);
+        *o = ((total >> bits) & (w as u32 - 1)) as u8;
     }
+}
+
+/// [`base_w_into`] 의 `Vec` wrapper (테스트 / KAT 용).
+pub fn base_w(x: &[u8], w: usize, out_len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; out_len];
+    base_w_into(x, w, &mut out);
     out
 }
 
-/// WOTS+ message digits + checksum digits (총 LEN 개) 계산.
+/// WOTS+ message digits + checksum digits (총 `LEN` 개) 를 `out` (`LEN` 원소) 에 — heap 할당 없음.
 ///
 /// FIPS 205 §5.3 — checksum = `Σ(w-1 - msg[i])`, left-shifted, then base_w over LEN2 digits.
-pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
+pub fn msg_to_chain_digits_into<P: SlhParam>(msg: &[u8], out: &mut [u8]) {
     assert_eq!(msg.len(), P::N, "WOTS+ message length must equal n");
-    let mut digits = base_w(msg, P::W, P::LEN1);
+    assert_eq!(out.len(), P::LEN, "WOTS+ digit buffer must hold LEN digits");
+    let (digits, csum_digits) = out.split_at_mut(P::LEN1);
+    base_w_into(msg, P::W, digits);
 
     // Checksum
     let mut csum: u64 = 0;
@@ -68,10 +78,13 @@ pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
     let csum_bytes_len = (P::LEN2 * lg_w).div_ceil(8);
     let csum_be = csum.to_be_bytes();
     // Take last `csum_bytes_len` bytes of u64 big-endian repr.
-    let csum_slice = &csum_be[8 - csum_bytes_len..];
-    let csum_digits = base_w(csum_slice, P::W, P::LEN2);
-    digits.extend_from_slice(&csum_digits);
-    debug_assert_eq!(digits.len(), P::LEN);
+    base_w_into(&csum_be[8 - csum_bytes_len..], P::W, csum_digits);
+}
+
+/// [`msg_to_chain_digits_into`] 의 `Vec` wrapper (테스트 / KAT 용 — 서명 / 검증 경로는 stack 버퍼를 쓴다).
+pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
+    let mut digits = vec![0u8; P::LEN];
+    msg_to_chain_digits_into::<P>(msg, &mut digits);
     digits
 }
 
@@ -139,7 +152,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut out = alloc::vec![0u8; P::N];
+    let mut out = vec![0u8; P::N];
     wots_pkgen_into::<H, P>(sk_seed, pk_seed, adrs, &mut out);
     out
 }
@@ -154,7 +167,9 @@ where
 {
     let n = P::N;
     assert_eq!(out.len(), P::LEN * n);
-    let digits = msg_to_chain_digits::<P>(msg);
+    let mut digit_buf = [0u8; MAX_WOTS_LEN];
+    let digits = &mut digit_buf[..P::LEN];
+    msg_to_chain_digits_into::<P>(msg, digits);
     for ((i, &d), slot) in digits.iter().enumerate().zip(out.chunks_exact_mut(n)) {
         let (sk_adrs, chain_adrs) = chain_addresses(adrs, i);
         // sk_i = PRF(WotsPrf ADRS) 를 서명 slot 에 받고 그 자리에서 d 회 chain (d = 0 이면 sk_i 가 곧 서명 원소).
@@ -169,7 +184,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut sig = alloc::vec![0u8; P::LEN * P::N];
+    let mut sig = vec![0u8; P::LEN * P::N];
     wots_sign_into::<H, P>(msg, sk_seed, pk_seed, adrs, &mut sig);
     sig
 }
@@ -185,7 +200,9 @@ where
     let n = P::N;
     assert_eq!(sig.len(), P::LEN * n);
     assert_eq!(out.len(), n);
-    let digits = msg_to_chain_digits::<P>(msg);
+    let mut digit_buf = [0u8; MAX_WOTS_LEN];
+    let digits = &mut digit_buf[..P::LEN];
+    msg_to_chain_digits_into::<P>(msg, digits);
     let mut buf = [0u8; MAX_WOTS_BYTES];
     let tmp = &mut buf[..P::LEN * n];
     tmp.copy_from_slice(sig);
@@ -205,7 +222,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut out = alloc::vec![0u8; P::N];
+    let mut out = vec![0u8; P::N];
     wots_pk_from_sig_into::<H, P>(sig, msg, pk_seed, adrs, &mut out);
     out
 }
@@ -213,8 +230,7 @@ where
 /// keypair_address 필드만 src → dst 복사 (set_type_and_clear 가 클리어한 후 재설정).
 #[inline]
 fn copy_keypair_address(src: &Adrs, dst: &mut Adrs) {
-    let kp = u32::from_be_bytes(src.0[20..24].try_into().unwrap());
-    dst.set_keypair_address(kp);
+    dst.set_keypair_address(src.keypair_address());
 }
 
 #[cfg(test)]

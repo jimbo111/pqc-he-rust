@@ -8,17 +8,14 @@
 //!
 //! Constant-time per-sample (η bit pairs xor + popcount).
 
-use alloc::vec;
-use alloc::vec::Vec;
 use rand_core::RngCore;
 use zeroize::{Zeroize, Zeroizing};
-
-extern crate alloc;
 
 /// CBD(η) — n signed samples in `[−η, η]`. Constant-time (popcount 차이, 분기 없음). `η ≤ 32`.
 ///
 /// 반환값은 secret (오차 / secret key 계수) — **호출자가 zeroize** 해야 한다. 내부의 난수 byte buffer 는
 /// 반환 전에 지운다 (REVIEW REF-3 / BFV-11).
+#[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
 pub fn sample_cbd_signed<R: RngCore>(rng: &mut R, n: usize, eta: usize) -> Vec<i64> {
     assert!((1..=32).contains(&eta), "η must be in [1, 32]");
     let mut out = vec![0i64; n];
@@ -45,6 +42,7 @@ pub fn sample_cbd_signed<R: RngCore>(rng: &mut R, n: usize, eta: usize) -> Vec<i
 ///
 /// 이전 구현은 `if x >= 0 { … } else { … }` 로 **secret 오차의 부호에 분기**했다 (REVIEW R-09
 /// 보강). 이제 [`crate::sampler::signed_to_mod`] 로 branchless 매핑.
+#[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
 pub fn sample_cbd_poly<R: RngCore>(rng: &mut R, n: usize, eta: usize, q: u64) -> Vec<u64> {
     assert!(2 * (eta as u64) < q, "CBD η = {eta} too large for q = {q}");
     // `fill(0)` 은 직후 drop 되는 buffer 에 대한 dead store 라 지워질 수 있다 → `Zeroizing` (volatile write).

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Lattice 산술 foundation — R_q polynomial, negacyclic NTT, RNS/FastBconv, samplers (uniform / ternary / CBD)"
+description = "Lattice 산술 foundation — R_q polynomial, negacyclic NTT, RNS + exact base conversion (HPS), samplers (uniform / ternary / CBD)"
 
 [dependencies]
 zeroize = { workspace = true }

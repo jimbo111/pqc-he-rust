@@ -30,7 +30,6 @@
 //!   (`wots.rs`, `fors.rs`). RustCrypto hasher 내부 state 는 zeroize 대상 아님.
 //! - FIPS 205 Algorithm 21 (RBG 호출 keygen) 은 [`crate::keys::SigningKey::generate`].
 
-use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
 
 use crate::adrs::{Adrs, AdrsType};
@@ -116,7 +115,7 @@ where
     // bytes 의 사본이 heap 어디에도 남지 않는다 (audit SLH-2, 회귀 테스트 tests/fault_heap_residue.rs).
     let n = P::N;
     let fors_sig_len = P::K * (P::A + 1) * n;
-    let mut sig = alloc::vec![0u8; P::sig_bytes()];
+    let mut sig = vec![0u8; P::sig_bytes()];
     let (r, rest) = sig.split_at_mut(n);
     let (sig_fors, sig_ht) = rest.split_at_mut(fors_sig_len);
 
@@ -220,6 +219,34 @@ fn to_u64_be(bytes: &[u8]) -> u64 {
     let n = bytes.len().min(8);
     buf[8 - n..].copy_from_slice(&bytes[..n]);
     u64::from_be_bytes(buf)
+}
+
+/// 직렬화된 SK 의 네 조각 (각 N bytes) — [`split_sk`] 의 결과.
+///
+/// 이름 있는 field 라 꺼낼 때는 순서를 틀릴 수 없다. 다만 이 모듈의 함수에 넘길 때는 여전히 같은 타입
+/// `&[u8]` 의 positional 인자다 (모듈 doc 3 번) — 응용 코드는 [`crate::keys::SigningKey::from_bytes`].
+#[derive(Clone, Copy)]
+pub struct SkParts<'a> {
+    /// `SK.seed` — WOTS+ / FORS secret 유도 시드 (**secret**).
+    pub sk_seed: &'a [u8],
+    /// `SK.prf` — message randomizer `R` 유도 키 (**secret**).
+    pub sk_prf: &'a [u8],
+    /// `PK.seed` (공개).
+    pub pk_seed: &'a [u8],
+    /// `PK.root` (공개).
+    pub pk_root: &'a [u8],
+}
+
+/// 직렬화된 SK (`SK.seed ‖ SK.prf ‖ PK.seed ‖ PK.root`, 4N bytes) 를 네 조각으로 나눈다.
+/// 길이가 `P::SK_BYTES` 가 아니면 `None`. SK layout 을 아는 유일한 곳이다.
+pub fn split_sk<P: SlhParam>(sk: &[u8]) -> Option<SkParts<'_>> {
+    if sk.len() != P::SK_BYTES {
+        return None;
+    }
+    let (sk_seed, rest) = sk.split_at(P::N);
+    let (sk_prf, rest) = rest.split_at(P::N);
+    let (pk_seed, pk_root) = rest.split_at(P::N);
+    Some(SkParts { sk_seed, sk_prf, pk_seed, pk_root })
 }
 
 /// PK byte-exact 비교 (constant-time).

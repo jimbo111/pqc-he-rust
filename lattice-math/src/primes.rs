@@ -56,6 +56,7 @@ const fn powmod(mut b: u64, mut e: u64, m: u64) -> u64 {
 
 /// `n` 이 소수인지 판정. **결정적** — 첫 12 개 소수를 witness 로 쓰는 Miller-Rabin 은
 /// n < 3.3·10^24 에서 정확하므로 u64 전 범위에서 오판 없음. `const fn` 이라 상수 검증에도 사용 가능.
+#[must_use = "a discarded primality check means the modulus was never validated"]
 pub const fn is_prime_u64(n: u64) -> bool {
     if n < 2 {
         return false;

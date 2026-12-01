@@ -20,25 +20,32 @@
 //! `4q < 2^64` 이 필요 → `Modulus::new` 의 q < 2^62 (R-01). 입력은 `[0, q)`, 출력도 `[0, q)` —
 //! 외부 계약은 이전 strict 판과 같다 (bit-exact, 테스트 `lazy_ntt_matches_strict_reference`).
 
-use alloc::vec;
-use alloc::vec::Vec;
 
-use crate::mod_arith::Modulus;
-
-extern crate alloc;
+use crate::mod_arith::{csub, Modulus};
 
 /// 미리 계산된 NTT 테이블 (한 prime q + 한 N 에 대해).
 #[derive(Clone, Debug)]
 pub struct NttTables {
     /// N — 다항식 차수 (power of 2).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::n`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub n: usize,
     /// q — 소수, `q ≡ 1 (mod 2N)` 필수.
+    ///
+    /// **Getter 를 쓸 것** ([`Self::modulus`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub modulus: Modulus,
     /// `psi_powers[i] = ψ^(bit_reverse(i, log2 N))` for i ∈ [0, N).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::psi_powers`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
+    /// butterfly 는 이 표와 private Shoup 표 (`psi_powers_shoup`) 를 짝으로 쓴다.
     pub psi_powers: Vec<u64>,
     /// `psi_inv_powers[i] = ψ^{-1 * bit_reverse(i, log2 N)}` for i ∈ [0, N).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::psi_inv_powers`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub psi_inv_powers: Vec<u64>,
     /// `N^{-1} mod q` (INTT 후 final 스케일).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::n_inv`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub n_inv: u64,
     /// `psi_powers` 의 Shoup 상수.
     psi_powers_shoup: Vec<u64>,
@@ -104,12 +111,36 @@ impl NttTables {
             last_inv_w_shoup,
         }
     }
-}
 
-/// `[0, 2q)` 에서 `2q` 이상이면 빼기 (branchless).
-#[inline(always)]
-fn csub(x: u64, bound: u64) -> u64 {
-    x.wrapping_sub(bound & crate::mod_arith::ct_mask(x >= bound))
+    /// N — 다항식 차수 (power of 2).
+    #[inline]
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// 이 표의 modulus (`q` 소수, `q ≡ 1 (mod 2N)`).
+    #[inline]
+    pub fn modulus(&self) -> &Modulus {
+        &self.modulus
+    }
+
+    /// `psi_powers()[i] = ψ^(bit_reverse(i, log2 N))`, 길이 N.
+    #[inline]
+    pub fn psi_powers(&self) -> &[u64] {
+        &self.psi_powers
+    }
+
+    /// `psi_inv_powers()[i] = ψ^(−bit_reverse(i, log2 N))`, 길이 N.
+    #[inline]
+    pub fn psi_inv_powers(&self) -> &[u64] {
+        &self.psi_inv_powers
+    }
+
+    /// `N⁻¹ mod q`.
+    #[inline]
+    pub fn n_inv(&self) -> u64 {
+        self.n_inv
+    }
 }
 
 /// Forward NTT (Cooley-Tukey, in-place, output in bit-reversed order). 입력·출력 ∈ [0, q).
@@ -403,9 +434,17 @@ mod tests {
     #[test]
     fn build_verifies_primitive_2n_root() {
         let tab = toy_tables();
-        assert_eq!(tab.n, 4);
-        assert_eq!(tab.modulus.q, TOY_N4_Q);
-        assert_eq!(tab.psi_powers.len(), 4);
+        assert_eq!(tab.n(), 4);
+        assert_eq!(tab.modulus().q(), TOY_N4_Q);
+        assert_eq!(tab.psi_powers().len(), 4);
+        // getter 는 field 와 같은 데이터를 본다 (field 는 곧 private — REF-11).
+        let m = *tab.modulus();
+        assert_eq!(tab.psi_powers()[0], 1);
+        assert_eq!(tab.psi_powers()[1], m.pow(TOY_N4_PSI, 2), "index 1 = bit_reverse(1, 2) = 2");
+        for (&w, &w_inv) in tab.psi_powers().iter().zip(tab.psi_inv_powers()) {
+            assert_eq!(m.mul(w, w_inv), 1);
+        }
+        assert_eq!(m.mul(tab.n_inv(), 4), 1);
     }
 
     #[test]
@@ -416,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "primitive 2N-th root")]
     fn build_rejects_non_primitive_root() {
         // ψ = 1 is not a primitive 2N-th root.
         let _ = NttTables::build(4, TOY_N4_Q, 1);

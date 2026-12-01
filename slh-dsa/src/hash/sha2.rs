@@ -35,7 +35,6 @@
 //!
 //! Padding: SHA 압축 함수의 block size 만큼 zero-pad — SHA-256: 64 bytes, SHA-512: 128 bytes.
 
-use alloc::vec::Vec;
 use sha2::digest::generic_array::typenum::{U128, U64};
 use sha2::digest::generic_array::GenericArray;
 use zeroize::Zeroize;
@@ -188,7 +187,7 @@ macro_rules! sha2_engine {
 
             /// MGF1 (RFC 8017 §B.2.1) — seed = `seed_parts` 의 연접. 출력 `out_len` bytes.
             pub(super) fn mgf1(seed_parts: &[&[u8]], out_len: usize) -> Vec<u8> {
-                let mut out = alloc::vec![0u8; out_len];
+                let mut out = vec![0u8; out_len];
                 for (counter, chunk) in out.chunks_mut(OUT).enumerate() {
                     let mut s = Stream::resume(&IV, 0);
                     for p in seed_parts {
@@ -305,14 +304,14 @@ fn sha256_chain(ctx: &Sha2Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32
 
 /// HMAC-SHA-256, output n bytes 절단.
 fn hmac_sha256_trunc(key: &[u8], parts: &[&[u8]], n: usize) -> Vec<u8> {
-    let mut out = alloc::vec![0u8; n];
+    let mut out = vec![0u8; n];
     s256::hmac_into(key, parts, &mut out);
     out
 }
 
 /// HMAC-SHA-512, output n bytes 절단.
 fn hmac_sha512_trunc(key: &[u8], parts: &[&[u8]], n: usize) -> Vec<u8> {
-    let mut out = alloc::vec![0u8; n];
+    let mut out = vec![0u8; n];
     s512::hmac_into(key, parts, &mut out);
     out
 }
@@ -326,6 +325,8 @@ impl<const N: usize> Sha2Hash<N> {
     const WIDE: bool = N > 16;
 }
 
+impl<const N: usize> super::sealed::Sealed for Sha2Hash<N> {}
+
 impl<const N: usize> HashFns for Sha2Hash<N> {
     const N: usize = N;
     type Ctx = Sha2Ctx;
@@ -336,7 +337,7 @@ impl<const N: usize> HashFns for Sha2Hash<N> {
 
     fn f(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
         // F always SHA-256 — even for n≥24 (FIPS 205 §11.2.2).
-        let mut out = alloc::vec![0u8; N];
+        let mut out = vec![0u8; N];
         sha256_one_block_into(ctx, adrs, m_1, &mut out);
         out
     }
@@ -350,7 +351,7 @@ impl<const N: usize> HashFns for Sha2Hash<N> {
     }
 
     fn h(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
-        let mut out = alloc::vec![0u8; N];
+        let mut out = vec![0u8; N];
         Self::h_into(ctx, adrs, m_left, m_right, &mut out);
         out
     }
@@ -365,7 +366,7 @@ impl<const N: usize> HashFns for Sha2Hash<N> {
     }
 
     fn t_l(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8> {
-        let mut out = alloc::vec![0u8; N];
+        let mut out = vec![0u8; N];
         Self::t_l_into(ctx, adrs, m, &mut out);
         out
     }
@@ -380,7 +381,7 @@ impl<const N: usize> HashFns for Sha2Hash<N> {
     }
 
     fn prf(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
-        let mut out = alloc::vec![0u8; N];
+        let mut out = vec![0u8; N];
         sha256_one_block_into(ctx, adrs, sk_seed, &mut out);
         out
     }

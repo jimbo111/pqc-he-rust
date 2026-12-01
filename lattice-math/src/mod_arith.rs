@@ -24,20 +24,27 @@
 /// `core::hint::black_box` 로 통과시키면 컴파일러가 조건을 다시 볼 수 없어 분기로 되돌리지 못한다
 /// (`subtle` crate 와 같은 기법; best-effort — 언어 수준 CT 보장은 아님).
 #[inline(always)]
+#[must_use = "the mask is the only result; a discarded mask means the conditional correction was not applied"]
 pub fn ct_mask(cond: bool) -> u64 {
     core::hint::black_box((cond as u64).wrapping_neg())
 }
 
-/// `[0, 2q)` → `[0, q)` 보정 1 회 (branchless, [`ct_mask`]).
+/// 조건부 감산 1 회: `x ≥ bound` 이면 `x − bound`, 아니면 `x` (branchless, [`ct_mask`]).
+///
+/// `[0, 2·bound)` → `[0, bound)`. `bound` 는 `q` (최종 보정) 또는 `2q` (NTT lazy butterfly) —
+/// crate 안의 유일한 정의다 (이전엔 `ntt.rs` 에 같은 함수가 하나 더 있었다, REF-19).
 #[inline(always)]
-fn csub(x: u64, q: u64) -> u64 {
-    x.wrapping_sub(q & ct_mask(x >= q))
+pub(crate) fn csub(x: u64, bound: u64) -> u64 {
+    x.wrapping_sub(bound & ct_mask(x >= bound))
 }
 
 /// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q) (lazy 변종 제외).
 #[derive(Clone, Copy, Debug)]
 pub struct Modulus {
     /// 소수 q, `2 ≤ q < 2^62` (생성 시 검사).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::q`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
+    /// Barrett 상수 (`mu_hi`, `mu_lo`) 가 이 값에서 계산되므로, 생성 뒤에 바꾸면 모든 곱셈이 조용히 틀린다.
     pub q: u64,
     /// Barrett 상수 `μ = ⌊(2^128 − 1)/q⌋` 의 상위 64 bit.
     mu_hi: u64,
@@ -55,6 +62,12 @@ impl Modulus {
         assert!(q < Self::MAX_Q, "modulus must be < 2^62 (add / NTT butterfly overflow headroom)");
         let mu = u128::MAX / q as u128;
         Self { q, mu_hi: (mu >> 64) as u64, mu_lo: mu as u64 }
+    }
+
+    /// modulus `q` (`2 ≤ q < 2^62`).
+    #[inline(always)]
+    pub const fn q(&self) -> u64 {
+        self.q
     }
 
     /// `x mod q` for **any** `x < 2^128` — Barrett, 나눗셈 없음.
@@ -173,6 +186,7 @@ mod tests {
     fn accepts_largest_allowed_modulus_and_add_is_exact() {
         let q = Modulus::MAX_Q - 57; // 2^62 − 57 (prime)
         let m = Modulus::new(q);
+        assert_eq!(m.q(), q);
         assert_eq!(m.add(q - 1, q - 1), q - 2);
         assert_eq!(m.sub(0, q - 1), 1);
     }

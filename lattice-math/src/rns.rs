@@ -3,33 +3,38 @@
 //! Represents `x ∈ [0, Q)` (Q = ∏q_i) as `(x mod q_1, x mod q_2, ..., x mod q_k)`.
 //!
 //! - [`RnsBasis`] holds primes + precomputed `M_i = Q/q_i` factors.
-//! - [`RnsBasis::to_rns`] / [`RnsBasis::from_rns_u128`] — exact, **Q < 2^127 전용** (`q_total` 이 `Some`).
-//! - [`RnsBasis::fast_bconv`] — approximate basis extension (`x + αQ`, α ∈ [0, k)).
+//! - `RnsBasis::to_rns` / `RnsBasis::from_rns_u128` — u128 CRT, **Q < 2^127 전용** (`q_total` 이 `Some`).
+//!   테스트 reference 전용 (`#[doc(hidden)]`) — 연산 경로는 쓰지 않는다.
 //! - [`BaseConverter`] — **exact centered** basis extension (HPS float 보정). basis 곱 크기 제한 없음 —
 //!   BFV HPS HomMul / RNS-native decrypt 의 primitive (REVIEW R-22, R-29).
 
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
 use crate::mod_arith::Modulus;
 
-extern crate alloc;
-
 /// RNS basis over k primes.
 ///
 /// Q 의 크기 제한은 없다 (2026-11-10 — 이전엔 `∏ < 2^127`). u128 CRT 재구성
-/// ([`Self::from_rns_u128`]) 만 `q_total` 이 `Some` 일 때 (Q < 2^127) 쓸 수 있고, 큰 Q 의 정확한 크기 / 중심화
+/// (`from_rns_u128`, 테스트 reference 전용) 만 `q_total` 이 `Some` 일 때 (Q < 2^127) 쓸 수 있고, 큰 Q 의 정확한 크기 / 중심화
 /// 값은 Garner mixed-radix 재구성 ([`Self::centered_abs_bits`], [`Self::q_bits`]) 으로 다룬다.
 #[derive(Clone, Debug)]
 pub struct RnsBasis {
-    /// Prime moduli (각 ≥ 2). 모두 pairwise coprime 가정.
+    /// Prime moduli — 서로 다른 소수 (생성 시 검사).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::primes`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
+    /// `moduli` / `m_i_inv` / private Garner 상수 · `Q` limb 가 모두 이 목록에서 계산된다.
     pub primes: Vec<u64>,
     /// `Modulus` wrapper per prime.
+    ///
+    /// **Getter 를 쓸 것** ([`Self::moduli`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub moduli: Vec<Modulus>,
     /// `Q = ∏ primes` — **Q < 2^127 일 때만 `Some`** (u128 CRT 경로용).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::q_total`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub q_total: Option<u128>,
     /// `M_i^{-1} mod q_i` (`M_i = Q / q_i`, 각 prime 내).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::m_i_inv`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub m_i_inv: Vec<u64>,
     /// Garner 상수 `(q_0 ⋯ q_{i−1})^{-1} mod q_i` (i ≥ 1; `[0]` 은 1).
     garner_inv: Vec<u64>,
@@ -39,7 +44,6 @@ pub struct RnsBasis {
 
 /// 작은 다정밀도 정수 (little-endian u64 limbs) — Garner 재구성 전용.
 mod big {
-    use super::Vec;
 
     /// `a = a·m + add`.
     pub fn mul_add(a: &mut Vec<u64>, m: u64, add: u64) {
@@ -130,6 +134,42 @@ impl RnsBasis {
         Self { primes, moduli, q_total, m_i_inv, garner_inv, q_limbs }
     }
 
+    /// basis 의 소수 목록 `q_0, …, q_{k−1}`.
+    #[inline]
+    pub fn primes(&self) -> &[u64] {
+        &self.primes
+    }
+
+    /// 소수별 [`Modulus`] (`primes()` 와 같은 순서).
+    #[inline]
+    pub fn moduli(&self) -> &[Modulus] {
+        &self.moduli
+    }
+
+    /// basis 크기 k (소수 개수, ≥ 1).
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.primes.len()
+    }
+
+    /// 항상 `false` — basis 는 소수를 1 개 이상 갖는다 (`len` 과 짝을 맞추기 위한 것).
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.primes.is_empty()
+    }
+
+    /// `Q = ∏ q_i` — **Q < 2^127 일 때만 `Some`** (u128 CRT 경로용). 큰 Q 는 [`Self::q_bits`].
+    #[inline]
+    pub fn q_total(&self) -> Option<u128> {
+        self.q_total
+    }
+
+    /// `(Q/q_i)^{-1} mod q_i` (`primes()` 와 같은 순서).
+    #[inline]
+    pub fn m_i_inv(&self) -> &[u64] {
+        &self.m_i_inv
+    }
+
     /// Q 의 정확한 bit 수.
     pub fn q_bits(&self) -> u32 {
         big::bits(&self.q_limbs)
@@ -167,6 +207,7 @@ impl RnsBasis {
     /// ⚠️ **진단용 — constant-time 이 아니다.** Garner 재구성의 limb 수·비교·`bits` 가 값에 의존한다.
     /// noise budget 측정 (`invariant_noise_budget`) 같은 진단 경로에서만 쓰고, 복호 경로에 넣지 말 것.
     /// 중간값 (mixed-radix digit, 재구성한 `x`, `Q − x`) 은 반환 전에 zeroize 한다.
+    #[must_use = "pure diagnostic: the bit count is the only result"]
     pub fn centered_abs_bits(&self, residues: &[u64]) -> u32 {
         assert_eq!(residues.len(), self.primes.len());
         let x = self.reconstruct(residues);
@@ -180,11 +221,19 @@ impl RnsBasis {
     }
 
     /// 정수 `x < Q` → RNS 표현.
+    ///
+    /// **테스트 reference 전용** (u128 lifted 경로) — 문서에서 숨긴다. 연산은 RNS-native 로 할 것.
+    #[doc(hidden)]
     pub fn to_rns(&self, x: u128) -> Vec<u64> {
         self.primes.iter().map(|&p| (x % p as u128) as u64).collect()
     }
 
     /// RNS 표현 → 정수 (CRT, exact). **Q < 2^127 일 때만** (`q_total` 이 `Some`) — 아니면 panic.
+    ///
+    /// **테스트 reference 전용** — 문서에서 숨긴다. variable-time (u128 `%`) 이고 큰 Q 에서는 쓸 수 없다.
+    /// `bfv` 의 lifted reference 테스트가 쓰므로 feature 로 가리지는 않는다. 진단에는
+    /// [`Self::centered_abs_bits`] (Garner, Q 크기 무관).
+    #[doc(hidden)]
     pub fn from_rns_u128(&self, residues: &[u64]) -> u128 {
         assert_eq!(residues.len(), self.primes.len());
         let q_total = self.q_total.expect("from_rns_u128 needs Q < 2^127 (use centered_abs_bits for large Q)");
@@ -198,37 +247,6 @@ impl RnsBasis {
             acc = (acc + term) % q_total;
         }
         acc
-    }
-
-    /// FastBconv: `(residues mod q_i)` in self basis → approximate `(residues mod p_j)` in target basis.
-    ///
-    /// 보정 없는 근사판 — `bfv` 는 이것을 쓰지 않는다 (HPS HomMul / decrypt / mod switch 는 오차 `δ·Q` 를
-    /// f64 보정으로 제거하는 [`BaseConverter`] 를 쓴다). 참고·테스트용으로 남긴 스칼라 구현.
-    /// 출력 = `x + δ·Q_src` (mod p_j), `δ ∈ [0, k)`. (real CRT reconstruction 후 mod p_j 가 exact, FastBconv 는 그 근사.)
-    pub fn fast_bconv(&self, target: &RnsBasis, residues: &[u64]) -> Vec<u64> {
-        assert_eq!(residues.len(), self.primes.len());
-        let k = self.primes.len();
-        let mut out = vec![0u64; target.primes.len()];
-
-        // For each source residue, transform to "centered" Garner form.
-        let xi: Vec<u64> = (0..k)
-            .map(|i| self.moduli[i].mul(residues[i] % self.primes[i], self.m_i_inv[i]))
-            .collect();
-
-        // For each target prime, sum xi_i * (M_i mod target_p_j).
-        for (j, &target_p) in target.primes.iter().enumerate() {
-            let tm = &target.moduli[j];
-            let mut acc: u64 = 0;
-            for (i, &xi_i) in xi.iter().enumerate() {
-                let mi_mod_pj = self.primes.iter().enumerate().filter(|&(l, _)| l != i).fold(1u64, |acc, (_, &p)| tm.mul(acc, p));
-                let _ = target_p;
-                let term = tm.mul(xi_i, mi_mod_pj);
-                acc = tm.add(acc, term);
-            }
-            out[j] = acc;
-        }
-
-        out
     }
 }
 
@@ -394,6 +412,25 @@ mod tests {
     }
 
     #[test]
+    fn getters_match_construction() {
+        let b = small_basis();
+        assert_eq!(b.primes(), &[113, 127, 131]);
+        assert_eq!((b.len(), b.is_empty()), (3, false));
+        assert_eq!(b.q_total(), Some(113 * 127 * 131));
+        assert_eq!(b.q_bits(), 128 - (113u128 * 127 * 131).leading_zeros());
+        for ((m, &p), &inv) in b.moduli().iter().zip(b.primes()).zip(b.m_i_inv()) {
+            assert_eq!(m.q(), p);
+            // (Q/q_i) · (Q/q_i)^{-1} ≡ 1 (mod q_i).
+            let hat = (b.q_total().unwrap() / p as u128 % p as u128) as u64;
+            assert_eq!(m.mul(hat, inv), 1);
+        }
+        // Q ≥ 2^127 이면 q_total 은 None, q_bits 는 정확.
+        let big = RnsBasis::new(vec![(1 << 61) - 1, (1 << 62) - 57, 2305843009213693921]);
+        assert_eq!(big.q_total(), None);
+        assert!(big.q_bits() > 127);
+    }
+
+    #[test]
     #[should_panic(expected = "is not prime")]
     fn rejects_composite_modulus() {
         let _ = RnsBasis::new(vec![15, 7]);
@@ -434,72 +471,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fast_bconv_round_trip_no_error_with_same_basis() {
-        let b = small_basis();
-        // Self-bconv 는 identity (각 q_i mod q_i = 0 except for the i-th term).
-        // 단, FastBconv 의 출력은 ±k 의 작은 가산 오차 있을 수 있음. mod q_j 의 결과를 다시 CRT 로 복구
-        // 해서 본래 x 와 차이를 측정.
-        let x: u128 = 12345;
-        let r = b.to_rns(x);
-        let r_after = b.fast_bconv(&b, &r);
-
-        // r_after should be congruent to r mod each prime (mod the error).
-        // 정확히는 r_after[i] ≡ r[i] (mod p_i) 인지 확인.
-        for i in 0..b.primes.len() {
-            assert_eq!(r_after[i], r[i] % b.primes[i]);
-        }
-    }
-
-    #[test]
-    fn fast_bconv_to_different_basis_approximates_x_modulo_q_src() {
-        let src = small_basis();
-        // 다른 basis (4 primes, larger Q).
-        let target = RnsBasis::new(vec![137, 139, 149, 151]);
-
-        for x in [0u128, 1, 100, 12345, 1_000_000, src.q_total.unwrap() - 1] {
-            let r_src = src.to_rns(x);
-            let r_tgt_approx = src.fast_bconv(&target, &r_src);
-            let x_approx = target.from_rns_u128(&r_tgt_approx);
-
-            // FastBconv: result = x + δ·Q_src for some δ ∈ [0, k_src).
-            // 즉 (x_approx - x) / Q_src 의 결과가 [0, k_src) 정수여야.
-            assert!(
-                x_approx >= x,
-                "x_approx ({}) < x ({}) for input {}", x_approx, x, x
-            );
-            let delta_q = x_approx - x;
-            assert_eq!(
-                delta_q % src.q_total.unwrap(),
-                0,
-                "FastBconv error {} not a multiple of Q_src {}",
-                delta_q,
-                src.q_total.unwrap()
-            );
-            let delta = delta_q / src.q_total.unwrap();
-            assert!(
-                delta < src.primes.len() as u128,
-                "δ = {} ≥ k_src = {}",
-                delta,
-                src.primes.len()
-            );
-        }
-    }
-
-    #[test]
-    fn fast_bconv_residue_consistency_with_overlap() {
-        // src 와 target 이 한 prime 공유 — 그 prime 에서는 exact 일치 (mod δ·Q_src).
-        let src = RnsBasis::new(vec![113, 127, 131]);
-        let target = RnsBasis::new(vec![113, 137, 139]); // 113 공유
-
-        let x: u128 = 50_000;
-        let r_src = src.to_rns(x);
-        let r_tgt = src.fast_bconv(&target, &r_src);
-        // r_tgt[0] (= mod 113) 은 x mod 113 + δ * Q_src mod 113.
-        // Q_src = 113*127*131 → mod 113 = 0. So δ*Q_src mod 113 = 0. → r_tgt[0] == x mod 113.
-        assert_eq!(r_tgt[0], (x % 113) as u64);
-    }
-
     /// 작은 basis 에서 정수로 직접 비교: 출력 = centered 대표값 mod b_j.
     #[test]
     fn base_converter_is_exact_and_centered() {
@@ -522,7 +493,7 @@ mod tests {
     /// A ≈ 2^180 (u128 재구성 불가 크기) — 알려진 작은 centered 값 (음수 포함) 이 정확히 복원되는지.
     #[test]
     fn base_converter_handles_basis_beyond_u128() {
-        let mut from = alloc::vec::Vec::new();
+        let mut from = Vec::new();
         let mut p = (1u64 << 61) - 1;
         while from.len() < 3 {
             if crate::primes::is_prime_u64(p) {

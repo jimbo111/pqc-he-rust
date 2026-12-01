@@ -5,18 +5,52 @@
 //! - **SHAKE 변종** (§11.1): 모든 호출이 `SHAKE256(input, 8n bits)` 의 단일 primitive.
 //! - **SHA-2 변종** (§11.2): SHA-256 + SHA-512 분기. 22-byte compressed ADRS 사용.
 //!
-//! Phase 3 — SHAKE 먼저 구현. SHA-2 는 Phase 3.5 (별도 mod sha2).
+//! 구현: [`shake::ShakeHash`] (`keccak::f1600` 위 직접 sponge) 와 [`sha2::Sha2Hash`] (`compress256` /
+//! `compress512` 위 직접 구동). 파라미터 셋이 어느 쪽을 쓰는지는 [`crate::params::SlhParam::Hash`] 가 정한다.
 
-use alloc::vec::Vec;
 use crate::adrs::Adrs;
 
 pub mod shake;
 pub mod sha2;
 
+mod sealed {
+    /// [`super::HashFns`] 의 private supertrait — 외부 구현 차단.
+    pub trait Sealed {}
+}
+
 /// FIPS 205 §11 의 6 hash 함수 trait.
 ///
 /// 모든 구현체는 `N` (security parameter, hash output bytes) 을 associated const 로 노출.
-pub trait HashFns {
+///
+/// **Sealed** — 이 crate 밖에서는 구현할 수 없다. 구현은 FIPS 205 §11 의 두 계열
+/// ([`shake::ShakeHash`], [`sha2::Sha2Hash`]) 뿐이고, 내부 코드가 구현체의 성질에 의존한다:
+///
+/// - `*_into` 가 secret (`PRF` 출력, chain 중간값) 을 호출자 버퍼에만 쓰고 자기 임시값을 지운다는 것
+///   (기본 구현은 `Vec` 을 거친다 — 두 구현체는 전부 override). 외부 구현이 이를 어기면
+///   `tests/stack_residue.rs` / `fault_heap_residue.rs` 가 지키는 보장이 조용히 깨진다.
+/// - `N ≤ 32` (stack 버퍼 크기), 출력 길이 = `N`.
+/// - [`crate::params::SlhParam`] 도 sealed 라 `SlhParam::Hash` 로 쓰일 타입은 어차피 이 둘뿐이다.
+///
+/// ```compile_fail,E0277
+/// use slh_dsa::adrs::Adrs;
+/// use slh_dsa::hash::{shake::ShakeHash, HashFns};
+/// type Inner = ShakeHash<16>;
+/// struct Mine;
+/// impl HashFns for Mine {   // error[E0277]: `Mine: Sealed` is not satisfied
+///     const N: usize = 16;
+///     type Ctx = <Inner as HashFns>::Ctx;
+///     fn ctx(pk_seed: &[u8]) -> Self::Ctx { Inner::ctx(pk_seed) }
+///     fn f(c: &Self::Ctx, a: &Adrs, m: &[u8]) -> Vec<u8> { Inner::f(c, a, m) }
+///     fn h(c: &Self::Ctx, a: &Adrs, l: &[u8], r: &[u8]) -> Vec<u8> { Inner::h(c, a, l, r) }
+///     fn t_l(c: &Self::Ctx, a: &Adrs, m: &[u8]) -> Vec<u8> { Inner::t_l(c, a, m) }
+///     fn prf(c: &Self::Ctx, sk_seed: &[u8], a: &Adrs) -> Vec<u8> { Inner::prf(c, sk_seed, a) }
+///     fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> { Inner::prf_msg(sk_prf, opt_rand, msg) }
+///     fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out: usize) -> Vec<u8> {
+///         Inner::h_msg(r, pk_seed, pk_root, msg, out)
+///     }
+/// }
+/// ```
+pub trait HashFns: sealed::Sealed {
     /// 보안 파라미터 / hash output 길이 (bytes). 16/24/32 중 하나.
     const N: usize;
 

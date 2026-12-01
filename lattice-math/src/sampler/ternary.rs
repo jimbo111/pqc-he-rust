@@ -1,25 +1,24 @@
 //! Ternary `{-1, 0, 1}` sampling.
 //!
-//! - [`sample_ternary_uniform_signed`] / [`sample_ternary_uniform`]: 각 계수 독립 균등 {−1, 0, 1}.
+//! - [`sample_ternary_uniform_signed`]: 각 계수 독립 균등 {−1, 0, 1} (mod-q 표현은
+//!   [`crate::sampler::signed_to_mod`] 로 — RNS 에서는 같은 signed 벡터를 prime 마다 옮긴다).
 //!   HE Standard 보안 표와 SEAL 이 전제하는 분포 (결정 B11 기본값). **constant-time** —
 //!   byte 를 뽑아 255 를 버리고 (확률 1/256, 출력과 독립) `mod 3` 후 branchless 매핑.
 //! - [`sample_ternary_hw`]: 정확히 h 개만 ±1 인 sparse 벡터 (Fisher-Yates, index 는 rejection sampling —
 //!   bias 없음). ⚠️ 위치가 secret 의존 메모리 접근 → variable-time. HE Standard 표가 적용되지 않음. opt-in 전용.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use rand_core::RngCore;
-use zeroize::Zeroizing;
-
-extern crate alloc;
+use zeroize::{Zeroize, Zeroizing};
 
 /// 균등 ternary `s ∈ {−1, 0, +1}^n`, signed. Constant-time (값 의존 분기·인덱스 없음).
+#[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
 pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i64> {
     let mut out = vec![0i64; n];
     let mut buf = [0u8; 64];
     let mut pos = buf.len();
     for c in out.iter_mut() {
         // 255 거부 → 0..=254 는 3 의 배수 (255 개) → mod 3 이 정확히 균등.
+        let mut rejected = 0u32;
         let byte = loop {
             if pos == buf.len() {
                 rng.fill_bytes(&mut buf);
@@ -30,21 +29,18 @@ pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i
             if b != 255 {
                 break b;
             }
+            // 정상 RNG 에서 0xFF 가 32 번 연속일 확률은 2^-256 — 고장난 (stuck-at-1) RNG 에서 영원히 도는 대신 panic.
+            rejected += 1;
+            assert!(rejected < super::MAX_BYTE_REJECTIONS, "{}", super::STUCK_RNG);
         };
         // r ∈ {0,1,2} → {0, 1, −1}: r − 3·(r == 2), branchless.
         let r = (byte % 3) as i64;
         let is_two = ((r ^ 2) - 1) >> 63 & 1; // r == 2 → 1, else 0
         *c = r - 3 * is_two;
     }
-    buf.fill(0);
-    out
-}
-
-/// 균등 ternary, `[0, q)` 표현 (`−1 → q − 1`). Constant-time.
-pub fn sample_ternary_uniform<R: RngCore>(rng: &mut R, n: usize, q: u64) -> Vec<u64> {
-    let mut signed = sample_ternary_uniform_signed(rng, n);
-    let out = signed.iter().map(|&x| crate::sampler::signed_to_mod(x, q)).collect();
-    signed.fill(0);
+    // 난수 byte = 계수를 그대로 결정하는 secret. `buf.fill(0)` 은 직후 반환되는 지역 변수에 대한 dead store 라
+    // release 에서 제거되었다 (tests/stack_residue.rs 로 실측) → volatile write.
+    buf.zeroize();
     out
 }
 
@@ -56,12 +52,14 @@ fn uniform_index<R: RngCore>(rng: &mut R, bound: usize) -> usize {
     debug_assert!(bound >= 1);
     // bound − 1 의 최상위 bit 까지 덮는 mask (bound = 1 → 0).
     let mask = u64::MAX.checked_shr((bound as u64 - 1).leading_zeros()).unwrap_or(0);
-    loop {
+    for _ in 0..super::MAX_HALF_REJECTIONS {
         let r = rng.next_u64() & mask;
         if r < bound as u64 {
             return r as usize;
         }
     }
+    // 시도당 거부 확률 < 1/2 → 128 번 연속 거부는 2^-128 미만. 고장난 RNG 로 판단.
+    panic!("{}", super::STUCK_RNG);
 }
 
 /// Ternary `s ∈ {-1, 0, +1}^N` with exactly `h` non-zero positions. Returned in mod-q form.
@@ -71,6 +69,7 @@ fn uniform_index<R: RngCore>(rng: &mut R, bound: usize) -> usize {
 /// - 위치 선택은 Fisher-Yates + rejection sampling index (이전 `next_u32() % (n − i)` 는 modulo bias —
 ///   REVIEW BFV-6).
 /// - 위치 목록 (secret 의 support) 은 반환 전에 zeroize. **반환 벡터는 secret — 호출자가 zeroize** 해야 한다.
+#[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
 pub fn sample_ternary_hw<R: RngCore>(rng: &mut R, n: usize, h: usize, q: u64) -> Vec<u64> {
     assert!(h <= n, "hamming weight {} exceeds polynomial degree {}", h, n);
     let mut s = vec![0u64; n];
@@ -106,15 +105,42 @@ mod tests {
             // 기대 10_000, σ ≈ 82 → ±5σ.
             assert!((count(v) - 10_000.0).abs() < 410.0, "value {v}: {}", count(v));
         }
-        let q = 7681u64;
-        let m = sample_ternary_uniform(&mut ChaCha20Rng::from_seed([9u8; 32]), 30_000, q);
-        for (x, y) in s.iter().zip(&m) {
-            assert_eq!(crate::sampler::signed_to_mod(*x, q), *y);
+    }
+
+    /// 모든 bit 가 1 인 출력만 내는 고장난 RNG (stuck-at-1).
+    struct StuckRng;
+    impl RngCore for StuckRng {
+        fn next_u32(&mut self) -> u32 {
+            u32::MAX
+        }
+        fn next_u64(&mut self) -> u64 {
+            u64::MAX
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.fill(0xFF);
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
         }
     }
 
+    /// 이전엔 0xFF 만 내는 RNG 에서 rejection loop 가 끝나지 않았다 (hang). 이제 panic.
+    #[test]
+    #[should_panic(expected = "RNG appears to be stuck")]
+    fn uniform_ternary_panics_instead_of_hanging_on_stuck_rng() {
+        let _ = sample_ternary_uniform_signed(&mut StuckRng, 8);
+    }
+
+    /// bound 가 2 의 거듭제곱이 아니면 all-ones 는 항상 거부된다 — hang 대신 panic.
+    #[test]
+    #[should_panic(expected = "RNG appears to be stuck")]
+    fn fixed_weight_ternary_panics_instead_of_hanging_on_stuck_rng() {
+        let _ = sample_ternary_hw(&mut StuckRng, 5, 2, 7681);
+    }
+
     /// 대본대로 값을 내는 RNG — index 추출 방식을 결정적으로 구분하기 위한 것.
-    struct ScriptRng(alloc::collections::VecDeque<u64>);
+    struct ScriptRng(std::collections::VecDeque<u64>);
     impl RngCore for ScriptRng {
         fn next_u32(&mut self) -> u32 {
             self.next_u64() as u32
