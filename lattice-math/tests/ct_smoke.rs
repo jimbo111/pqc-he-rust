@@ -49,7 +49,7 @@ fn modulus_arithmetic_timing() {
     // class 별로 다른 Vec 을 읽으면 buffer 주소·정렬 차이가 중앙값 1 ns 수준으로 섞여 mul_shoup 이
     // |t| ≈ 7–17 로 거짓 양성을 냈다 (실측, 2026-12 — 연산은 동일한데 source 만 달랐음).
     let mut ops = vec![0u64; BATCH];
-    let mut fill = |c: bool, ops: &mut [u64]| {
+    let fill = |c: bool, ops: &mut [u64]| {
         let mask = black_box((c as u64).wrapping_neg());
         for (x, &r) in ops.iter_mut().zip(&random) {
             *x = r & mask;

@@ -312,7 +312,7 @@ impl BaseConverter {
 
     /// 다항식 단위 변환: `input[i][c] = x_c mod a_i` (∈ [0, a_i)) → `output[j][c] = x̄_c mod b_j`.
     ///
-    /// 계수 [`Self::CHUNK`] 개씩 2-pass (PERF-2):
+    /// 계수 64 개 (`CHUNK`) 씩 2-pass (PERF-2):
     /// 1. 원본 prime 별로 `y_i = [x_i·(A/a_i)^{-1}]_{a_i}` 와 `frac += y_i / a_i` — prime 하나의 상수만 쓰는
     ///    연속 loop. `frac` 은 계수마다 **i 오름차순**으로 더하므로 `v` 는 계수별 계산과 bit 단위로 같다.
     /// 2. 대상 modulus 별로 `v·(b − A mod b) + Σ y_i·(A/a_i mod b)` 를 u128 에 지연 누적 → Barrett 1 회
