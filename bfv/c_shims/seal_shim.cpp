@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,22 +27,45 @@ struct SealCtx {
 
 namespace {
 
-template <typename F>
-int guarded(SealCtx *ctx, F &&f) {
+void require(bool cond, const char *msg) {
+    if (!cond) throw std::invalid_argument(msg);
+}
+
+// 오류 메시지 기록 — 문자열 할당이 실패해도 예외가 밖으로 나가지 않게 한다.
+void set_error(SealCtx *ctx, const char *msg) noexcept {
+    if (!ctx) return;
     try {
+        ctx->err = msg;
+    } catch (...) {
+        ctx->err.clear();
+    }
+}
+
+// 모든 entry point 의 공통 경계: context 가 NULL 이거나 만들어지다 만 것이면 실패 (이전엔 lambda 안에서
+// `ctx->context` 를 그대로 역참조했다), 어떤 C++ 예외도 extern "C" 밖으로 내보내지 않는다.
+template <typename F>
+int guarded(SealCtx *ctx, F &&f) noexcept {
+    try {
+        require(ctx != nullptr, "null context");
+        require(ctx->context != nullptr, "uninitialised context");
         f();
         return 0;
     } catch (const std::exception &e) {
-        if (ctx) ctx->err = e.what();
+        set_error(ctx, e.what());
         return -1;
     } catch (...) {
-        if (ctx) ctx->err = "unknown C++ exception";
+        set_error(ctx, "unknown C++ exception");
         return -2;
     }
 }
 
-void require(bool cond, const char *msg) {
-    if (!cond) throw std::invalid_argument(msg);
+// `msg` 를 호출자 버퍼에 NUL 종료로 복사 (잘림 허용).
+void copy_error(char *err, size_t err_len, const char *msg) noexcept {
+    if (!err || err_len == 0) return;
+    std::size_t len = std::strlen(msg);
+    if (len > err_len - 1) len = err_len - 1;
+    std::memcpy(err, msg, len);
+    err[len] = '\0';
 }
 
 // 현재 sk 로 pk / relin key 재생성.
@@ -63,7 +87,8 @@ std::shared_ptr<const SEALContext::ContextData> level_with(SealCtx *ctx, std::si
 
 // raw (dim × k × N) → level-k Ciphertext (계수 도메인).
 Ciphertext import_ct_at(SealCtx *ctx, const uint64_t *raw, std::size_t dim, std::size_t k) {
-    require(dim >= 2, "ciphertext needs >= 2 components");
+    require(raw != nullptr, "null ciphertext buffer");
+    require(dim >= 2 && dim <= 3, "ciphertext needs 2 or 3 components");
     auto cd = level_with(ctx, k);
     auto parms_id = cd->parms_id();
     Ciphertext ct(*ctx->context, parms_id);
@@ -87,6 +112,7 @@ Ciphertext import_ct(SealCtx *ctx, const uint64_t *raw, std::size_t dim) {
 }
 
 void export_ct(SealCtx *ctx, const Ciphertext &ct, uint64_t *out) {
+    require(out != nullptr, "null output buffer");
     require(!ct.is_ntt_form(), "BFV ciphertext unexpectedly in NTT form");
     const std::size_t len = ct.coeff_modulus_size() * ctx->n;
     for (std::size_t c = 0; c < ct.size(); ++c) {
@@ -98,10 +124,15 @@ void export_ct(SealCtx *ctx, const Ciphertext &ct, uint64_t *out) {
 
 extern "C" {
 
-SealCtx *seal_ctx_create(uint32_t n, const uint64_t *primes, size_t k_total, uint64_t t, const uint64_t *seed) {
-    auto ctx = std::make_unique<SealCtx>();
-    int rc = guarded(ctx.get(), [&] {
+SealCtx *seal_ctx_create(uint32_t n, const uint64_t *primes, size_t k_total, uint64_t t, const uint64_t *seed,
+                         char *err, size_t err_len) {
+    copy_error(err, err_len, "");
+    // `make_unique` 도 try 안에서 — 이전엔 밖에 있어 bad_alloc 이 extern "C" 경계를 넘을 수 있었다.
+    try {
+        auto ctx = std::make_unique<SealCtx>();
+        require(primes != nullptr, "null prime list");
         require(k_total >= 2, "need data primes + 1 special prime");
+        require(k_total <= 64, "too many primes");
         EncryptionParameters parms(scheme_type::bfv);
         parms.set_poly_modulus_degree(n);
         std::vector<Modulus> q;
@@ -119,8 +150,13 @@ SealCtx *seal_ctx_create(uint32_t n, const uint64_t *primes, size_t k_total, uin
         ctx->k_total = k_total;
         ctx->k_data = ctx->context->first_context_data()->parms().coeff_modulus().size();
         require(ctx->k_data == k_total - 1, "unexpected data level size");
-    });
-    return rc == 0 ? ctx.release() : nullptr;
+        return ctx.release();
+    } catch (const std::exception &e) {
+        copy_error(err, err_len, e.what());
+    } catch (...) {
+        copy_error(err, err_len, "unknown C++ exception");
+    }
+    return nullptr;
 }
 
 void seal_ctx_destroy(SealCtx *ctx) {
@@ -137,6 +173,7 @@ size_t seal_data_primes(const SealCtx *ctx) {
 
 int seal_keygen(SealCtx *ctx, uint64_t *sk_out) {
     return guarded(ctx, [&] {
+        require(sk_out != nullptr, "null output buffer");
         KeyGenerator keygen(*ctx->context);
         ctx->sk = std::make_unique<SecretKey>(keygen.secret_key());
         derive_public_keys(ctx);
@@ -154,6 +191,7 @@ int seal_keygen(SealCtx *ctx, uint64_t *sk_out) {
 
 int seal_set_secret_key(SealCtx *ctx, const uint64_t *sk_in) {
     return guarded(ctx, [&] {
+        require(sk_in != nullptr, "null secret key buffer");
         auto key_data = ctx->context->key_context_data();
         const auto &q = key_data->parms().coeff_modulus();
         const auto *tables = key_data->small_ntt_tables();
@@ -182,9 +220,15 @@ int seal_set_secret_key(SealCtx *ctx, const uint64_t *sk_in) {
 
 int seal_encrypt(SealCtx *ctx, const uint64_t *m, uint64_t *ct_out) {
     return guarded(ctx, [&] {
+        require(m != nullptr && ct_out != nullptr, "null buffer");
         require(ctx->pk != nullptr, "no public key (call seal_keygen / seal_set_secret_key)");
+        const uint64_t t = ctx->context->first_context_data()->parms().plain_modulus().value();
         Plaintext pt(ctx->n);
-        for (std::size_t j = 0; j < ctx->n; ++j) pt[j] = m[j];
+        for (std::size_t j = 0; j < ctx->n; ++j) {
+            // SEAL `Encryptor::encrypt` 는 release 빌드에서 평문 계수 범위를 검사하지 않는다.
+            require(m[j] < t, "plaintext coefficient >= t");
+            pt[j] = m[j];
+        }
         Encryptor enc(*ctx->context, *ctx->pk);
         Ciphertext ct;
         enc.encrypt(pt, ct);
@@ -195,6 +239,7 @@ int seal_encrypt(SealCtx *ctx, const uint64_t *m, uint64_t *ct_out) {
 int seal_decrypt(SealCtx *ctx, const uint64_t *ct_raw, size_t dim, uint64_t *m_out) {
     return guarded(ctx, [&] {
         require(ctx->sk != nullptr, "no secret key");
+        require(m_out != nullptr, "null output buffer");
         Ciphertext ct = import_ct(ctx, ct_raw, dim);
         Decryptor dec(*ctx->context, *ctx->sk);
         Plaintext pt;
@@ -232,6 +277,7 @@ int seal_multiply(SealCtx *ctx, const uint64_t *a, const uint64_t *b, int relin,
 int seal_decrypt_at(SealCtx *ctx, const uint64_t *ct_raw, size_t dim, size_t k, uint64_t *m_out) {
     return guarded(ctx, [&] {
         require(ctx->sk != nullptr, "no secret key");
+        require(m_out != nullptr, "null output buffer");
         Ciphertext ct = import_ct_at(ctx, ct_raw, dim, k);
         Decryptor dec(*ctx->context, *ctx->sk);
         Plaintext pt;
@@ -280,6 +326,7 @@ int seal_rotate(SealCtx *ctx, const uint64_t *ct_raw, int step, uint64_t *out) {
 
 int seal_bfv_default_primes(uint32_t n, uint64_t *out, size_t cap, size_t *len) {
     try {
+        if (!out || !len) return -3;
         auto q = CoeffModulus::BFVDefault(n);
         if (q.size() > cap) return -1;
         for (std::size_t i = 0; i < q.size(); ++i) out[i] = q[i].value();
@@ -292,6 +339,7 @@ int seal_bfv_default_primes(uint32_t n, uint64_t *out, size_t cap, size_t *len) 
 
 int seal_batch_encode(SealCtx *ctx, const uint64_t *slots, uint64_t *poly_out) {
     return guarded(ctx, [&] {
+        require(slots != nullptr && poly_out != nullptr, "null buffer");
         BatchEncoder enc(*ctx->context);
         std::vector<uint64_t> v(slots, slots + ctx->n);
         Plaintext pt;
@@ -302,9 +350,14 @@ int seal_batch_encode(SealCtx *ctx, const uint64_t *slots, uint64_t *poly_out) {
 
 int seal_batch_decode(SealCtx *ctx, const uint64_t *poly, uint64_t *slots_out) {
     return guarded(ctx, [&] {
+        require(poly != nullptr && slots_out != nullptr, "null buffer");
         BatchEncoder enc(*ctx->context);
+        const uint64_t t = ctx->context->first_context_data()->parms().plain_modulus().value();
         Plaintext pt(ctx->n);
-        for (std::size_t j = 0; j < ctx->n; ++j) pt[j] = poly[j];
+        for (std::size_t j = 0; j < ctx->n; ++j) {
+            require(poly[j] < t, "plaintext coefficient >= t");
+            pt[j] = poly[j];
+        }
         std::vector<uint64_t> v;
         enc.decode(pt, v);
         std::copy(v.begin(), v.end(), slots_out);

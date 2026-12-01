@@ -24,26 +24,33 @@ extern crate alloc;
 /// - [`Self::try_with_special_prime`] — data prime 과 P 를 따로.
 /// - [`Self::try_new`] / [`Self::try_new_auto_psi`] — P 자동: `2^61` 아래 가장 큰 NTT 소수 중 Q 에 없는 것
 ///   (key-switch 잡음 ≤ 1 bit). **61 bit 가 보안 예산에 더해진다**는 점에 주의.
+///
+/// # 필드는 비공개 (REF-6)
+///
+/// 이전엔 대부분 `pub` 이라 생성 뒤에 `params.secret_dist = SparseTernary(N + 1)` 로 검증을 우회하거나 `params.t`
+/// 만 바꿔 `delta_rns` / HPS 사전계산과 어긋나게 할 수 있었다. 읽기는 getter ([`Self::n`], [`Self::t`],
+/// [`Self::basis`] / [`Self::primes`], [`Self::ntt_tables`], …), 바꾸기는 다시 검증하는 생성자
+/// ([`Self::with_secret_dist`], `try_*`) 로만 한다.
 #[derive(Clone, Debug)]
 pub struct RnsBfvParams {
     /// Polynomial degree N (power of 2).
-    pub n: usize,
+    pub(crate) n: usize,
     /// RNS basis for ciphertext modulus Q = ∏ q_i.
-    pub basis: Arc<RnsBasis>,
+    pub(crate) basis: Arc<RnsBasis>,
     /// NTT tables per prime.
-    pub ntt_tables: Arc<Vec<NttTables>>,
+    pub(crate) ntt_tables: Arc<Vec<NttTables>>,
     /// Primitive 2N-th root ψ_i per prime (`ntt_tables[i]` 의 생성 인자). 하위 level params 재구성용.
-    pub psis: Vec<u64>,
+    pub(crate) psis: Vec<u64>,
     /// Plaintext modulus t.
-    pub t: u64,
+    pub(crate) t: u64,
     /// Δ = ⌊Q / t⌋ — encoded as RNS (Δ mod each q_i).
-    pub delta_rns: Vec<u64>,
+    pub(crate) delta_rns: Vec<u64>,
     /// 장기 secret `s` 의 분포 (기본 uniform ternary — 결정 B11). ephemeral `u` 는 항상 uniform (BFV-6).
-    pub secret_dist: SecretDist,
+    pub(crate) secret_dist: SecretDist,
     /// CBD η for error sampler.
-    pub cbd_eta: usize,
+    pub(crate) cbd_eta: usize,
     /// HPS 곱셈 / RNS-native decrypt 사전계산 (보조 basis P 포함).
-    pub hps: Arc<HpsContext>,
+    pub(crate) hps: Arc<HpsContext>,
     /// key-switching special prime P — 생성자만 정할 수 있다 (검증 우회 방지로 비공개, [`Self::special_prime`]).
     special_prime: u64,
     /// P 의 NTT table — 모든 key-switching key 와 하위 level params 가 공유 (키마다 다시 만들지 않음).
@@ -52,7 +59,8 @@ pub struct RnsBfvParams {
 
 impl RnsBfvParams {
     /// 검증 후 생성 — 실패하면 [`ParamError`] (결정 A3). 소수성, 중복, `2N | q_i − 1`, ψ_i primitive,
-    /// 소수 개수, gcd(t, q_i) = 1, Δ ≥ 2, 2η < min q_i 를 미리 검사. special prime 은 자동 (타입 doc).
+    /// 소수 개수, gcd(t, q_i) = 1, Δ ≥ 2, 2η < min q_i, fresh 복호 조건 `2·(t·B + (t − 1)²) < Q`
+    /// ([`crate::error::fresh_noise_bound`]) 를 미리 검사. special prime 은 자동 (타입 doc).
     pub fn try_new(
         n: usize,
         primes: Vec<u64>,
@@ -213,6 +221,64 @@ impl RnsBfvParams {
         self.special_prime
     }
 
+    /// Polynomial degree N (power of 2).
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// Plaintext modulus t.
+    pub fn t(&self) -> u64 {
+        self.t
+    }
+
+    /// data level 의 RNS basis (`Q = ∏ q_i`; `basis().primes`, `basis().q_bits()` 등).
+    pub fn basis(&self) -> &RnsBasis {
+        &self.basis
+    }
+
+    /// data prime `q_0, …, q_{k−1}` (`basis().primes` 와 같음).
+    pub fn primes(&self) -> &[u64] {
+        &self.basis.primes
+    }
+
+    /// 소수별 NTT table (`ntt_tables()[i]` ↔ `primes()[i]`).
+    pub fn ntt_tables(&self) -> &[NttTables] {
+        &self.ntt_tables
+    }
+
+    /// 소수별 primitive 2N-th root ψ_i (NTT table 의 생성 인자).
+    pub fn psis(&self) -> &[u64] {
+        &self.psis
+    }
+
+    /// `Δ mod q_i` (Δ = ⌊Q / t⌋).
+    pub fn delta_rns(&self) -> &[u64] {
+        &self.delta_rns
+    }
+
+    /// 장기 secret `s` 의 분포. ephemeral `u` 는 항상 uniform (BFV-6).
+    pub fn secret_dist(&self) -> SecretDist {
+        self.secret_dist
+    }
+
+    /// CBD η (error 분산 η/2).
+    pub fn cbd_eta(&self) -> usize {
+        self.cbd_eta
+    }
+
+    /// HPS 곱셈 / decrypt 사전계산 (저수준 — [`HpsContext`] doc).
+    pub fn hps(&self) -> &HpsContext {
+        &self.hps
+    }
+
+    /// secret 분포만 바꾼 사본 — **다시 검증한다** (`SparseTernary(h)` 의 h 범위 등). table 은 공유.
+    /// 필드를 직접 고치던 `params.secret_dist = …` 의 대체.
+    pub fn with_secret_dist(mut self, secret_dist: SecretDist) -> Result<Self, ParamError> {
+        crate::error::validate_secret_dist(self.n, secret_dist)?;
+        self.secret_dist = secret_dist;
+        Ok(self)
+    }
+
     /// P 의 NTT table (key switching 전용).
     pub(crate) fn special_ntt(&self) -> &NttTables {
         &self.special_ntt
@@ -297,7 +363,7 @@ mod tests {
         }
         // 61 개는 보조 소수 정확히 64 개 → 생성되고 실제로 동작.
         let p = RnsBfvParams::try_new_auto_psi(2, primes[..61].to_vec(), 3, u, 1).expect("k = 61 fits");
-        assert_eq!(p.hps.p_primes.len(), 64);
+        assert_eq!(p.hps.aux_primes().len(), 64);
         use rand_chacha::rand_core::SeedableRng;
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x62; 32]);
         let (sk, pk) = crate::rns_bfv::keygen(&mut rng, &p);
@@ -352,6 +418,64 @@ mod tests {
         );
         assert_eq!(RnsBfvParams::try_from_coeff_modulus(4, vec![17], 2, u, 1).err(), Some(E::PrimeCount(1)));
         assert_eq!(RnsBfvParams::try_from_coeff_modulus(4, vec![], 2, u, 1).err(), Some(E::PrimeCount(0)));
+    }
+
+    /// 큰 t 회귀: `Δ ≥ 2` 만으로는 fresh 암호문도 복호할 수 없는 파라미터가 생성됐다 (fuzz: t ≈ 2^61.5, Q ≈ 2^89 —
+    /// `(Q mod t)·m` 항이 Q/2 를 넘는다). 수정 전엔 아래 `try_*` 가 전부 `Ok` 였다.
+    #[test]
+    fn rejects_plaintext_modulus_too_large_to_decrypt() {
+        use crate::error::{fresh_noise_bound, ParamError as E};
+        let u = crate::SecretDist::UniformTernary;
+        let ntt_primes = |n: usize, bits: u32, count: usize| -> Vec<u64> {
+            let step = 2 * n as u64;
+            let mut c = ((1u64 << bits) - 1) / step * step + 1;
+            let mut v = Vec::new();
+            while v.len() < count {
+                if lattice_math::primes::is_prime_u64(c) {
+                    v.push(c);
+                }
+                c -= step;
+            }
+            v
+        };
+        // (1) fuzz 가 찾은 모양: Q ≈ 2^89 (45 + 45 bit), t ≈ 2^61.5 → Δ ≈ 2^27.5 ≥ 2 인데 t² ≈ 2^123 ≫ Q.
+        let t = (3_037_000_499u64 * 1_000_000_007) | 1; // ≈ 2^61.4, 홀수
+        assert!(t > 1 << 61);
+        let q89 = ntt_primes(8, 45, 2);
+        assert_eq!(
+            RnsBfvParams::try_new_auto_psi(8, q89.clone(), t, u, 1).err(),
+            Some(E::PlaintextModulusTooLarge { t })
+        );
+        assert_eq!(
+            RnsBfvParams::try_with_special_prime(8, q89.clone(), ntt_primes(8, 50, 1)[0], t, u, 1).err(),
+            Some(E::PlaintextModulusTooLarge { t })
+        );
+        let q50 = ntt_primes(8, 50, 1)[0];
+        let t40 = (1u64 << 40) + 15;
+        assert_eq!(crate::BfvParams::try_new_auto_psi(8, q50, t40, u, 1).err(), Some(E::PlaintextModulusTooLarge { t: t40 }));
+        // 같은 t 도 Q 가 충분하면 (≈ 2^135 > 2·t²) 통과하고 실제로 복호된다 — 최대 평문 t − 1 포함.
+        let big = RnsBfvParams::try_new_auto_psi(8, ntt_primes(8, 45, 3), t, u, 1).expect("Q ≈ 2^135 fits t ≈ 2^61.4");
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x7A; 32]);
+        let (sk, pk) = crate::rns_bfv::keygen(&mut rng, &big);
+        let m: Vec<u64> = (0..8u64).map(|i| t - 1 - i).collect();
+        let ct = crate::rns_bfv::encrypt::encrypt(&mut rng, &big, &pk, &m);
+        assert_eq!(crate::rns_bfv::decrypt::decrypt(&big, &sk, &ct), m);
+
+        // (2) 경계가 정확히 `2·(t·B + (t − 1)²) < Q`: n = 4, η = 1 → B = 9, t = 8 → 242. 241 은 거부, 257 은 통과.
+        assert_eq!(fresh_noise_bound(4, 1), 9);
+        assert_eq!(fresh_noise_bound(1024, 21), 8 * 120); // ⌊√(21·4099/6)⌋ = 119
+        assert_eq!(fresh_noise_bound(32768, 32), 8 * 837);
+        assert_eq!(crate::BfvParams::try_new_auto_psi(4, 241, 8, u, 1).err(), Some(E::PlaintextModulusTooLarge { t: 8 }));
+        assert_eq!(RnsBfvParams::try_new_auto_psi(4, vec![241], 8, u, 1).err(), Some(E::PlaintextModulusTooLarge { t: 8 }));
+        // (3) 통과한 경계 파라미터 (q = 257: B 가 최악 상한이라 **항상** 맞아야 한다) 에서 fresh 복호 500 회.
+        let edge = crate::BfvParams::try_new_auto_psi(4, 257, 8, u, 1).expect("242 < 257");
+        let (sk, pk) = crate::keygen(&mut rng, &edge);
+        for trial in 0..500u64 {
+            let m: Vec<u64> = (0..4).map(|i| if trial % 2 == 0 { 7 } else { (trial * 5 + i) % 8 }).collect();
+            let ct = crate::encrypt::encrypt(&mut rng, &edge, &pk, &m);
+            assert_eq!(crate::decrypt::decrypt(&edge, &sk, &ct), m, "trial {trial}");
+        }
     }
 
     #[test]

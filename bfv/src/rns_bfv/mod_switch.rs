@@ -10,7 +10,7 @@ use lattice_math::rns_poly::RnsPoly;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsSecretKey;
 use super::params::RnsBfvParams;
-use crate::error::ParamError;
+use crate::error::{Error, ParamError};
 
 extern crate alloc;
 
@@ -30,6 +30,7 @@ pub fn next_level_params(params: &RnsBfvParams) -> RnsBfvParams {
 /// [`next_level_params`] 의 `Result` 판 (BFV-2). 실패하는 경우:
 /// - 소수가 1 개뿐 → [`ParamError::PrimeCount`]`(0)` (뗄 소수가 없음);
 /// - 남는 `Q' = Q / q_last` 가 `2t` 미만 → [`ParamError::DeltaTooSmall`] (t 가 큰 파라미터의 최하위 level);
+/// - 남는 `Q'` 가 fresh 복호 조건 `2·(t·B + (t − 1)²) < Q'` 을 못 채움 → [`ParamError::PlaintextModulusTooLarge`];
 /// - 남는 소수 중 가장 작은 것이 `2η` 이하 → [`ParamError::EtaOutOfRange`] (불가능 — 상위 level 이 이미 검사).
 pub fn try_next_level_params(params: &RnsBfvParams) -> Result<RnsBfvParams, ParamError> {
     let k = params.k();
@@ -55,18 +56,40 @@ pub fn try_next_level_params(params: &RnsBfvParams) -> Result<RnsBfvParams, Para
 /// 연산량: 제거되는 prime 의 residue 만 INTT 1 회, 남는 prime 마다 r 의 NTT 1 회 —
 /// 뺄셈과 `q_ℓ^{-1}` 곱은 NTT 도메인에서 (선형이므로 동일). SEAL 의
 /// `divide_and_round_q_last_ntt_inplace` 와 같은 구조. 남는 prime 의 ψ 가 `from`/`to` 에서
-/// 같아야 하므로 (`next_level_params` 가 보장) assert 한다.
+/// 같아야 하므로 (`next_level_params` 가 보장) 확인한다.
+///
+/// `from` / `to` 가 이웃 level 이 아니거나 암호문이 검증을 통과하지 못하면 panic — `Result` 판은
+/// [`try_mod_switch`].
 pub fn mod_switch(
     from: &RnsBfvParams,
     to: &RnsBfvParams,
     ct: &RnsCiphertext,
 ) -> RnsCiphertext {
+    try_mod_switch(from, to, ct).unwrap_or_else(|e| panic!("rns_bfv::mod_switch: {e}"))
+}
+
+/// [`mod_switch`] 의 `Result` 판 (BFV-3): `to` 가 `from` 의 바로 아래 level (소수 하나 적고, 남는 소수와 ψ 가
+/// 같고, N 과 special prime 이 같음) 이 아니면 [`Error::ParamsMismatch`], 암호문은 `from` 기준 [`RnsCiphertext::validate`].
+pub fn try_mod_switch(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext) -> Result<RnsCiphertext, Error> {
     let k = from.k();
-    assert_eq!(ct.k(), k);
-    assert_eq!(to.k() + 1, k, "mod_switch drops exactly one prime");
-    assert_eq!(to.n, from.n);
-    assert_eq!(&from.basis.primes[..k - 1], &to.basis.primes[..], "to must keep from's first k−1 primes");
-    assert_eq!(&from.psis[..k - 1], &to.psis[..], "NTT roots must match across levels");
+    if to.k() + 1 != k {
+        return Err(Error::ParamsMismatch("mod_switch drops exactly one prime"));
+    }
+    if to.n != from.n {
+        return Err(Error::ParamsMismatch("mod_switch levels must share N"));
+    }
+    if from.basis.primes[..k - 1] != to.basis.primes[..] {
+        return Err(Error::ParamsMismatch("to must keep from's first k−1 primes"));
+    }
+    if from.psis[..k - 1] != to.psis[..] {
+        return Err(Error::ParamsMismatch("NTT roots must match across levels"));
+    }
+    // 암호문 자체는 special prime 과 무관하지만, P 가 다른 params 는 "같은 체인의 아래 level" 이 아니다 —
+    // 상위 level 의 평가 키가 그 params 에서 동작하지 않는다 (fuzz `bfv_ct_malformed` 가 찾은 느슨함).
+    if from.special_prime() != to.special_prime() {
+        return Err(Error::ParamsMismatch("mod_switch levels must share the special prime"));
+    }
+    ct.validate(from)?;
 
     let q_l = from.basis.primes[k - 1];
     let half = q_l / 2;
@@ -98,19 +121,15 @@ pub fn mod_switch(
             RnsPoly { residues }
         })
         .collect();
-    RnsCiphertext { components }
+    Ok(RnsCiphertext { components })
 }
 
 /// Switch secret key correspondingly — drop residues for the dropped prime.
+///
+/// [`RnsSecretKey::at_level`] 의 옛 이름 (`_from` 은 쓰이지 않았다). `to` 가 키의 하위 level 이 아니면 panic.
+#[deprecated(note = "use `RnsSecretKey::at_level(&to)` — it returns a Result and does not recompute the NTT")]
 pub fn switch_sk(sk: &RnsSecretKey, _from: &RnsBfvParams, to: &RnsBfvParams) -> RnsSecretKey {
-    let new_k = to.k();
-    let trim = |p: &RnsPoly| -> RnsPoly {
-        RnsPoly { residues: p.residues[..new_k].to_vec() }
-    };
-    let new_s_coeff = trim(&sk.s_coeff);
-    let mut new_s_ntt = trim(&sk.s_coeff);
-    new_s_ntt.ntt_forward_assign(&to.ntt_tables);
-    RnsSecretKey { s_coeff: new_s_coeff, s_ntt: new_s_ntt }
+    sk.at_level(to).unwrap_or_else(|e| panic!("rns_bfv::switch_sk: {e}"))
 }
 
 #[cfg(test)]
@@ -180,10 +199,13 @@ mod tests {
     #[test]
     fn try_next_level_params_reports_instead_of_panicking() {
         let u = crate::SecretDist::UniformTernary;
-        // Q = 17·7681, t = 1000: 최상위는 Δ = 130, 하위 (Q' = 17) 는 Δ = 0.
-        let top = RnsBfvParams::try_new_auto_psi(4, vec![17, 7681], 1000, u, 1).unwrap();
+        // Q = 17·786433 ≈ 1.3·10^7, t = 1000: 최상위는 성립 (2·(t·B + (t − 1)²) ≈ 2.0·10^6 < Q), 하위 (Q' = 17) 는 Δ = 0.
+        let top = RnsBfvParams::try_new_auto_psi(4, vec![17, 786433], 1000, u, 1).unwrap();
         assert_eq!(try_next_level_params(&top).err(), Some(ParamError::DeltaTooSmall { t: 1000 }));
         assert!(std::panic::catch_unwind(|| next_level_params(&top)).is_err());
+        // Δ ≥ 2 여도 fresh 복호 조건이 깨지는 하위 level: Q' = 17, t = 8 (Δ = 2, 2·(t·B + 49) = 242 ≥ 17).
+        let top = RnsBfvParams::try_new_auto_psi(4, vec![17, 7681], 8, u, 1).unwrap();
+        assert_eq!(try_next_level_params(&top).err(), Some(ParamError::PlaintextModulusTooLarge { t: 8 }));
         let one = RnsBfvParams::try_new_auto_psi(4, vec![7681], 8, u, 1).unwrap();
         assert_eq!(try_next_level_params(&one).err(), Some(ParamError::PrimeCount(0)));
         let ok = RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, u, 1).unwrap();
@@ -209,7 +231,7 @@ mod tests {
         let to = next_level_params(&from);
         assert_eq!(to.k(), 1);
         let ct2 = mod_switch(&from, &to, &ct);
-        let sk2 = switch_sk(&sk, &from, &to);
+        let sk2 = sk.at_level(&to).unwrap();
 
         // Decrypt after switch.
         let dec_post = decrypt(&to, &sk2, &ct2);
@@ -228,14 +250,14 @@ mod tests {
 
         let mid = next_level_params(&from);
         let ct_mid = mod_switch(&from, &mid, &ct);
-        let sk_mid = switch_sk(&sk, &from, &mid);
+        let sk_mid = sk.at_level(&mid).unwrap();
         let dec_mid = decrypt(&mid, &sk_mid, &ct_mid);
         assert_eq!(dec_mid, m, "mid-level decrypt");
 
         let low = next_level_params(&mid);
         assert_eq!(low.k(), 1);
         let ct_low = mod_switch(&mid, &low, &ct_mid);
-        let sk_low = switch_sk(&sk_mid, &mid, &low);
+        let sk_low = sk_mid.at_level(&low).unwrap();
         let dec_low = decrypt(&low, &sk_low, &ct_low);
         assert_eq!(dec_low, m, "low-level decrypt");
     }

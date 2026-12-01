@@ -14,32 +14,90 @@ use crate::secret::SecretDist;
 extern crate alloc;
 
 /// BFV parameter set (single-prime).
+///
+/// 필드는 비공개 (REF-6): 이전엔 전부 `pub` 이라 생성 뒤에 `params.secret_dist = SparseTernary(N + 1)` 처럼
+/// 검증을 우회하거나 `params.t` 만 바꿔 `delta` / HPS 사전계산과 어긋나게 할 수 있었다. 읽기는 getter 로,
+/// 바꾸기는 다시 검증하는 생성자 ([`Self::with_secret_dist`], `try_new*`) 로만.
 #[derive(Clone, Debug)]
 pub struct BfvParams {
     /// Polynomial degree N (power of 2).
-    pub n: usize,
+    pub(crate) n: usize,
     /// Ciphertext modulus q (single 64-bit prime, q ≡ 1 mod 2N).
-    pub q: u64,
+    pub(crate) q: u64,
     /// Plaintext modulus t (must be coprime with q).
-    pub t: u64,
+    pub(crate) t: u64,
     /// Δ = ⌊q / t⌋ — encryption scale-up factor.
-    pub delta: u64,
+    pub(crate) delta: u64,
     /// 장기 secret `s` 의 분포 (기본 uniform ternary — 결정 B11). ephemeral `u` 는 항상 uniform (BFV-6).
-    pub secret_dist: SecretDist,
+    pub(crate) secret_dist: SecretDist,
     /// CBD parameter for error sampler (variance η/2; σ ≈ √(η/2)).
-    pub cbd_eta: usize,
+    pub(crate) cbd_eta: usize,
     /// NTT tables.
-    pub ntt: Arc<NttTables>,
+    pub(crate) ntt: Arc<NttTables>,
     /// Modular arithmetic context.
-    pub modulus: Modulus,
+    pub(crate) modulus: Modulus,
     /// HPS 곱셈 사전계산 (k = 1 인 RNS 로 취급 — [`crate::rns_bfv::hps`]).
-    pub hps: Arc<HpsContext>,
+    pub(crate) hps: Arc<HpsContext>,
 }
 
 impl BfvParams {
+    /// Polynomial degree N (power of 2).
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// Ciphertext modulus q (소수, `q ≡ 1 mod 2N`).
+    pub fn q(&self) -> u64 {
+        self.q
+    }
+
+    /// Plaintext modulus t.
+    pub fn t(&self) -> u64 {
+        self.t
+    }
+
+    /// Δ = ⌊q / t⌋ — encryption scale-up factor.
+    pub fn delta(&self) -> u64 {
+        self.delta
+    }
+
+    /// 장기 secret `s` 의 분포. ephemeral `u` 는 항상 uniform (BFV-6).
+    pub fn secret_dist(&self) -> SecretDist {
+        self.secret_dist
+    }
+
+    /// CBD η (error 분산 η/2).
+    pub fn cbd_eta(&self) -> usize {
+        self.cbd_eta
+    }
+
+    /// q 위의 negacyclic NTT table.
+    pub fn ntt_tables(&self) -> &NttTables {
+        &self.ntt
+    }
+
+    /// q 의 modular 산술 context.
+    pub fn modulus(&self) -> &Modulus {
+        &self.modulus
+    }
+
+    /// HPS 곱셈 / decrypt 사전계산 (저수준 — [`HpsContext`] doc).
+    pub fn hps(&self) -> &HpsContext {
+        &self.hps
+    }
+
+    /// secret 분포만 바꾼 사본 — **다시 검증한다** (`SparseTernary(h)` 의 h 범위 등). table 은 공유.
+    /// 필드를 직접 고치던 `params.secret_dist = …` 의 대체.
+    pub fn with_secret_dist(mut self, secret_dist: SecretDist) -> Result<Self, ParamError> {
+        crate::error::validate_secret_dist(self.n, secret_dist)?;
+        self.secret_dist = secret_dist;
+        Ok(self)
+    }
+
     /// 검증 후 생성 — 실패하면 [`ParamError`] (결정 A3). 하위 계층 (NTT, `Modulus`, HPS) 의 assert 조건을
     /// 모두 미리 검사한다: N 2 의 거듭제곱, q 소수 ∈ [3, 2^62), `2N | q − 1`, ψ primitive, gcd(t, q) = 1,
-    /// Δ = ⌊q/t⌋ ≥ 2, 2η < q, sparse weight.
+    /// Δ = ⌊q/t⌋ ≥ 2, 2η < q, sparse weight, fresh 복호 조건 `2·(t·B + (t − 1)²) < q`
+    /// ([`crate::error::fresh_noise_bound`]).
     pub fn try_new(
         n: usize,
         q: u64,

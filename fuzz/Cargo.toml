@@ -14,6 +14,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 slh-dsa = { path = "../slh-dsa" }
 bfv = { path = "../bfv" }
+lattice-math = { path = "../lattice-math" }
 rand_chacha = "0.3"
 
 [workspace]
@@ -36,6 +37,13 @@ bench = false
 [[bin]]
 name = "bfv_params_try_new"
 path = "fuzz_targets/bfv_params_try_new.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bfv_ct_malformed"
+path = "fuzz_targets/bfv_ct_malformed.rs"
 test = false
 doc = false
 bench = false

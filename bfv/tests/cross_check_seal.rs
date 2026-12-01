@@ -27,6 +27,11 @@
 //! 2. **우리 연산 → SEAL 복호** — 우리 HomAdd, HPS HomMul (3 성분), HomMul + special-prime relin.
 //! 3. **SEAL 연산 → 우리 복호** — SEAL multiply (3 성분, relin 없이) 와 multiply + relinearize.
 //!
+//! SEAL context 는 **OS 난수** 로 만든다 (BFV-7): 고정 seed 를 주면 SEAL 의 PRNG factory 가 암호화마다 같은 stream 을
+//! 돌려줘 모든 SEAL 암호문이 같은 `(u, e1, e2)` 를 쓴다 — `seeded_seal_context_reuses_encryption_randomness` 가 그
+//! 동작을, `seal_encryptions_are_randomized` 가 기본 경로를 고정한다. shim 의 오류 경로 (NULL context, 생성 실패
+//! 메시지, 평문 범위) 는 `seal_shim_reports_errors_instead_of_crashing`.
+//!
 //! 암호문 bit 단위 비교는 하지 않는다: SEAL 의 BFV multiply 는 BEHZ 계열이고 우리는 HPS 라 반올림이
 //! 다를 수 있다 (둘 다 정확한 BFV). 대신 복호 결과 일치 + noise budget 근접을 본다.
 
@@ -46,7 +51,7 @@ mod live {
         decrypt::{decrypt, invariant_noise_budget},
         encrypt::encrypt,
         keygen::{keygen, RnsSecretKey},
-        mod_switch::{mod_switch, next_level_params, switch_sk},
+        mod_switch::{mod_switch, next_level_params},
         ops::{hom_add, hom_mul},
         params::RnsBfvParams,
         galois::{keygen_galois, rotate_columns, rotate_rows},
@@ -66,7 +71,15 @@ mod live {
     }
 
     extern "C" {
-        fn seal_ctx_create(n: u32, primes: *const u64, k_total: usize, t: u64, seed: *const u64) -> *mut SealCtx;
+        fn seal_ctx_create(
+            n: u32,
+            primes: *const u64,
+            k_total: usize,
+            t: u64,
+            seed: *const u64,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> *mut SealCtx;
         fn seal_ctx_destroy(ctx: *mut SealCtx);
         fn seal_last_error(ctx: *const SealCtx) -> *const c_char;
         fn seal_data_primes(ctx: *const SealCtx) -> usize;
@@ -93,18 +106,36 @@ mod live {
         k: usize,
     }
 
+    /// `seal_ctx_create` 호출 — 실패하면 shim 이 돌려준 오류 메시지.
+    fn try_create(n: usize, primes: &[u64], t: u64, seed: Option<u64>) -> Result<*mut SealCtx, String> {
+        let seed = seed.map(|s| [s; 8]);
+        let seed_ptr = seed.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let mut err = [0 as c_char; 256];
+        let ctx =
+            unsafe { seal_ctx_create(n as u32, primes.as_ptr(), primes.len(), t, seed_ptr, err.as_mut_ptr(), err.len()) };
+        if ctx.is_null() {
+            Err(unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into_owned())
+        } else {
+            Ok(ctx)
+        }
+    }
+
     impl Seal {
-        /// `primes` = SEAL coeff_modulus 전체 (마지막 = special prime).
-        fn new(n: usize, primes: &[u64], seed: u64) -> Self {
-            let seed = [seed; 8];
-            let ctx = unsafe { seal_ctx_create(n as u32, primes.as_ptr(), primes.len(), T, seed.as_ptr()) };
-            assert!(!ctx.is_null(), "seal_ctx_create failed");
+        /// `primes` = SEAL coeff_modulus 전체 (마지막 = special prime). **OS 난수** (seed = NULL) — BFV-7:
+        /// 이전엔 모든 테스트가 `[seed; 8]` 을 넘겼는데, SEAL 의 고정 seed factory 는 `create()` 마다 같은 stream 을
+        /// 주므로 SEAL 쪽 암호화가 전부 같은 `(u, e1, e2)` 를 재사용했다 (`seal_shim.h` 의 `seal_ctx_create` doc).
+        fn new(n: usize, primes: &[u64]) -> Self {
+            Self::with_seed(n, primes, None)
+        }
+        /// 결정적 재현이 필요할 때만 (`seeded_seal_context_reuses_encryption_randomness`).
+        fn with_seed(n: usize, primes: &[u64], seed: Option<u64>) -> Self {
+            let ctx = try_create(n, primes, T, seed).unwrap_or_else(|e| panic!("seal_ctx_create failed: {e}"));
             let k = unsafe { seal_data_primes(ctx) };
             assert_eq!(k, primes.len() - 1);
             Seal { ctx, n, k }
         }
-        fn n4096(seed: u64) -> Self {
-            Self::new(4096, &SEAL_N4096_Q_PRIMES, seed)
+        fn n4096() -> Self {
+            Self::new(4096, &SEAL_N4096_Q_PRIMES)
         }
         fn check(&self, rc: c_int, what: &str) {
             if rc < 0 {
@@ -207,10 +238,10 @@ mod live {
 
     /// NTT 도메인 RNS 암호문 → 계수 도메인 residue (prime-major, 성분 연결).
     fn to_raw(p: &RnsBfvParams, ct: &RnsCiphertext) -> Vec<u64> {
-        let mut out = Vec::with_capacity(ct.dim() * p.k() * p.n);
+        let mut out = Vec::with_capacity(ct.dim() * p.k() * p.n());
         for comp in &ct.components {
             let mut c = comp.clone();
-            c.ntt_inverse_assign(&p.ntt_tables);
+            c.ntt_inverse_assign(p.ntt_tables());
             for r in &c.residues {
                 out.extend_from_slice(r);
             }
@@ -219,12 +250,12 @@ mod live {
     }
 
     fn from_raw(p: &RnsBfvParams, raw: &[u64]) -> RnsCiphertext {
-        let (n, k) = (p.n, p.k());
+        let (n, k) = (p.n(), p.k());
         let components = raw
             .chunks(k * n)
             .map(|poly| {
                 let mut c = RnsPoly { residues: poly.chunks(n).map(<[u64]>::to_vec).collect() };
-                c.ntt_forward_assign(&p.ntt_tables);
+                c.ntt_forward_assign(p.ntt_tables());
                 c
             })
             .collect();
@@ -232,14 +263,13 @@ mod live {
     }
 
     fn sk_from_raw(p: &RnsBfvParams, raw: &[u64]) -> RnsSecretKey {
-        let s_coeff = RnsPoly { residues: raw.chunks(p.n).map(<[u64]>::to_vec).collect() };
-        let mut s_ntt = s_coeff.clone();
-        s_ntt.ntt_forward_assign(&p.ntt_tables);
-        RnsSecretKey { s_coeff, s_ntt }
+        // SEAL 이 export 한 계수를 검증된 경로로: ternary + 소수 간 일관성을 `from_coeff_residues` 가 확인한다.
+        RnsSecretKey::from_coeff_residues(p, raw.chunks(p.n()).map(<[u64]>::to_vec).collect())
+            .expect("SEAL secret key must be a consistent ternary polynomial")
     }
 
     fn sk_to_raw(sk: &RnsSecretKey) -> Vec<u64> {
-        sk.s_coeff.residues.concat()
+        sk.coeff_residues().concat()
     }
 
     fn plaintext(n: usize, seed: u64) -> Vec<u64> {
@@ -272,7 +302,7 @@ mod live {
     #[test]
     fn scenario1_seal_keys_and_ciphertexts_decrypt_with_ours() {
         let p = params();
-        let mut seal = Seal::n4096(1);
+        let mut seal = Seal::n4096();
         let sk = sk_from_raw(&p, &seal.keygen());
         for seed in 0..3 {
             let m = plaintext(4096, seed);
@@ -290,7 +320,7 @@ mod live {
         let p = params();
         let mut rng = ChaCha20Rng::from_seed([0xB2; 32]);
         let (sk, pk) = keygen(&mut rng, &p);
-        let mut seal = Seal::n4096(2);
+        let mut seal = Seal::n4096();
         seal.set_secret_key(&sk_to_raw(&sk));
         for seed in 10..13 {
             let m = plaintext(4096, seed);
@@ -306,7 +336,7 @@ mod live {
     #[test]
     fn scenario2_our_homomorphic_ops_on_seal_ciphertexts_decrypt_with_seal() {
         let p = params();
-        let mut seal = Seal::n4096(3);
+        let mut seal = Seal::n4096();
         let sk = sk_from_raw(&p, &seal.keygen());
         let mut rng = ChaCha20Rng::from_seed([0xB3; 32]);
         let rk = keygen_relin(&mut rng, &p, &sk);
@@ -334,7 +364,7 @@ mod live {
     #[test]
     fn scenario3_seal_multiply_decrypts_with_ours() {
         let p = params();
-        let mut seal = Seal::n4096(4);
+        let mut seal = Seal::n4096();
         let sk = sk_from_raw(&p, &seal.keygen());
         let (m1, m2) = (plaintext(4096, 30), plaintext(4096, 31));
         let (r1, r2) = (seal.encrypt(&m1), seal.encrypt(&m2));
@@ -355,9 +385,9 @@ mod live {
     fn scenario4_mod_switch_matches_seal_bit_exactly() {
         let top = params();
         let low = next_level_params(&top);
-        let mut seal = Seal::n4096(5);
+        let mut seal = Seal::n4096();
         let sk = sk_from_raw(&top, &seal.keygen());
-        let sk_low = switch_sk(&sk, &top, &low);
+        let sk_low = sk.at_level(&low).unwrap();
         let m = plaintext(4096, 50);
         let raw = seal.encrypt(&m);
 
@@ -376,7 +406,7 @@ mod live {
     #[test]
     fn scenario5_batching_slotwise_product_and_layout() {
         let p = params();
-        let mut seal = Seal::n4096(6);
+        let mut seal = Seal::n4096();
         let sk = sk_from_raw(&p, &seal.keygen());
         let mut rng = ChaCha20Rng::from_seed([0xB6; 32]);
         let rk = keygen_relin(&mut rng, &p, &sk);
@@ -431,9 +461,9 @@ mod live {
     fn large_n_against_seal(n: usize, total_primes: usize) {
         let primes = bfv_default_primes(n);
         assert_eq!(primes.len(), total_primes);
-        let mut seal = Seal::new(n, &primes, 7);
+        let mut seal = Seal::new(n, &primes);
         let p = params_for(&seal, &primes);
-        assert!(p.basis.q_total.is_none() && p.basis.q_bits() > 127, "data level must exceed 2^127");
+        assert!(p.basis().q_total.is_none() && p.basis().q_bits() > 127, "data level must exceed 2^127");
         // SEAL BFVDefault(N) 은 전체 coeff_modulus (special prime 포함) 가 HE Standard 128-bit 상한과 같다.
         let total_bits: u32 = primes.iter().map(|q| 64 - q.leading_zeros()).sum();
         assert_eq!(p.total_modulus_bits(), total_bits);
@@ -447,7 +477,7 @@ mod live {
         let c1 = from_raw(&p, &raw1);
         assert_eq!(decrypt(&p, &sk, &c1), m1, "SEAL n={n} ct → our decrypt");
         let (theirs, ours) = (seal.noise_budget(&raw1, 2), invariant_noise_budget(&p, &sk, &c1));
-        eprintln!("n={n} fresh: budget SEAL {theirs} / ours {ours} (Q bits {})", p.basis.q_bits());
+        eprintln!("n={n} fresh: budget SEAL {theirs} / ours {ours} (Q bits {})", p.basis().q_bits());
         assert!(theirs.abs_diff(ours) <= 1);
 
         // 우리 쪽에서 SEAL pk 없이 암호화하려면 우리 pk 가 필요 → 같은 sk 로 우리 keygen 대신 SEAL 암호문 사용.
@@ -464,7 +494,7 @@ mod live {
 
         // 우리 keygen / encrypt 도 n = 8192 big-Q 에서: 우리 키를 SEAL 에 주입해 SEAL 이 복호.
         let (sk2, pk2) = keygen(&mut rng, &p);
-        let mut seal2 = Seal::new(n, &primes, 8);
+        let mut seal2 = Seal::new(n, &primes);
         seal2.set_secret_key(&sk_to_raw(&sk2));
         let ct = encrypt(&mut rng, &p, &pk2, &m1);
         assert_eq!(seal2.decrypt(&to_raw(&p, &ct), 2), m1, "our n={n} encrypt → SEAL decrypt");
@@ -476,7 +506,7 @@ mod live {
     #[test]
     fn scenario7_rotations_match_seal() {
         let p = params();
-        let mut seal = Seal::n4096(9);
+        let mut seal = Seal::n4096();
         let sk = sk_from_raw(&p, &seal.keygen());
         let mut rng = ChaCha20Rng::from_seed([0xB9; 32]);
         let steps = [1i64, 7, -2, 0];
@@ -508,6 +538,126 @@ mod live {
         }
     }
 
+    /// BFV-7 (a): OS 난수 context 에서 같은 평문의 SEAL 암호화 두 번은 서로 다르다 (둘 다 복호는 된다).
+    #[test]
+    fn seal_encryptions_are_randomized() {
+        let p = params();
+        let mut seal = Seal::n4096();
+        let sk = sk_from_raw(&p, &seal.keygen());
+        let m = plaintext(4096, 100);
+        let (c1, c2) = (seal.encrypt(&m), seal.encrypt(&m));
+        assert_ne!(c1, c2, "two SEAL encryptions of one plaintext must differ");
+        // c1 (= a·u + e2) 성분까지 다르다 — u 가 새로 뽑혔다는 뜻.
+        let half = c1.len() / 2;
+        assert_ne!(c1[half..], c2[half..]);
+        for raw in [&c1, &c2] {
+            assert_eq!(decrypt(&p, &sk, &from_raw(&p, raw)), m);
+        }
+        // 다른 context 는 다른 키.
+        let mut other = Seal::n4096();
+        assert_ne!(other.keygen(), sk_to_raw(&sk));
+    }
+
+    /// BFV-7 (a) 의 근거를 고정: 고정 seed context 는 **암호화마다 같은 난수를 재사용**한다 — 같은 평문의 암호문이
+    /// bit 단위로 같고, 평문이 달라도 `c1 = a·u + e2` 성분이 같다. 그래서 테스트는 seed 를 넘기지 않는다.
+    /// (SEAL 4.3.2 `UniformRandomGeneratorFactory::create()` — 고정 seed 면 매번 `create_impl(default_seed_)`.)
+    #[test]
+    fn seeded_seal_context_reuses_encryption_randomness() {
+        let mut seal = Seal::with_seed(4096, &SEAL_N4096_Q_PRIMES, Some(1));
+        let _ = seal.keygen();
+        let (m1, m2) = (plaintext(4096, 101), plaintext(4096, 102));
+        let (a, b, c) = (seal.encrypt(&m1), seal.encrypt(&m1), seal.encrypt(&m2));
+        assert_eq!(a, b, "fixed-seed factory: identical ciphertexts");
+        let half = a.len() / 2;
+        assert_eq!(a[half..], c[half..], "same (u, e2) for a different plaintext");
+        assert_ne!(a[..half], c[..half]);
+        // 같은 seed 의 두 context 는 같은 키 (결정적 재현 — seed 를 받는 유일한 이유).
+        let mut again = Seal::with_seed(4096, &SEAL_N4096_Q_PRIMES, Some(1));
+        let mut first = Seal::with_seed(4096, &SEAL_N4096_Q_PRIMES, Some(1));
+        assert_eq!(again.keygen(), first.keygen());
+    }
+
+    /// BFV-7 (b)(c)(d): shim 은 NULL context / 잘못된 입력에 crash 하지 않고 오류를 돌려주며, 생성 실패의 원인을
+    /// 알려준다.
+    #[test]
+    fn seal_shim_reports_errors_instead_of_crashing() {
+        // (c) 생성 실패 → NULL + 메시지. 이전엔 메시지가 context 와 함께 사라졌다.
+        let err = |n: usize, primes: &[u64], t: u64| try_create(n, primes, t, None).expect_err("must fail");
+        assert_eq!(err(4096, &SEAL_N4096_Q_PRIMES[..1], T), "need data primes + 1 special prime");
+        let e = err(4096, &[SEAL_N4096_Q_PRIMES[0], SEAL_N4096_Q_PRIMES[0]], T);
+        assert!(!e.is_empty(), "duplicate primes must be reported");
+        eprintln!("duplicate primes → {e:?}");
+        let e = err(4095, &SEAL_N4096_Q_PRIMES, T);
+        assert!(!e.is_empty(), "bad degree must be reported");
+        eprintln!("n = 4095 → {e:?}");
+        let e = err(4096, &[SEAL_N4096_Q_PRIMES[0], 0], T);
+        assert!(!e.is_empty());
+        // NULL 소수 목록, 그리고 err 버퍼가 없어도 / 아주 작아도 (잘림) 안전.
+        let mut tiny = [0x7F as c_char; 4];
+        let ctx = unsafe { seal_ctx_create(4096, std::ptr::null(), 3, T, std::ptr::null(), tiny.as_mut_ptr(), tiny.len()) };
+        assert!(ctx.is_null());
+        assert_eq!(unsafe { CStr::from_ptr(tiny.as_ptr()) }.to_str().unwrap(), "nul", "truncated, NUL-terminated");
+        let ctx = unsafe { seal_ctx_create(4096, std::ptr::null(), 3, T, std::ptr::null(), std::ptr::null_mut(), 0) };
+        assert!(ctx.is_null());
+
+        // (b) NULL context: 모든 entry point 가 음수 (이전엔 lambda 안에서 NULL 역참조).
+        let null: *mut SealCtx = std::ptr::null_mut();
+        let mut buf = vec![0u64; 2 * 2 * 4096];
+        let m = vec![0u64; 4096];
+        unsafe {
+            assert_eq!(CStr::from_ptr(seal_last_error(null)).to_str().unwrap(), "null context");
+            assert_eq!(seal_data_primes(null), 0);
+            assert!(seal_keygen(null, buf.as_mut_ptr()) < 0);
+            assert!(seal_set_secret_key(null, buf.as_ptr()) < 0);
+            assert!(seal_encrypt(null, m.as_ptr(), buf.as_mut_ptr()) < 0);
+            assert!(seal_decrypt_at(null, buf.as_ptr(), 2, 2, buf.as_mut_ptr()) < 0);
+            assert!(seal_noise_budget_at(null, buf.as_ptr(), 2, 2) < 0);
+            assert!(seal_mod_switch_to_next(null, buf.as_ptr(), 2, 2, buf.as_mut_ptr()) < 0);
+            assert!(seal_multiply(null, buf.as_ptr(), buf.as_ptr(), 0, buf.as_mut_ptr()) < 0);
+            assert!(seal_batch_encode(null, m.as_ptr(), buf.as_mut_ptr()) < 0);
+            assert!(seal_batch_decode(null, m.as_ptr(), buf.as_mut_ptr()) < 0);
+            assert!(seal_rotate(null, buf.as_ptr(), 1, buf.as_mut_ptr()) < 0);
+            seal_ctx_destroy(null);
+        }
+
+        let mut seal = Seal::n4096();
+        let last_error = |seal: &Seal| unsafe { CStr::from_ptr(seal_last_error(seal.ctx)) }.to_string_lossy().into_owned();
+        // 키가 없을 때 / NULL 버퍼.
+        assert!(unsafe { seal_encrypt(seal.ctx, m.as_ptr(), buf.as_mut_ptr()) } < 0);
+        assert!(last_error(&seal).contains("no public key"));
+        assert!(unsafe { seal_keygen(seal.ctx, std::ptr::null_mut()) } < 0);
+        assert_eq!(last_error(&seal), "null output buffer");
+        let _ = seal.keygen();
+        assert!(unsafe { seal_encrypt(seal.ctx, std::ptr::null(), buf.as_mut_ptr()) } < 0);
+        assert_eq!(last_error(&seal), "null buffer");
+        assert!(unsafe { seal_decrypt_at(seal.ctx, std::ptr::null(), 2, 2, buf.as_mut_ptr()) } < 0);
+        assert_eq!(last_error(&seal), "null ciphertext buffer");
+
+        // (d) 평문 계수 ≥ t: 이전엔 검사 없이 SEAL 에 넘어갔다.
+        for bad in [T, T + 1, u64::MAX] {
+            let mut over = m.clone();
+            over[4095] = bad;
+            assert!(unsafe { seal_encrypt(seal.ctx, over.as_ptr(), buf.as_mut_ptr()) } < 0, "m[j] = {bad}");
+            assert_eq!(last_error(&seal), "plaintext coefficient >= t");
+            assert!(unsafe { seal_batch_decode(seal.ctx, over.as_ptr(), buf.as_mut_ptr()) } < 0);
+        }
+        let mut edge = m.clone();
+        edge[4095] = T - 1;
+        assert_eq!(unsafe { seal_encrypt(seal.ctx, edge.as_ptr(), buf.as_mut_ptr()) }, 0, "t − 1 is in range");
+        // 암호문: residue ≥ q_i, 성분 수, 없는 level.
+        let ct = seal.encrypt(&m);
+        let mut bad = ct.clone();
+        bad[0] = SEAL_N4096_Q_PRIMES[0];
+        assert!(unsafe { seal_decrypt_at(seal.ctx, bad.as_ptr(), 2, 2, buf.as_mut_ptr()) } < 0);
+        assert_eq!(last_error(&seal), "ciphertext residue >= q_i");
+        for dim in [0usize, 1, 4] {
+            assert!(unsafe { seal_decrypt_at(seal.ctx, ct.as_ptr(), dim, 2, buf.as_mut_ptr()) } < 0, "dim {dim}");
+        }
+        assert!(unsafe { seal_decrypt_at(seal.ctx, ct.as_ptr(), 2, 7, buf.as_mut_ptr()) } < 0);
+        // 오류 뒤에도 context 는 계속 쓸 수 있다.
+        assert_eq!(seal.decrypt(&ct, 2), m);
+    }
+
     /// 음성 대조: 다른 키 → 실패·budget 0. c0 의 계수 0 에 Δ 를 더하면 복호 결과 계수 0 만 정확히 +1.
     /// (Δ/2 는 반올림 경계라 잡음 부호에 따라 갈린다 — 결정적이지 않아 쓰지 않음.)
     #[test]
@@ -518,12 +668,12 @@ mod live {
         let m = plaintext(4096, 40);
         let raw = to_raw(&p, &encrypt(&mut rng, &p, &pk, &m));
 
-        let mut other = Seal::n4096(5);
+        let mut other = Seal::n4096();
         let _ = other.keygen();
         assert_ne!(other.decrypt(&raw, 2), m, "wrong key must not decrypt");
         assert_eq!(other.noise_budget(&raw, 2), 0);
 
-        let mut seal = Seal::n4096(6);
+        let mut seal = Seal::n4096();
         seal.set_secret_key(&sk_to_raw(&sk));
         let mut tampered = raw.clone();
         let q: u128 = SEAL_N4096_Q_PRIMES[..2].iter().map(|&q| q as u128).product();

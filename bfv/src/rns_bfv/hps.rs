@@ -39,10 +39,13 @@ use zeroize::Zeroizing;
 extern crate alloc;
 
 /// HPS 곱셈 / RNS-native decrypt 용 사전계산 (params 생성 시 1 회).
+///
+/// **저수준 API** — [`Self::hom_mul`] / [`Self::decrypt_scale`] 는 입력을 검증하지 않는다 (행 수 = Q 의 소수 수,
+/// 행 길이 = N, residue `< q_i` 가 아니면 panic 하거나 틀린 값). 외부 입력은 `try_hom_mul` / `try_decrypt` 로.
 #[derive(Clone, Debug)]
 pub struct HpsContext {
     /// 보조 basis P 의 소수들 (61-bit, `≡ 1 mod 2N`).
-    pub p_primes: Vec<u64>,
+    p_primes: Vec<u64>,
     p_moduli: Vec<Modulus>,
     p_ntt: Vec<NttTables>,
     q_moduli: Vec<Modulus>,
@@ -70,6 +73,11 @@ impl HpsContext {
         let q_bits: u32 = q_primes.iter().map(|&q| 64 - q.leading_zeros()).sum();
         let need_bits = q_bits + (64 - t.leading_zeros()) + n.trailing_zeros() + 3;
         need_bits.div_ceil(Self::P_PRIME_BITS - 1) as usize
+    }
+
+    /// 보조 basis P 의 소수들 (61-bit, `≡ 1 mod 2N`, Q 와 서로 소).
+    pub fn aux_primes(&self) -> &[u64] {
+        &self.p_primes
     }
 
     /// `n`, Q 소수들, 평문 modulus t 로부터 생성.
@@ -182,7 +190,7 @@ impl HpsContext {
         // c (|c| < P/2) → mod q_i
         let mut c_q = vec![vec![0u64; n]; k];
         self.p_to_q.convert(&r_p, &mut c_q);
-        let mut out = RnsPoly::from_single_prime(c_q);
+        let mut out = RnsPoly::from_residues(c_q);
         out.ntt_forward_assign(q_ntt);
         out
     }

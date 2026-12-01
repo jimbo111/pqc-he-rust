@@ -22,6 +22,13 @@
 //!   RNS 변종은 **key-switching special prime 까지 포함한 `Q·P`** 로 판정한다 (relin / Galois key 가 그 modulus
 //!   위의 RLWE 표본) — SEAL 과 같은 구조는 [`rns_bfv::RnsBfvParams::from_coeff_modulus`].
 //!
+//! - **신뢰할 수 없는 입력** (BFV-3): 암호문 · 공개키 · 평가 키는 모양과 범위가 보장되지 않는다. 모든 연산은
+//!   진입부에서 `validate` 를 부르며, `try_*` 판 (`try_decrypt`, `try_hom_add`, `try_hom_mul`, `try_relinearize`,
+//!   `try_apply_galois` / `try_rotate_*`, `try_mod_switch`, `try_encrypt`) 은 [`Error`] 를 돌려주고 기존 이름은 같은
+//!   오류로 panic 한다 — index panic 이나 "q 이상인 residue 가 조용히 퍼지는" 일은 없다. 외부 입력을 다루는
+//!   서비스는 `try_*` 를 쓸 것 (panic = DoS). 평가 키는 필드가 비공개이고 `try_from_parts` 로만 외부 성분을
+//!   받는다. 자세한 내용은 [`error`] 모듈 doc. 검증은 모양·범위만 본다 — 위의 decryption-oracle 경고는 그대로다.
+//!
 //! - **난수원** (BFV-4): 비밀을 만드는 모든 진입점 (keygen, encrypt, relin / Galois keygen,
 //!   [`SecretDist::sample_signed`]) 은 `R: RngCore + CryptoRng` 를 요구한다 — 통계용 PRNG (`SmallRng`, 카운터 등)
 //!   를 실수로 넘기면 컴파일되지 않는다. 테스트의 고정 seed 는 `ChaCha20Rng` (CSPRNG) 로.
@@ -52,6 +59,60 @@
 //! accepts::<Counter>(bfv::keygen);
 //! ```
 //!
+//! # 불변식을 지키는 API (REF-6 / REF-7 / REF-8)
+//!
+//! 파라미터 ([`BfvParams`], [`rns_bfv::RnsBfvParams`]), 비밀키, 평가 키 (`RelinKey`, `KeySwitchKey`, `GaloisKeys`)
+//! 의 필드는 **비공개**다 — 읽기는 getter, 만들기 / 바꾸기는 검증하는 생성자 (`try_new*`, `with_secret_dist`,
+//! `from_coeffs` / `from_coeff_residues`, `at_level`, `try_from_parts`) 로만 한다. 이전엔 `pub` 필드로 검증을
+//! 우회할 수 있었다:
+//!
+//! ```compile_fail,E0616
+//! // 생성 뒤에 sparse weight 를 범위 밖으로 — 이제 컴파일되지 않는다 (`with_secret_dist` 가 다시 검증).
+//! let mut p = bfv::BfvParams::toy_n4();
+//! p.secret_dist = bfv::SecretDist::SparseTernary(5);
+//! ```
+//!
+//! ```compile_fail,E0616
+//! // t 만 바꾸면 Δ / HPS 사전계산과 어긋났다.
+//! let mut p = bfv::rns_bfv::RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1);
+//! p.t = 16;
+//! ```
+//!
+//! ```compile_fail,E0616
+//! // s_coeff 와 NTT cache s_ntt 를 따로 건드릴 수 없다.
+//! use rand_chacha::rand_core::SeedableRng;
+//! let p = bfv::rns_bfv::RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1);
+//! let (mut sk, _) = bfv::rns_bfv::keygen(&mut rand_chacha::ChaCha20Rng::from_seed([0; 32]), &p);
+//! sk.s_ntt.residues[0][0] = 1;
+//! ```
+//!
+//! ```compile_fail,E0616
+//! // key-switching key 의 special prime 은 params 가 정한다.
+//! use rand_chacha::rand_core::SeedableRng;
+//! let p = bfv::rns_bfv::RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1);
+//! let mut rng = rand_chacha::ChaCha20Rng::from_seed([0; 32]);
+//! let (sk, _) = bfv::rns_bfv::keygen(&mut rng, &p);
+//! let mut rk = bfv::rns_bfv::relin::keygen_relin(&mut rng, &p, &sk);
+//! rk.special_prime = 17;
+//! ```
+//!
+//! ```
+//! // 대조: 같은 일을 하는 검증된 경로는 컴파일되고 동작한다.
+//! use rand_chacha::rand_core::SeedableRng;
+//! let p = bfv::rns_bfv::RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1);
+//! assert_eq!((p.n(), p.t(), p.primes()), (4, 8, &[7681u64, 65537][..]));
+//! assert!(p.clone().with_secret_dist(bfv::SecretDist::SparseTernary(5)).is_err());
+//! let mut rng = rand_chacha::ChaCha20Rng::from_seed([0; 32]);
+//! let (sk, _) = bfv::rns_bfv::keygen(&mut rng, &p);
+//! let rk = bfv::rns_bfv::relin::keygen_relin(&mut rng, &p, &sk);
+//! assert_eq!(rk.special_prime(), p.special_prime());
+//! let same = bfv::rns_bfv::RnsSecretKey::from_coeff_residues(&p, sk.coeff_residues().to_vec()).unwrap();
+//! assert_eq!(same.k(), 2);
+//! ```
+//!
+//! 암호문과 공개키의 성분은 공개 필드로 남는다 (공개 데이터이고 직렬화 형식을 crate 가 정하지 않는다) —
+//! 대신 모든 연산이 `validate` 를 부른다 (BFV-3).
+//!
 //! Phase 진행 상태는 [`../../dir/README.md`](../../dir/README.md) 참조.
 
 #![forbid(unsafe_code)]
@@ -75,7 +136,7 @@ pub mod encoder;
 pub mod rns_bfv;
 
 pub use ciphertext::Ciphertext;
-pub use error::ParamError;
+pub use error::{Error, ParamError};
 pub use keygen::{keygen, PublicKey, SecretKey};
 pub use params::BfvParams;
 pub use secret::SecretDist;

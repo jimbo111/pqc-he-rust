@@ -22,15 +22,15 @@ use crate::error::ParamError;
 
 extern crate alloc;
 
-/// Batching encoder over Z_t.
+/// Batching encoder over Z_t. 필드는 비공개 (REF-6 — `n` / `t` 만 바꾸면 table 과 어긋난다); 읽기는 getter.
 #[derive(Clone, Debug)]
 pub struct BatchEncoder {
     /// Polynomial degree N.
-    pub n: usize,
+    n: usize,
     /// Plaintext modulus t (prime, t ≡ 1 mod 2N).
-    pub t: u64,
+    t: u64,
     /// NTT tables over Z_t.
-    pub tables: NttTables,
+    tables: NttTables,
     /// SEAL 행렬 배치: `matrix_index[i]` = slot i 가 놓이는 NTT 출력 위치.
     matrix_index: Vec<usize>,
 }
@@ -57,6 +57,21 @@ fn matrix_index_map(n: usize) -> Vec<usize> {
 }
 
 impl BatchEncoder {
+    /// Polynomial degree N (= slot 수).
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// Plaintext modulus t (소수, `t ≡ 1 mod 2N`).
+    pub fn t(&self) -> u64 {
+        self.t
+    }
+
+    /// Z_t 위의 NTT table.
+    pub fn ntt_tables(&self) -> &NttTables {
+        &self.tables
+    }
+
     /// Build encoder. Requires `t` prime + `t ≡ 1 (mod 2n)` + `psi_t` primitive 2n-th root mod t —
     /// [`Self::try_new`] 가 `Err` 면 그 메시지로 panic.
     pub fn new(n: usize, t: u64, psi_t: u64) -> Self {

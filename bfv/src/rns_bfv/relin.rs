@@ -38,19 +38,108 @@ use zeroize::Zeroizing;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsSecretKey;
 use super::params::RnsBfvParams;
+use crate::error::{check_rows, Error};
 
 extern crate alloc;
 
 /// Special-prime key-switching key `s_from → s` — `k` 개의 `(b_i, a_i)`, 각 성분은 `q_0..q_{k−1}, P` 위의
 /// NTT 도메인 residue. relin (`s_from = s²`) 과 Galois 회전 (`s_from = s(X^g)`, [`super::galois`]) 이 공유.
-#[derive(Clone, Debug)]
+///
+/// 필드는 비공개 (BFV-3): 만드는 길은 keygen ([`keygen_relin`], [`super::galois::keygen_galois`]) 과, 외부에서
+/// 받은 키를 검증하는 [`KeySwitchKey::try_from_parts`] 뿐이다 — 그래서 "모양이 맞고 residue 가 범위 안" 은 타입의
+/// 불변식이고, 연산은 params 와의 호환 (level · basis · special prime · N) 만 다시 확인한다.
+/// `Debug` 는 모양만 출력한다 (derive 는 n = 1024, k = 2 에서도 ≈ 16 만 자를 찍었다).
+#[derive(Clone)]
 pub struct KeySwitchKey {
     /// 키를 만든 params 의 특수 소수 P (`key_switch` 가 params 의 P 와 같은지 확인).
-    pub special_prime: u64,
+    special_prime: u64,
     /// 키를 만든 level 의 Q 소수들 (하위 level 은 이 prefix 여야 함).
     q_primes: Vec<u64>,
     /// `keys[i] = (b_i, a_i)`; residues 순서 `[q_0, …, q_{k−1}, P]`.
-    pub keys: Vec<(RnsPoly, RnsPoly)>,
+    keys: Vec<(RnsPoly, RnsPoly)>,
+}
+
+impl core::fmt::Debug for KeySwitchKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("KeySwitchKey")
+            .field("k", &self.keys.len())
+            .field("n", &self.n())
+            .field("special_prime", &self.special_prime)
+            .finish()
+    }
+}
+
+impl KeySwitchKey {
+    /// 외부에서 받은 성분으로 생성 — `params` 는 **키를 만든 level** 의 것. `keys[i] = (b_i, a_i)`, 각 다항식은
+    /// `[q_0, …, q_{k−1}, P]` 순서의 `k + 1` 행 (NTT 도메인). [`Self::validate`] 와 같은 검사를 한다.
+    pub fn try_from_parts(params: &RnsBfvParams, keys: Vec<(RnsPoly, RnsPoly)>) -> Result<Self, Error> {
+        let key = Self { special_prime: params.special_prime(), q_primes: params.basis.primes.clone(), keys };
+        if key.keys.len() != params.k() {
+            return Err(Error::Dimension { what: "key-switching key components", expected: params.k(), got: key.keys.len() });
+        }
+        key.validate(params)?;
+        Ok(key)
+    }
+
+    /// 전체 검증 (BFV-3) — `params` 는 키 생성 level 또는 그 하위 level:
+    /// - params 와의 호환 (`params.k() ≤` 키 level, 소수 prefix, special prime, N),
+    /// - 성분 수 = 키 level 의 소수 수, 각 `(b_i, a_i)` 가 `k_key + 1` 행 (마지막 = P 행) × N,
+    /// - 모든 residue 가 해당 modulus 미만.
+    pub fn validate(&self, params: &RnsBfvParams) -> Result<(), Error> {
+        self.check_compat(params)?;
+        if self.keys.len() != self.q_primes.len() {
+            return Err(Error::Dimension {
+                what: "key-switching key components",
+                expected: self.q_primes.len(),
+                got: self.keys.len(),
+            });
+        }
+        let moduli: Vec<u64> = self.q_primes.iter().copied().chain([self.special_prime]).collect();
+        for (b, a) in &self.keys {
+            check_rows("key-switching key b", &b.residues, &moduli, params.n)?;
+            check_rows("key-switching key a", &a.residues, &moduli, params.n)?;
+        }
+        Ok(())
+    }
+
+    /// params 와의 호환만 (O(k)): `params.k() ≤` 키 level, `params` 의 소수가 키 소수의 prefix, special prime
+    /// 과 N 이 같음. 모양·범위는 생성 시 보장된 불변식이라 연산마다 다시 훑지 않는다.
+    pub(crate) fn check_compat(&self, params: &RnsBfvParams) -> Result<(), Error> {
+        let l = params.k();
+        if l > self.keys.len() || l > self.q_primes.len() {
+            return Err(Error::KeyMismatch("ciphertext level above the key-switching key level"));
+        }
+        if self.q_primes[..l] != params.basis.primes[..] {
+            return Err(Error::KeyMismatch("key was made for a different basis"));
+        }
+        if self.special_prime != params.special_prime() {
+            return Err(Error::KeyMismatch("key was made for a different special prime"));
+        }
+        if self.n() != params.n {
+            return Err(Error::Dimension { what: "key-switching key", expected: params.n, got: self.n() });
+        }
+        Ok(())
+    }
+
+    /// 다항식 차수 N (첫 성분 첫 행의 길이).
+    fn n(&self) -> usize {
+        self.keys.first().and_then(|(b, _)| b.residues.first()).map_or(0, Vec::len)
+    }
+
+    /// 키를 만든 params 의 special prime P.
+    pub fn special_prime(&self) -> u64 {
+        self.special_prime
+    }
+
+    /// 키를 만든 level 의 data prime 들 (하위 level 은 이 prefix).
+    pub fn level_primes(&self) -> &[u64] {
+        &self.q_primes
+    }
+
+    /// `keys[i] = (b_i, a_i)`; 각 다항식의 residue 행 순서는 `[q_0, …, q_{k−1}, P]` (NTT 도메인).
+    pub fn keys(&self) -> &[(RnsPoly, RnsPoly)] {
+        &self.keys
+    }
 }
 
 /// RNS relinearization key (`s² → s`).
@@ -75,7 +164,8 @@ pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
     params: &RnsBfvParams,
     sk: &RnsSecretKey,
     from_qp: impl FnOnce(&[Modulus], &[&NttTables], &[Vec<u64>]) -> Zeroizing<Vec<Vec<u64>>>,
-) -> KeySwitchKey {
+) -> Result<KeySwitchKey, Error> {
+    sk.check_shape(params)?;
     let n = params.n;
     let k = params.k();
     let q_primes = params.basis.primes.clone();
@@ -124,25 +214,36 @@ pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
         })
         .collect();
 
-    KeySwitchKey { special_prime: p, q_primes, keys }
+    Ok(KeySwitchKey { special_prime: p, q_primes, keys })
 }
 
-/// Relin key 생성 (top-level `params`) — `s² → s`.
+/// Relin key 생성 (top-level `params`) — `s² → s`. `sk` 가 다른 level 의 것이면 panic ([`try_keygen_relin`]).
 pub fn keygen_relin<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey) -> RnsRelinKey {
+    try_keygen_relin(rng, params, sk).unwrap_or_else(|e| panic!("rns_bfv::keygen_relin: {e}"))
+}
+
+/// [`keygen_relin`] 의 `Result` 판 — `sk` 의 level 이 `params` 와 다르면 [`Error::Level`].
+pub fn try_keygen_relin<R: RngCore + CryptoRng>(
+    rng: &mut R,
+    params: &RnsBfvParams,
+    sk: &RnsSecretKey,
+) -> Result<RnsRelinKey, Error> {
     keyswitch_keygen(rng, params, sk, |moduli, _, s_qp| {
         Zeroizing::new(s_qp.iter().zip(moduli).map(|(r, m)| r.iter().map(|&x| m.mul(x, x)).collect()).collect())
     })
 }
 
 /// Key switching: NTT 도메인 다항식 `c` (s_from 의 계수) → `(δ_b, δ_a)` with `δ_b + δ_a·s ≈ c·s_from`.
-/// `params` 는 키 생성 level 또는 그 하위 level.
-pub(crate) fn key_switch(params: &RnsBfvParams, c_ntt: &RnsPoly, key: &KeySwitchKey) -> (RnsPoly, RnsPoly) {
+/// `params` 는 키 생성 level 또는 그 하위 level. `c_ntt` 는 검증된 암호문의 성분이어야 한다 (k 행 × N, 범위 안).
+pub(crate) fn key_switch(
+    params: &RnsBfvParams,
+    c_ntt: &RnsPoly,
+    key: &KeySwitchKey,
+) -> Result<(RnsPoly, RnsPoly), Error> {
+    key.check_compat(params)?;
     let n = params.n;
     let l = params.k();
-    assert!(l <= key.keys.len(), "ciphertext level above the key-switching key level");
-    assert_eq!(&key.q_primes[..l], &params.basis.primes[..], "key was made for a different basis");
     let p = params.special_prime();
-    assert_eq!(key.special_prime, p, "key was made for a different special prime");
     let special_ntt: &NttTables = params.special_ntt();
     let p_mod = Modulus::new(p);
     let k_key = key.keys.len();
@@ -190,18 +291,27 @@ pub(crate) fn key_switch(params: &RnsBfvParams, c_ntt: &RnsPoly, key: &KeySwitch
             })
             .collect()
     };
-    (RnsPoly { residues: mod_down(acc_b) }, RnsPoly { residues: mod_down(acc_a) })
+    Ok((RnsPoly { residues: mod_down(acc_b) }, RnsPoly { residues: mod_down(acc_a) }))
 }
 
 /// 3 성분 → 2 성분. `params` 는 키 생성 level 또는 그 하위 level (`next_level_params` 로 만든 것).
+///
+/// 입력이 3 성분이 아니거나, 암호문이 검증을 통과하지 못하거나, 키가 params 와 맞지 않으면 panic —
+/// `Result` 판은 [`try_relinearize`].
 pub fn relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinKey) -> RnsCiphertext {
-    assert_eq!(ct.dim(), 3, "relinearize expects 3-component input");
-    let (delta_b, delta_a) = key_switch(params, &ct.components[2], rk);
+    try_relinearize(params, ct, rk).unwrap_or_else(|e| panic!("rns_bfv::relinearize: {e}"))
+}
+
+/// [`relinearize`] 의 `Result` 판 (BFV-3): 암호문은 정확히 3 성분 + [`RnsCiphertext::validate`] (잘린 `c2` 는
+/// 이전에 NTT 안쪽에서 panic), 키는 level · basis · special prime 호환 ([`Error::KeyMismatch`]).
+pub fn try_relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinKey) -> Result<RnsCiphertext, Error> {
+    ct.validate_dim(params, 3)?;
+    let (delta_b, delta_a) = key_switch(params, &ct.components[2], rk)?;
     let mut c0 = ct.components[0].clone();
     let mut c1 = ct.components[1].clone();
     c0.add_assign(&delta_b, &params.basis);
     c1.add_assign(&delta_a, &params.basis);
-    RnsCiphertext { components: vec![c0, c1] }
+    Ok(RnsCiphertext { components: vec![c0, c1] })
 }
 
 #[cfg(test)]
@@ -349,13 +459,13 @@ mod tests {
 
     #[test]
     fn top_level_key_works_after_mod_switch() {
-        use crate::rns_bfv::mod_switch::{mod_switch, next_level_params, switch_sk};
+        use crate::rns_bfv::mod_switch::{mod_switch, next_level_params};
         let top = params();
         let low = next_level_params(&top);
         let mut rng = ChaCha20Rng::from_seed([0x22; 32]);
         let (sk, pk) = keygen(&mut rng, &top);
         let rk = keygen_relin(&mut rng, &top, &sk);
-        let sk_low = switch_sk(&sk, &top, &low);
+        let sk_low = sk.at_level(&low).unwrap();
 
         let m: Vec<u64> = (0..top.n as u64).map(|i| (i * i + 1) % 2).collect();
         let ct = mod_switch(&top, &low, &encrypt(&mut rng, &top, &pk, &m));

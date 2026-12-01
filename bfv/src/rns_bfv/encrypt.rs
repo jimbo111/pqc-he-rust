@@ -8,21 +8,33 @@ use zeroize::Zeroizing;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::{signed_to_rns, RnsPublicKey};
 use super::params::RnsBfvParams;
+use crate::error::Error;
 use crate::secret::SecretDist;
 
 extern crate alloc;
 
 /// Encrypt a plaintext polynomial `m ∈ R_t` (coefficient domain, each ∈ [0, t)).
+///
+/// 입력이 틀리면 (평문 길이 / 범위, 공개키 모양) panic — `Result` 판은 [`try_encrypt`].
 pub fn encrypt<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &RnsBfvParams,
     pk: &RnsPublicKey,
     m_coeff: &[u64],
 ) -> RnsCiphertext {
-    assert_eq!(m_coeff.len(), params.n);
-    for &c in m_coeff {
-        assert!(c < params.t, "plaintext coef {} ≥ t={}", c, params.t);
-    }
+    try_encrypt(rng, params, pk, m_coeff).unwrap_or_else(|e| panic!("rns_bfv::encrypt: {e}"))
+}
+
+/// [`encrypt`] 의 `Result` 판 (BFV-3): 평문 길이 ≠ N → [`Error::Dimension`], 계수 ≥ t →
+/// [`Error::PlaintextRange`], 공개키 → [`RnsPublicKey::validate`] 의 오류. 오류면 RNG 를 쓰지 않는다.
+pub fn try_encrypt<R: RngCore + CryptoRng>(
+    rng: &mut R,
+    params: &RnsBfvParams,
+    pk: &RnsPublicKey,
+    m_coeff: &[u64],
+) -> Result<RnsCiphertext, Error> {
+    crate::encrypt::check_plaintext(m_coeff, params.n, params.t)?;
+    pk.validate(params)?;
     let n = params.n;
     let k = params.k();
     let basis = &params.basis;
@@ -62,7 +74,7 @@ pub fn encrypt<R: RngCore + CryptoRng>(
     c1.pointwise_mul_assign(&u_ntt, basis);
     c1.add_assign(&e2_ntt, basis);
 
-    RnsCiphertext { components: vec![c0, c1] }
+    Ok(RnsCiphertext { components: vec![c0, c1] })
 }
 
 #[cfg(test)]

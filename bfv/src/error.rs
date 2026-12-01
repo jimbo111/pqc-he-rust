@@ -1,4 +1,19 @@
-//! 파라미터 검증 오류 (결정 A3).
+//! 오류 타입 — 파라미터 검증 ([`ParamError`], 결정 A3) 과 연산 입력 검증 ([`Error`], BFV-3).
+//!
+//! # 신뢰할 수 없는 입력 (BFV-3)
+//!
+//! 암호문·공개키·평가 키는 네트워크나 파일에서 온다. 이전엔 모양이 틀린 입력 (성분 0 개, 길이가 다른 residue
+//! 행, 소수 개수 불일치) 이 index / assert panic 을 냈고, **residue ≥ q_i 는 release 빌드에서 panic 없이 틀린
+//! 결과** (`hom_add` 가 q 이상인 residue 를 그대로 돌려줌) 를 냈다. 이제:
+//!
+//! - 각 타입에 `validate(&self, params) -> Result<(), Error>` 가 있다 (`Ciphertext`, `RnsCiphertext`, `PublicKey`,
+//!   `RnsPublicKey`, `RelinKey`, `KeySwitchKey`, `GaloisKeys`).
+//! - 연산마다 `try_*` 판이 있어 입력을 검증하고 `Err` 를 돌려준다 — **외부 입력에는 `try_*` 를 쓸 것.**
+//! - 기존 이름 (`decrypt`, `hom_add`, …) 은 같은 검증을 하고 `Err` 면 그 메시지로 panic 하는 얇은 wrapper 다
+//!   (결정 A3: panic API 는 호환을 위해 유지). 즉 어느 쪽을 쓰든 "조용히 틀린 결과" 는 없다.
+//!
+//! 검증은 모양과 범위만 본다 — 암호문이 "정직하게 만들어졌는지" 는 알 수 없다 (BFV 는 malleable, crate doc 의
+//! 보안 모델 참조).
 //!
 //! HPS (B1) 이후 lifted 경로의 크기 bound 가 사라졌으므로, 남은 검증은 전부 "파라미터가 수학적으로
 //! 성립하는가" 이다. Q = ∏ q_i 의 크기 제한은 소수 개수뿐이다 (data 소수 ≤ 64 개, 각 < 2^62, HPS 보조 소수 ≤ 64 개 —
@@ -7,7 +22,7 @@
 //! 하위 계층 (`NttTables`, `Modulus`, `RnsBasis`, `BaseConverter`) 이 assert 로 막을 조건까지 **미리** 검사해
 //! `Err` 로 돌려준다. `new` 는 같은 검사를 하고 메시지와 함께 panic 하는 얇은 wrapper (기존 호출부 호환).
 //!
-//! 연산 함수 (`hom_mul` 의 성분 수 불일치 등) 의 assert 는 프로그래머 오류라 panic 으로 남긴다.
+//! 연산 함수의 입력 오류 (성분 수 불일치 등) 는 [`Error`] — `try_*` 는 `Err`, 기존 이름은 그 메시지로 panic.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -25,8 +40,132 @@ extern crate alloc;
 /// 막는다 — `usize` 로는 2^63 도 "2 의 거듭제곱" 이라 상한이 없으면 `2·N` 이 0 으로 wrap 한다 (BFV-2).
 pub const MAX_DEGREE: usize = 1 << 17;
 
+/// 암호문 성분 수의 상한: fresh / relin 후 2, HomMul 직후 3. 이보다 긴 암호문을 만드는 연산은 없다.
+pub const MAX_CIPHERTEXT_COMPONENTS: usize = 3;
+
+/// 연산 입력 (암호문 · 키 · 평문) 검증 오류 — `try_*` API 와 각 타입의 `validate` 가 돌려준다 (BFV-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// 파라미터 자체가 성립하지 않음.
+    Param(ParamError),
+    /// 암호문 성분 수가 이 연산이 받는 범위 `[min, max]` 밖 (일반 암호문 2..=3, HomMul / 회전 입력 2, relin 입력 3).
+    ComponentCount {
+        /// 받은 성분 수.
+        got: usize,
+        /// 허용 최소.
+        min: usize,
+        /// 허용 최대.
+        max: usize,
+    },
+    /// 길이 불일치 — 다항식 계수 수 (≠ N), 키 성분 수, 평문 길이 등.
+    Dimension {
+        /// 무엇의 길이인지.
+        what: &'static str,
+        /// 기대값.
+        expected: usize,
+        /// 받은 값.
+        got: usize,
+    },
+    /// RNS 소수 개수 (level) 불일치 — 다른 level 의 암호문 / 키.
+    Level {
+        /// 무엇의 level 인지.
+        what: &'static str,
+        /// params 의 소수 개수.
+        expected: usize,
+        /// 받은 residue 행 수.
+        got: usize,
+    },
+    /// residue 가 `[0, q_i)` 밖 (정규화되지 않은 입력).
+    ResidueOutOfRange {
+        /// 어느 객체인지.
+        what: &'static str,
+    },
+    /// 이 Galois 원소의 key 가 없음.
+    MissingGaloisKey(u64),
+    /// Galois 원소가 홀수가 아니거나 `[1, 2N)` 밖, 또는 key 집합에 중복.
+    InvalidGaloisElement(u64),
+    /// 회전 step 이 범위 밖 (`|step| < N/2`, `rotate_rows` 는 step ≠ 0).
+    InvalidRotation(i64),
+    /// 평문 계수가 `[0, t)` 밖.
+    PlaintextRange,
+    /// 키가 이 params 와 맞지 않음 (다른 basis · special prime · level, 잘못된 relin base 등).
+    KeyMismatch(&'static str),
+    /// 비밀키가 ternary 가 아니거나 소수 간 residue 가 서로 다른 계수를 가리킴.
+    InvalidSecretKey,
+    /// 두 파라미터 집합이 이 연산에 맞지 않음 (mod switch 의 `from` / `to` 가 이웃 level 이 아님 등).
+    ParamsMismatch(&'static str),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Param(e) => write!(f, "{e}"),
+            Error::ComponentCount { got, min, max } if min == max => {
+                write!(f, "ciphertext has {got} components, this operation expects {min}")
+            }
+            Error::ComponentCount { got, min, max } => {
+                write!(f, "ciphertext has {got} components, expected {min}..={max}")
+            }
+            Error::Dimension { what, expected, got } => write!(f, "{what}: length {got}, expected {expected}"),
+            Error::Level { what, expected, got } => {
+                write!(f, "{what}: {got} RNS residue rows, parameters have {expected} primes")
+            }
+            Error::ResidueOutOfRange { what } => write!(f, "{what}: residue not in [0, q_i)"),
+            Error::MissingGaloisKey(g) => write!(f, "no Galois key for element {g}"),
+            Error::InvalidGaloisElement(g) => write!(f, "invalid Galois element {g} (must be odd, in [1, 2N), unique)"),
+            Error::InvalidRotation(s) => write!(f, "rotation step {s} out of range (|step| < N/2; rows need step ≠ 0)"),
+            Error::PlaintextRange => f.write_str("plaintext coefficient not in [0, t)"),
+            Error::KeyMismatch(why) => write!(f, "key does not match the parameters: {why}"),
+            Error::InvalidSecretKey => f.write_str("secret key is not a consistent ternary polynomial"),
+            Error::ParamsMismatch(why) => write!(f, "parameter sets do not fit this operation: {why}"),
+        }
+    }
+}
+
+impl core::error::Error for Error {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Error::Param(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<ParamError> for Error {
+    fn from(e: ParamError) -> Self {
+        Error::Param(e)
+    }
+}
+
+/// `rows` 가 `moduli.len()` 개의 길이 `n` 행이고 모든 residue 가 `< moduli[i]` 인지 (공개 데이터 전용 — 분기함).
+pub(crate) fn check_rows(what: &'static str, rows: &[Vec<u64>], moduli: &[u64], n: usize) -> Result<(), Error> {
+    if rows.len() != moduli.len() {
+        return Err(Error::Level { what, expected: moduli.len(), got: rows.len() });
+    }
+    for (row, &q) in rows.iter().zip(moduli) {
+        if row.len() != n {
+            return Err(Error::Dimension { what, expected: n, got: row.len() });
+        }
+        if row.iter().any(|&x| x >= q) {
+            return Err(Error::ResidueOutOfRange { what });
+        }
+    }
+    Ok(())
+}
+
+/// 성분 수가 `[min, max]` 안인지.
+pub(crate) fn check_dim(got: usize, min: usize, max: usize) -> Result<(), Error> {
+    if (min..=max).contains(&got) {
+        Ok(())
+    } else {
+        Err(Error::ComponentCount { got, min, max })
+    }
+}
+
 /// BFV 파라미터 오류.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParamError {
     /// N 이 2 의 거듭제곱 (≥ 2) 이 아님.
     DegreeNotPowerOfTwo(usize),
@@ -60,6 +199,13 @@ pub enum ParamError {
     BadPlaintextModulus(u64),
     /// Δ = ⌊Q/t⌋ < 2.
     DeltaTooSmall {
+        /// 평문 modulus.
+        t: u64,
+    },
+    /// t 가 Q 에 비해 너무 커서 **fresh 암호문조차 복호를 보장할 수 없음**:
+    /// `2·(t·B + (t − 1)²) ≥ Q`, `B` = [`fresh_noise_bound`]`(N, η)`. 근거는 그 함수의 doc.
+    /// (대략 `bits(Q) < 2·bits(t)` — 예: t ≈ 2^61.5, Q ≈ 2^89 는 Δ ≥ 2 여도 복호 불가.)
+    PlaintextModulusTooLarge {
         /// 평문 modulus.
         t: u64,
     },
@@ -100,6 +246,10 @@ impl fmt::Display for ParamError {
                 write!(f, "plaintext modulus t = {t} must be in (1, 2^62) and coprime to every q_i")
             }
             ParamError::DeltaTooSmall { t } => write!(f, "t = {t} too large: Δ = ⌊q/t⌋ must be ≥ 2"),
+            ParamError::PlaintextModulusTooLarge { t } => write!(
+                f,
+                "t = {t} too large for Q: fresh ciphertexts need 2·(t·B + (t − 1)²) < Q (B = fresh noise bound)"
+            ),
             ParamError::EtaOutOfRange { eta, min_q } => {
                 write!(f, "CBD η = {eta} out of [1, 32] or too large for smallest prime {min_q}")
             }
@@ -123,6 +273,41 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
         (a, b) = (b, a % b);
     }
     a
+}
+
+/// fresh 암호문의 잡음 `v = e·u + e1 + e2·s` 의 계수 크기 상한 `B` (정수).
+///
+/// `e, e1, e2 ← CBD(η)` (`|·| ≤ η`, 분산 η/2), `u` uniform ternary (분산 2/3), `s` ternary (`|·| ≤ 1`):
+/// - 최악: `|v| ≤ η·N + η + η·N = η·(2N + 1)`.
+/// - 확률적: 계수마다 독립 항 2N + 1 개의 합, `σ² ≤ 2N·(η/2)·(2/3) + η/2 = η·(4N + 3)/6`
+///   (sparse secret 은 더 작다). `8·(⌊σ⌋ + 1) > 8σ` 를 넘을 확률은 계수당 < 2^−49.
+///
+/// `B = min(η·(2N + 1), 8·(⌊√(η·(4N + 3)/6)⌋ + 1))`.
+///
+/// # 복호 조건 ([`ParamError::PlaintextModulusTooLarge`])
+///
+/// `Q = Δ·t + r` (`r = Q mod t < t`) 이므로 fresh phase `Δ·m + v` 에 대해
+/// `t·(Δ·m + v) = Q·m + (t·v − r·m)` — 복호 `round(t·phase / Q)` 가 `m` 이려면 `|t·v − r·m| < Q/2`.
+/// `r, m ≤ t − 1` 이므로 **`2·(t·B + (t − 1)²) < Q`** 이면 충분하다. `r·m` 항은 잡음과 달리 결정적 (평문이
+/// 고른다) 이라, `t² > Q/2` 이면 잡음이 0 이어도 틀린다 — `Δ ≥ 2` 검사만으로는 못 막던 경우 (fuzz: t ≈ 2^61.5,
+/// Q ≈ 2^89). 이 조건은 fresh 암호문 기준의 **하한**이다: 곱셈 depth 는 `invariant_noise_budget` 로 따로 잴 것.
+pub fn fresh_noise_bound(n: usize, eta: usize) -> u64 {
+    let (n, eta) = (n as u64, eta as u64);
+    let worst = eta * (2 * n + 1);
+    let tail = 8 * ((eta * (4 * n + 3) / 6).isqrt() + 1);
+    worst.min(tail)
+}
+
+/// secret 분포 검증 — `validate` 와 `with_secret_dist` 가 공유. 다른 파라미터 조건 (Δ, fresh 복호 조건, η) 은
+/// secret 분포에 의존하지 않는다 ([`fresh_noise_bound`] 는 uniform ternary 의 분산을 상한으로 쓴다).
+pub(crate) fn validate_secret_dist(n: usize, secret: SecretDist) -> Result<(), ParamError> {
+    if let SecretDist::SparseTernary(h) = secret {
+        // 너무 가벼운 secret 은 조합 탐색으로 바로 깨진다 (BFV-6) — 하한의 근거는 `MIN_SPARSE_WEIGHT` doc.
+        if h < crate::secret::MIN_SPARSE_WEIGHT.min(n) || h > n {
+            return Err(ParamError::SparseWeight(h));
+        }
+    }
+    Ok(())
 }
 
 /// 공통 검증. `psis = None` 이면 각 소수의 최소 primitive root 를 찾아 돌려준다.
@@ -177,11 +362,13 @@ pub(crate) fn validate(
     if !(1..=32).contains(&eta) || 2 * (eta as u64) >= min_q {
         return Err(ParamError::EtaOutOfRange { eta, min_q });
     }
-    if let SecretDist::SparseTernary(h) = secret {
-        // 너무 가벼운 secret 은 조합 탐색으로 바로 깨진다 (BFV-6) — 하한의 근거는 `MIN_SPARSE_WEIGHT` doc.
-        if h < crate::secret::MIN_SPARSE_WEIGHT.min(n) || h > n {
-            return Err(ParamError::SparseWeight(h));
-        }
+    validate_secret_dist(n, secret)?;
+    // fresh 암호문 복호 조건 `2·(t·B + (t − 1)²) < Q` ([`fresh_noise_bound`]). 좌변 < 2^127 (t < 2^62, B < 2^24)
+    // 이므로 Q 가 u128 을 넘으면 자명. η 검사 뒤에 둔다 (B 가 η 에 의존 — η 오류가 먼저 보고되도록).
+    let b = fresh_noise_bound(n, eta) as u128;
+    let need = 2 * (t as u128 * b + (t as u128 - 1) * (t as u128 - 1));
+    if product.is_some_and(|q| need >= q) {
+        return Err(ParamError::PlaintextModulusTooLarge { t });
     }
     match psis {
         Some(psis) => {

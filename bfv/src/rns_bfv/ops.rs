@@ -8,13 +8,22 @@ use lattice_math::rns_poly::RnsPoly;
 
 use super::ciphertext::RnsCiphertext;
 use super::params::RnsBfvParams;
+use crate::error::Error;
 
 extern crate alloc;
 
 /// HomAdd — per-prime pointwise (same dim) or padded with zeros (different dim).
+///
+/// 입력이 [`RnsCiphertext::validate`] 를 통과하지 못하면 panic — `Result` 판은 [`try_hom_add`].
 pub fn hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
-    assert_eq!(a.n(), params.n);
-    assert_eq!(b.n(), params.n);
+    try_hom_add(params, a, b).unwrap_or_else(|e| panic!("rns_bfv::hom_add: {e}"))
+}
+
+/// [`hom_add`] 의 `Result` 판 (BFV-3). residue ≥ q_i 인 입력은 이전에 release 빌드에서 panic 없이 q_i 이상인
+/// residue 를 그대로 내보냈다 (오염된 결과가 이후 연산으로 퍼짐) — 이제 [`Error::ResidueOutOfRange`].
+pub fn try_hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> Result<RnsCiphertext, Error> {
+    a.validate(params)?;
+    b.validate(params)?;
     let max_dim = a.dim().max(b.dim());
     let k = params.k();
     let zero_poly = || RnsPoly::zero(params.n, k);
@@ -26,21 +35,27 @@ pub fn hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> R
         }
         comps.push(row);
     }
-    RnsCiphertext { components: comps }
+    Ok(RnsCiphertext { components: comps })
 }
 
 /// HomMul (2-comp × 2-comp → 3-comp) — HPS. 입력·출력 NTT 도메인.
+///
+/// 입력이 2 성분이 아니거나 [`RnsCiphertext::validate`] 를 통과하지 못하면 panic — `Result` 판은 [`try_hom_mul`].
 pub fn hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
-    assert_eq!(a.dim(), 2);
-    assert_eq!(b.dim(), 2);
-    assert_eq!(a.n(), params.n);
-    assert_eq!(b.n(), params.n);
+    try_hom_mul(params, a, b).unwrap_or_else(|e| panic!("rns_bfv::hom_mul: {e}"))
+}
+
+/// [`hom_mul`] 의 `Result` 판 (BFV-3): 두 입력 모두 정확히 2 성분 ([`Error::ComponentCount`]) + 모양·범위.
+/// 이전엔 첫 성분의 N 만 봐서 둘째 성분의 소수 개수가 다르면 HPS 안쪽에서 panic 했다.
+pub fn try_hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> Result<RnsCiphertext, Error> {
+    a.validate_dim(params, 2)?;
+    b.validate_dim(params, 2)?;
     let comps = params.hps.hom_mul(
         &params.ntt_tables,
         [&a.components[0], &a.components[1]],
         [&b.components[0], &b.components[1]],
     );
-    RnsCiphertext { components: comps.into() }
+    Ok(RnsCiphertext { components: comps.into() })
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use lattice_math::rns_poly::RnsPoly;
 use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
+use crate::error::Error;
 use crate::keygen::SecretKey;
 use crate::params::BfvParams;
 
@@ -14,8 +15,9 @@ extern crate alloc;
 /// 암호문의 phase `m̃ = Σ ct[i] · s^i mod q` (coefficient domain). `decrypt` 와 noise budget 이 공유.
 ///
 /// 결과는 `Δ·m + noise` 를 담으므로 secret — `Zeroizing` 으로 반환.
+///
+/// 호출 전에 `ct.validate(params)` 와 `sk.check_shape(params)` 가 통과해야 한다 (`try_*` 가 보장).
 fn phase(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Zeroizing<Vec<u64>> {
-    assert_eq!(ct.n(), params.n);
     let modulus = &params.modulus;
 
     // Σ ct[i] · s^i  in NTT domain. s^i 사본과 누적값 (= Δm + noise) 은 secret → drop 시 zeroize.
@@ -50,11 +52,24 @@ fn phase(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Zeroizing<Vec<u
 /// 이전 식 `⌊(t·m̃ + ⌊q/2⌋)/q⌋ mod t` 와 bit-exact — 단 `[t·m̃]_q` 가 반올림 경계 `±q/2` 의 `≈ 2^-52·q` 이내
 /// (q ≥ 2^52 일 때만 가능, noise budget 0 인 지점) 이면 f64 보정이 다른 대표값을 골라 그 계수가 ±1 달라질 수 있다
 /// ([`crate::rns_bfv::hps`] 모듈 doc — RNS decrypt 와 같은 성질, 테스트 `hps_decrypt_matches_u128_reference`).
+///
+/// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_decrypt`].
 pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> {
+    try_decrypt(params, sk, ct).unwrap_or_else(|e| panic!("bfv::decrypt: {e}"))
+}
+
+/// [`decrypt`] 의 `Result` 판 (BFV-3) — 암호문은 [`Ciphertext::validate`], 비밀키는 길이를 검사한다.
+/// 성분 0 개 / 길이가 다른 성분 / residue ≥ q 는 이전에 index panic 이거나 (release) 조용히 틀린 값이었다.
+///
+/// ⚠️ `Ok` 는 "모양이 맞다" 는 뜻일 뿐이다. 신뢰할 수 없는 암호문의 복호 결과를 밖으로 돌려주면 안 된다는
+/// 점은 그대로다 (crate doc 의 보안 모델).
+pub fn try_decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Result<Vec<u64>, Error> {
+    ct.validate(params)?;
+    sk.check_shape(params)?;
     let mut m_tilde = phase(params, sk, ct);
     // phase (= Δ·m + noise) 는 secret → RnsPoly 로 옮긴 뒤에도 drop 시 zeroize.
-    let phase_rns = Zeroizing::new(RnsPoly::from_single_prime(alloc::vec![core::mem::take(&mut *m_tilde)]));
-    params.hps.decrypt_scale(&phase_rns)
+    let phase_rns = Zeroizing::new(RnsPoly::from_residues(alloc::vec![core::mem::take(&mut *m_tilde)]));
+    Ok(params.hps.decrypt_scale(&phase_rns))
 }
 
 /// **Invariant noise budget** (bits) — SEAL `Decryptor::invariant_noise_budget` 와 같은 정의.
@@ -71,7 +86,16 @@ pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> 
 /// "budget ≥ B" 로 보인다** — 작은 q 에서는 흔하다 (q = 17, t = 8 은 fresh 부터 budget 1 인데 복호가 틀림).
 /// 즉 budget 은 정상 회로의 여유를 재는 진단값이지, 임의 암호문의 정확성 증명이 아니다. 곱셈마다 대략
 /// `log2(t·N·‖s‖)` 비트씩 소모 — `dir/noise-notes.md` 참조 (REVIEW R-20).
+///
+/// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_invariant_noise_budget`].
 pub fn invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> u32 {
+    try_invariant_noise_budget(params, sk, ct).unwrap_or_else(|e| panic!("bfv::invariant_noise_budget: {e}"))
+}
+
+/// [`invariant_noise_budget`] 의 `Result` 판 (BFV-3).
+pub fn try_invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Result<u32, Error> {
+    ct.validate(params)?;
+    sk.check_shape(params)?;
     let m_tilde = phase(params, sk, ct);
     let q = params.q as u128;
     let t = params.t as u128;
@@ -83,7 +107,7 @@ pub fn invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertex
         })
         .max()
         .unwrap_or(0);
-    budget_bits(q, norm)
+    Ok(budget_bits(q, norm))
 }
 
 /// `bits(q) − bits(norm) − 1`, 0 이하는 0. RNS 판과 공유.
@@ -175,9 +199,24 @@ mod tests {
             (q62, (1u64 << 60) + 1),
         ];
         let mut rng = ChaCha20Rng::from_seed([0xD9; 32]);
+        let mut through_params = 0;
         for (q, t) in cases {
-            let p = BfvParams::new_auto_psi(n, q, t, u, 1);
-            let (sk, _) = keygen(&mut rng, &p);
+            // 반올림 산술 자체는 t 가 q 에 가까워도 정의된다 → `HpsContext` 를 직접 쓴다. 그런 (q, t) 는 이제
+            // `BfvParams` 로는 만들 수 없다 (`PlaintextModulusTooLarge` — fresh 암호문도 복호 불가). 만들 수 있는
+            // 조합에서는 `decrypt` (phase 계산 + 같은 반올림) 가 같은 값을 내는지도 본다.
+            let hps = crate::rns_bfv::hps::HpsContext::new(n, &[q], t);
+            let with_params = BfvParams::try_new_auto_psi(n, q, t, u, 1).ok().map(|p| {
+                let (sk, _) = keygen(&mut rng, &p);
+                (p, sk)
+            });
+            through_params += with_params.is_some() as usize;
+            let decrypt = |phase: &[u64]| -> Vec<u64> {
+                let got = hps.decrypt_scale(&RnsPoly::from_residues(vec![phase.to_vec()]));
+                if let Some((p, sk)) = &with_params {
+                    assert_eq!(super::decrypt(p, sk, &ct_with_phase(p, phase)), got, "q={q} t={t}");
+                }
+                got
+            };
             let m = lattice_math::mod_arith::Modulus::new(q);
             let t_inv = m.inv(t % q);
             // (1) 임의 phase + 양 끝.
@@ -187,7 +226,7 @@ mod tests {
                     phase[..4].copy_from_slice(&[0, 1, q - 1, q / 2]);
                 }
                 // 경계 근처 (거리 < 2^12) 는 (2) 에서 따로 — 임의 phase 가 우연히 들어갈 확률은 62-bit q 에서 ≈ 2^-49.
-                assert_eq!(decrypt(&p, &sk, &ct_with_phase(&p, &phase)), round_u128_reference(q, t, &phase), "q={q} t={t}");
+                assert_eq!(decrypt(&phase), round_u128_reference(q, t, &phase), "q={q} t={t}");
             }
             // (2) 반올림 경계: t·c ≡ ⌊q/2⌋ + δ (mod q).
             let deltas: Vec<i64> = (-32..=32).chain([-(1 << 12), 1 << 12, -(1 << 20), 1 << 20]).collect();
@@ -197,7 +236,7 @@ mod tests {
                     let target = (q / 2).wrapping_add_signed(d) % q;
                     *c = m.mul(target, t_inv);
                 }
-                let got = decrypt(&p, &sk, &ct_with_phase(&p, &phase));
+                let got = decrypt(&phase);
                 let want = round_u128_reference(q, t, &phase);
                 for (j, &d) in chunk.iter().enumerate() {
                     if q < 1 << 50 || d.unsigned_abs() >= 1 << 12 {
@@ -209,6 +248,7 @@ mod tests {
                 }
             }
         }
+        assert_eq!(through_params, 5, "the five decryptable (q, t) pairs must also go through decrypt()");
     }
 
     /// n=1024, t=2 용 NTT prime (q ≡ 1 mod 2048) 중 2^bits 미만 최대값.
@@ -243,7 +283,8 @@ mod tests {
             ct = relinearize(&params, &hom_mul(&params, &ct, &f), &rk);
             let b = invariant_noise_budget(&params, &sk, &ct);
             let correct = decrypt(&params, &sk, &ct) == one;
-            // budget > 0 ⇒ 정확. (역은 아님: 0 이어도 운 좋게 맞을 수 있음.)
+            // 정상 회로 (잡음이 q/2 를 넘기 전) 에서는 budget > 0 ⇒ 정확 — 이 q ≈ 2^40 에서 wrap 한 암호문이
+            // 우연히 budget > 0 으로 보일 확률은 무시할 만하다. (역은 아님: 0 이어도 운 좋게 맞을 수 있음.)
             if b > 0 {
                 assert!(correct, "budget {b} > 0 but decryption failed");
                 assert!(b < prev, "budget must shrink after a multiplication ({prev} → {b})");
