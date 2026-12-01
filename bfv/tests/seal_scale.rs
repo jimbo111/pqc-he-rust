@@ -9,6 +9,8 @@
 //! - [`wide_params`]: 3 prime 전부 data (109 bit) + 자동 61-bit special prime → 합 170 bit, **보안 주장 불가
 //!   (`None`)**. Q ≈ 2^109 규모의 HPS / mod switch 회귀용.
 
+mod common;
+
 use bfv::rns_bfv::{
     decrypt::{decrypt, invariant_noise_budget},
     encrypt::encrypt,
@@ -23,12 +25,14 @@ use lattice_math::primes::{find_primitive_2n_root, SEAL_N4096_Q_PRIMES};
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
+use common::negacyclic_mul_mod_t;
+
 const N: usize = 4096;
 const T: u64 = 65537; // batching 호환 (65537 ≡ 1 mod 8192)
 
 /// SEAL `BFVDefault(4096)` 그대로: 마지막 prime = special prime.
 fn seal_params() -> RnsBfvParams {
-    RnsBfvParams::from_coeff_modulus(N, SEAL_N4096_Q_PRIMES.to_vec(), T, SecretDist::UniformTernary, 21)
+    common::seal_n4096_params(T)
 }
 
 /// 3 prime 전부 data + 자동 special prime — 보안 표 밖 (170 bit), 규모 회귀용.
@@ -114,26 +118,6 @@ fn mod_switch_chain_at_seal_scale() {
     assert!((25..=40).contains(&(b[0] - b[1])), "drop per prime {b:?}");
 }
 
-/// 평문 공간 `Z_t[X]/(X^N+1)` 의 schoolbook 곱 (기대값).
-fn negacyclic_mul_mod_t(a: &[u64], b: &[u64]) -> Vec<u64> {
-    let mut out = vec![0u64; N];
-    for (i, &x) in a.iter().enumerate() {
-        if x == 0 {
-            continue;
-        }
-        for (j, &y) in b.iter().enumerate() {
-            let prod = x * y % T;
-            let k = i + j;
-            if k < N {
-                out[k] = (out[k] + prod) % T;
-            } else {
-                out[k - N] = (out[k - N] + T - prod) % T;
-            }
-        }
-    }
-    out
-}
-
 #[test]
 fn hps_hom_mul_at_seal_scale() {
     let p = wide_params();
@@ -144,7 +128,7 @@ fn hps_hom_mul_at_seal_scale() {
     let c2 = encrypt(&mut rng, &p, &pk, &m2);
     let prod = hom_mul(&p, &c1, &c2);
     assert_eq!(prod.dim(), 3, "relinearization 없음 (R-21) → 3 성분");
-    assert_eq!(decrypt(&p, &sk, &prod), negacyclic_mul_mod_t(&m1, &m2));
+    assert_eq!(decrypt(&p, &sk, &prod), negacyclic_mul_mod_t(&m1, &m2, T));
     // fresh ≈ 79 bit, t = 2^16 에서 곱셈 1 회 ≈ log2(t·N·‖s‖) ≈ 16 + 12 + 12 → 약 40 bit 남아야 한다.
     let budget = invariant_noise_budget(&p, &sk, &prod);
     assert!((25..=60).contains(&budget), "budget after one mul = {budget}");
@@ -217,7 +201,7 @@ fn n8192_depth_beyond_the_old_q_bound() {
     use lattice_math::primes::SEAL_N8192_Q_PRIMES;
     let n = 8192;
     let p = RnsBfvParams::from_coeff_modulus(n, SEAL_N8192_Q_PRIMES.to_vec(), T, SecretDist::UniformTernary, 21);
-    assert!(p.basis().q_total.is_none(), "Q must exceed 2^127");
+    assert!(p.basis().q_total().is_none(), "Q must exceed 2^127");
     assert_eq!((p.k(), p.special_prime()), (4, SEAL_N8192_Q_PRIMES[4]));
     assert_eq!((p.total_modulus_bits(), p.security_level()), (218, Some(128)));
     // BFV-1: 같은 data level 에 자동 61-bit special prime 을 얹으면 235 bit > 218 → 128-bit 주장 불가.

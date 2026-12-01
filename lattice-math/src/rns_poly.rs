@@ -42,9 +42,8 @@ impl RnsPoly {
         Self { residues }
     }
 
-    /// [`Self::from_residues`] 의 옛 이름 — **deprecated alias**. 이름과 달리 "단일 prime 다항식" 이 아니라
-    /// k 개 residue 벡터 전체를 받는다. 새 코드는 `from_residues` 를 쓸 것.
-    /// (`#[deprecated]` 속성은 `bfv` 의 호출부를 옮긴 뒤에 붙인다 — 지금 붙이면 `-D warnings` 게이트가 깨진다.)
+    /// [`Self::from_residues`] 의 옛 이름. 이름과 달리 "단일 prime 다항식" 이 아니라 k 개 residue 벡터 전체를 받는다.
+    #[deprecated(note = "misleading name — use `RnsPoly::from_residues` (same behaviour)")]
     pub fn from_single_prime(coeffs_per_prime: Vec<Vec<u64>>) -> Self {
         Self::from_residues(coeffs_per_prime)
     }
@@ -132,6 +131,22 @@ impl RnsPoly {
                 *x = m.neg(*x);
             }
         }
+    }
+
+    /// 계수 도메인 사본: NTT 도메인인 `self` 는 그대로 두고 prime 별 INTT 한 새 다항식 (REF-16 —
+    /// 곳곳에 있던 `let mut c = p.clone(); c.ntt_inverse_assign(tables);` 의 이름).
+    #[must_use = "returns the coefficient-domain copy; `self` is not modified"]
+    pub fn to_coeff(&self, tables: &[NttTables]) -> Self {
+        let mut out = self.clone();
+        out.ntt_inverse_assign(tables);
+        out
+    }
+
+    /// 계수 도메인인 `self` 를 소비해 NTT 도메인으로 ([`Self::to_coeff`] 의 역방향).
+    #[must_use = "returns the NTT-domain polynomial"]
+    pub fn into_ntt(mut self, tables: &[NttTables]) -> Self {
+        self.ntt_forward_assign(tables);
+        self
     }
 
     /// Forward NTT per prime.
@@ -259,6 +274,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // alias 가 여전히 같은 값을 내는지 확인하는 테스트
     fn from_residues_and_legacy_alias_agree() {
         let r = vec![vec![1u64, 2], vec![3, 4], vec![5, 6]];
         assert_eq!(RnsPoly::from_residues(r.clone()), RnsPoly::from_single_prime(r.clone()));

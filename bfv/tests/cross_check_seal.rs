@@ -44,6 +44,9 @@ fn seal_prefix_not_set() {
 }
 
 #[cfg(seal_linked)]
+mod common;
+
+#[cfg(seal_linked)]
 mod live {
     use bfv::encoder::BatchEncoder;
     use bfv::rns_bfv::{
@@ -231,7 +234,7 @@ mod live {
     }
 
     fn params() -> RnsBfvParams {
-        let p = RnsBfvParams::from_coeff_modulus(4096, SEAL_N4096_Q_PRIMES.to_vec(), T, SecretDist::UniformTernary, 21);
+        let p = crate::common::seal_n4096_params(T);
         assert_eq!((p.k(), p.total_modulus_bits(), p.security_level()), (2, 109, Some(128)));
         p
     }
@@ -240,9 +243,7 @@ mod live {
     fn to_raw(p: &RnsBfvParams, ct: &RnsCiphertext) -> Vec<u64> {
         let mut out = Vec::with_capacity(ct.dim() * p.k() * p.n());
         for comp in &ct.components {
-            let mut c = comp.clone();
-            c.ntt_inverse_assign(p.ntt_tables());
-            for r in &c.residues {
+            for r in &comp.to_coeff(p.ntt_tables()).residues {
                 out.extend_from_slice(r);
             }
         }
@@ -253,11 +254,7 @@ mod live {
         let (n, k) = (p.n(), p.k());
         let components = raw
             .chunks(k * n)
-            .map(|poly| {
-                let mut c = RnsPoly { residues: poly.chunks(n).map(<[u64]>::to_vec).collect() };
-                c.ntt_forward_assign(p.ntt_tables());
-                c
-            })
+            .map(|poly| RnsPoly { residues: poly.chunks(n).map(<[u64]>::to_vec).collect() }.into_ntt(p.ntt_tables()))
             .collect();
         RnsCiphertext { components }
     }
@@ -280,23 +277,6 @@ mod live {
                 (x >> 33) % T
             })
             .collect()
-    }
-
-    fn negacyclic_mul_mod_t(a: &[u64], b: &[u64]) -> Vec<u64> {
-        let n = a.len();
-        let mut out = vec![0u64; n];
-        for (i, &x) in a.iter().enumerate() {
-            for (j, &y) in b.iter().enumerate() {
-                let prod = x * y % T;
-                let k = i + j;
-                if k < n {
-                    out[k] = (out[k] + prod) % T;
-                } else {
-                    out[k - n] = (out[k - n] + T - prod) % T;
-                }
-            }
-        }
-        out
     }
 
     #[test]
@@ -346,7 +326,7 @@ mod live {
         let sum: Vec<u64> = m1.iter().zip(&m2).map(|(a, b)| (a + b) % T).collect();
         assert_eq!(seal.decrypt(&to_raw(&p, &hom_add(&p, &c1, &c2)), 2), sum, "our HomAdd");
 
-        let prod = negacyclic_mul_mod_t(&m1, &m2);
+        let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
         let ours3 = hom_mul(&p, &c1, &c2);
         let raw3 = to_raw(&p, &ours3);
         assert_eq!(seal.decrypt(&raw3, 3), prod, "our HPS HomMul (3 components) → SEAL decrypt");
@@ -368,7 +348,7 @@ mod live {
         let sk = sk_from_raw(&p, &seal.keygen());
         let (m1, m2) = (plaintext(4096, 30), plaintext(4096, 31));
         let (r1, r2) = (seal.encrypt(&m1), seal.encrypt(&m2));
-        let prod = negacyclic_mul_mod_t(&m1, &m2);
+        let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
         let three = seal.multiply(&r1, &r2, false);
         assert_eq!(decrypt(&p, &sk, &from_raw(&p, &three)), prod, "SEAL multiply (3 comp) → our decrypt");
         let two = seal.multiply(&r1, &r2, true);
@@ -463,7 +443,7 @@ mod live {
         assert_eq!(primes.len(), total_primes);
         let mut seal = Seal::new(n, &primes);
         let p = params_for(&seal, &primes);
-        assert!(p.basis().q_total.is_none() && p.basis().q_bits() > 127, "data level must exceed 2^127");
+        assert!(p.basis().q_total().is_none() && p.basis().q_bits() > 127, "data level must exceed 2^127");
         // SEAL BFVDefault(N) 은 전체 coeff_modulus (special prime 포함) 가 HE Standard 128-bit 상한과 같다.
         let total_bits: u32 = primes.iter().map(|q| 64 - q.leading_zeros()).sum();
         assert_eq!(p.total_modulus_bits(), total_bits);
@@ -484,7 +464,7 @@ mod live {
         let c2 = from_raw(&p, &seal.encrypt(&m2));
         let prod = relinearize(&p, &hom_mul(&p, &c1, &c2), &rk);
         let raw = to_raw(&p, &prod);
-        let want = negacyclic_mul_mod_t(&m1, &m2);
+        let want = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
         assert_eq!(seal.decrypt(&raw, 2), want, "our n={n} HomMul + relin → SEAL decrypt");
         assert_eq!(decrypt(&p, &sk, &prod), want);
         let seal_prod = seal.multiply(&raw1, &to_raw(&p, &c2), true);

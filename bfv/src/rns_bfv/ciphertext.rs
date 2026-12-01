@@ -40,7 +40,7 @@ impl RnsCiphertext {
         check_dim(self.dim(), 2, MAX_CIPHERTEXT_COMPONENTS)?;
         self.components
             .iter()
-            .try_for_each(|c| check_rows("ciphertext component", &c.residues, &params.basis.primes, params.n))
+            .try_for_each(|c| check_rows("ciphertext component", &c.residues, params.basis.primes(), params.n))
     }
 
     /// [`Self::validate`] + 성분 수가 정확히 `dim`.

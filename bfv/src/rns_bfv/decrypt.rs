@@ -19,25 +19,13 @@ fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Re
     ct.validate(params)?;
     sk.check_shape(params)?;
 
-    let basis = &params.basis;
-
-    // Σ ct[i] · s^i (NTT domain pointwise).
-    // s^i 사본, c_i·s^i, 누적값 (= Δm + noise) 은 모두 secret → drop 시 zeroize (REVIEW R-07).
-    let mut acc_ntt = Zeroizing::new(ct.components[0].clone());
-    let mut s_pow_ntt: Zeroizing<RnsPoly> = Zeroizing::new(sk.s_ntt.clone());
-
-    for i in 1..ct.dim() {
-        let mut term = Zeroizing::new(ct.components[i].clone());
-        term.pointwise_mul_assign(&s_pow_ntt, basis);
-        acc_ntt.add_assign(&term, basis);
-        if i + 1 < ct.dim() {
-            s_pow_ntt.pointwise_mul_assign(&sk.s_ntt, basis);
-        }
+    // Σ ct[i] · s^i → INTT, prime 별 kernel (Horner — s^i 사본 / 항별 임시 다항식 없음).
+    // 누적값 (= Δm + noise) 은 secret → drop 시 zeroize (REVIEW R-07).
+    let mut m_tilde_rns = Zeroizing::new(RnsPoly::zero(params.n, params.k()));
+    for (i, (acc, tab)) in m_tilde_rns.residues.iter_mut().zip(params.ntt_tables().iter()).enumerate() {
+        let rows = ct.components.iter().map(|c| c.residues[i].as_slice());
+        crate::kernel::phase_row_into(acc, rows, &sk.s_ntt.residues[i], tab);
     }
-
-    // INTT → coefficient domain per prime.
-    let mut m_tilde_rns = acc_ntt;
-    m_tilde_rns.ntt_inverse_assign(&params.ntt_tables);
     Ok(m_tilde_rns)
 }
 
@@ -93,13 +81,13 @@ pub fn try_invariant_noise_budget(
 ) -> Result<u32, Error> {
     let phase = phase_rns(params, sk, ct)?;
     let basis = &params.basis;
-    let k = basis.primes.len();
-    let t_mod_q: Vec<u64> = basis.moduli.iter().map(|m| params.t % m.q).collect();
+    let k = basis.primes().len();
+    let t_mod_q = params.hps.t_mod_q();
     let mut residues = Zeroizing::new(vec![0u64; k]);
     let mut max_bits = 0u32;
     for j in 0..params.n {
         for i in 0..k {
-            residues[i] = basis.moduli[i].mul(phase.residues[i][j], t_mod_q[i]);
+            residues[i] = basis.moduli()[i].mul(phase.residues[i][j], t_mod_q[i]);
         }
         max_bits = max_bits.max(basis.centered_abs_bits(&residues));
     }
@@ -166,7 +154,7 @@ mod tests {
         let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
         let mut rng = ChaCha20Rng::from_seed([0x5D; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let q = params.basis.q_total.unwrap();
+        let q = params.basis.q_total().unwrap();
         let t = params.t as u128;
         for trial in 0..50u64 {
             let m: Vec<u64> = (0..16).map(|i| (i * trial + 3) % 5).collect();
@@ -174,7 +162,7 @@ mod tests {
             // 잡음을 키워 반올림 경계 근처 계수도 생기게: c0 에 임의 다항식 더하기.
             let junk: Vec<u128> = (0..16u128).map(|i| (i * 0x9E37_79B9 + trial as u128 * 77_777) % q).collect();
             let mut junk = lattice_math::rns_poly::RnsPoly::from_lifted_u128(&junk, &params.basis);
-            junk.ntt_forward_assign(&params.ntt_tables);
+            junk.ntt_forward_assign(params.ntt_tables());
             ct.components[0].add_assign(&junk, &params.basis);
             let expected: Vec<u64> =
                 phase_lifted(&params, &sk, &ct).iter().map(|&c| (((t * c + q / 2) / q) % t) as u64).collect();
@@ -207,14 +195,14 @@ mod tests {
         let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
         let mut rng = ChaCha20Rng::from_seed([0x6B; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let q = params.basis.q_total.unwrap();
+        let q = params.basis.q_total().unwrap();
         let t = params.t as u128;
         for trial in 0..20u64 {
             let m: Vec<u64> = (0..16).map(|i| (i + trial) % 5).collect();
             let mut ct = encrypt(&mut rng, &params, &pk, &m);
             let junk: Vec<u128> = (0..16u128).map(|i| (i * 7919 + trial as u128 * 104_729) % (q / 64)).collect();
             let mut junk = lattice_math::rns_poly::RnsPoly::from_lifted_u128(&junk, &params.basis);
-            junk.ntt_forward_assign(&params.ntt_tables);
+            junk.ntt_forward_assign(params.ntt_tables());
             ct.components[0].add_assign(&junk, &params.basis);
             let norm = phase_lifted(&params, &sk, &ct)
                 .iter()

@@ -50,12 +50,12 @@ pub fn hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> R
 pub fn try_hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> Result<RnsCiphertext, Error> {
     a.validate_dim(params, 2)?;
     b.validate_dim(params, 2)?;
-    let comps = params.hps.hom_mul(
-        &params.ntt_tables,
-        [&a.components[0], &a.components[1]],
-        [&b.components[0], &b.components[1]],
+    // 같은 암호문끼리 (`hom_mul(p, &ct, &ct)`) 면 HPS 가 확장을 한 번만 한다 (slice 주소 비교).
+    let comps = params.hps.hom_mul_rows(
+        [&a.components[0].residues, &a.components[1].residues],
+        [&b.components[0].residues, &b.components[1].residues],
     );
-    Ok(RnsCiphertext { components: comps.into() })
+    Ok(RnsCiphertext { components: comps.into_iter().map(RnsPoly::from_residues).collect() })
 }
 
 #[cfg(test)]
@@ -68,6 +68,17 @@ mod tests {
     use rand_chacha::ChaCha20Rng;
     use alloc::vec;
 
+    /// PERF-5: 같은 암호문끼리의 곱 (HPS 가 확장을 한 번만 하는 경로) 은 사본과의 곱과 bit-exact.
+    #[test]
+    fn squaring_fast_path_matches_the_general_path() {
+        let p = RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 257, crate::SecretDist::UniformTernary, 21);
+        let mut rng = ChaCha20Rng::from_seed([0x52; 32]);
+        let (_, pk) = keygen(&mut rng, &p);
+        let m: Vec<u64> = (0..p.n as u64).map(|i| (i * 5 + 1) % 257).collect();
+        let ct = encrypt(&mut rng, &p, &pk, &m);
+        assert_eq!(hom_mul(&p, &ct, &ct), hom_mul(&p, &ct, &ct.clone()));
+    }
+
     /// 이전 lifted-CRT i128 tensor (O(N²), `t·N·Q² + Q < 2^128` 한정) — HPS 와의 bit-exact 비교용 참조.
     /// **Bound**: centered 계수 `|x| ≤ Q/2` → `|d_1| ≤ N·Q²/2`, `t·d_1 + Q/2` 가 i128 에 들어가야 함
     /// → `t·N·Q² + Q < 2^128` 를 assert. SEAL-scale (Q ≈ 2^109) 은 HPS auxiliary basis 필요.
@@ -77,25 +88,21 @@ mod tests {
         let n = params.n;
         let basis = &params.basis;
         let bound_ok = basis
-            .q_total
+            .q_total()
             .unwrap()
-            .checked_mul(basis.q_total.unwrap())
+            .checked_mul(basis.q_total().unwrap())
             .and_then(|x| x.checked_mul(n as u128))
             .and_then(|x| x.checked_mul(params.t as u128))
-            .and_then(|x| x.checked_add(basis.q_total.unwrap()))
+            .and_then(|x| x.checked_add(basis.q_total().unwrap()))
             .is_some();
         assert!(
             bound_ok,
             "hom_mul (RNS): t·N·Q² + Q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, Q={}) — HPS needed",
-            params.t, n, basis.q_total.unwrap()
+            params.t, n, basis.q_total().unwrap()
         );
 
         // 1. INTT both → coefficient domain per-prime.
-        let intt = |poly_ntt: &RnsPoly| -> RnsPoly {
-            let mut p = poly_ntt.clone();
-            p.ntt_inverse_assign(&params.ntt_tables);
-            p
-        };
+        let intt = |poly_ntt: &RnsPoly| -> RnsPoly { poly_ntt.to_coeff(params.ntt_tables()) };
         let a0 = intt(&a.components[0]);
         let a1 = intt(&a.components[1]);
         let b0 = intt(&b.components[0]);
@@ -108,7 +115,7 @@ mod tests {
         let b1_l = b1.to_lifted_u128(basis);
 
         // 3. Tensor product in i128 (signed centered).
-        let q_total = basis.q_total.unwrap();
+        let q_total = basis.q_total().unwrap();
         let to_signed = |x: u128| -> i128 {
             if x > q_total / 2 { (x as i128) - (q_total as i128) } else { x as i128 }
         };
@@ -154,9 +161,9 @@ mod tests {
         let mut c0_rns = RnsPoly::from_lifted_u128(&c0_l, basis);
         let mut c1_rns = RnsPoly::from_lifted_u128(&c1_l, basis);
         let mut c2_rns = RnsPoly::from_lifted_u128(&c2_l, basis);
-        c0_rns.ntt_forward_assign(&params.ntt_tables);
-        c1_rns.ntt_forward_assign(&params.ntt_tables);
-        c2_rns.ntt_forward_assign(&params.ntt_tables);
+        c0_rns.ntt_forward_assign(params.ntt_tables());
+        c1_rns.ntt_forward_assign(params.ntt_tables());
+        c2_rns.ntt_forward_assign(params.ntt_tables());
 
         RnsCiphertext { components: vec![c0_rns, c1_rns, c2_rns] }
     }

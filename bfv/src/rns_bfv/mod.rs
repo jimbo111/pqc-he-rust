@@ -7,7 +7,7 @@
 //! - HomAdd — per-prime pointwise.
 //! - HomMul — **HPS** ([`hps`]): 보조 basis P 위 NTT tensor + exact RNS scale-and-round. Q 크기 제한 없음
 //!   (SEAL n=4096, Q≈2^109 동작). 결과 3 성분 → [`relin`] (special prime hybrid key switching) 으로 2 성분.
-//! - Decrypt — RNS-native (`[t·m̃]_Q` 를 Q → {t} 확장). noise budget 만 u128 lift (진단용).
+//! - Decrypt — RNS-native (`[t·m̃]_Q` 를 Q → {t} 확장). noise budget (진단용) 은 Garner 재구성.
 //! - Mod switching — drops highest prime from RNS basis (RNS-native).
 //! - Galois 회전 ([`galois`]) — SEAL 행렬 batching 배치에서 `rotate_rows` / `rotate_columns`.
 //!

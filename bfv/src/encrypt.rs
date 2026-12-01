@@ -1,8 +1,6 @@
 //! BFV encryption: ct = (b*u + e_1 + Δ*m, a*u + e_2) in NTT domain.
 
-use alloc::vec::Vec;
-use lattice_math::ntt::ntt_forward;
-use lattice_math::sampler::{sample_cbd_poly, signed_to_mod};
+use lattice_math::sampler::sample_cbd_signed;
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
@@ -50,39 +48,26 @@ pub fn try_encrypt<R: RngCore + CryptoRng>(
     pk.validate(params)?;
 
     let n = params.n;
-    let modulus = &params.modulus;
 
     // Sample u (ternary), e1, e2 (CBD). 모두 ephemeral secret — u 를 알면 이 암호문이 복호화됨
-    // (c0 − b·u − e1 = Δm). Δ·m 은 평문 자체. → 전부 drop 시 zeroize (REVIEW R-07).
+    // (c0 − b·u − e1 = Δm). → 전부 drop 시 zeroize (REVIEW R-07).
     // u 는 `params.secret_dist` 와 무관하게 **항상 uniform ternary** (BFV-6): sparse 는 장기 secret s 의
     // noise 를 줄이려는 opt-in 이고, u 까지 sparse 면 암호문마다 sparse-secret RLWE 표본 (a, a·u + e2) 이 된다.
-    let mut u_ntt: Zeroizing<Vec<u64>> = Zeroizing::new(
-        SecretDist::UniformTernary.sample_signed(rng, n).iter().map(|&x| signed_to_mod(x, params.q)).collect(),
+    let u_signed = SecretDist::UniformTernary.sample_signed(rng, n);
+    let e1_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
+    let e2_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
+
+    // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 — RNS 판과 같은 prime 별 kernel.
+    let (c0_ntt, c1_ntt) = crate::kernel::encrypt_row(
+        &u_signed,
+        &e1_signed,
+        &e2_signed,
+        m_coeff,
+        params.delta,
+        &pk.b_ntt,
+        &pk.a_ntt,
+        &params.ntt,
     );
-    let mut e1_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
-    let mut e2_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
-    ntt_forward(&mut u_ntt, &params.ntt);
-    ntt_forward(&mut e1_ntt, &params.ntt);
-    ntt_forward(&mut e2_ntt, &params.ntt);
-
-    // Δ * m in NTT domain — first scale plaintext in coeff domain, then NTT.
-    let mut dm_ntt: Zeroizing<Vec<u64>> =
-        Zeroizing::new(m_coeff.iter().map(|&c| modulus.mul(c, params.delta)).collect());
-    ntt_forward(&mut dm_ntt, &params.ntt);
-
-    // c0 = b*u + e1 + Δ*m
-    let mut c0_ntt = vec![0u64; n];
-    for i in 0..n {
-        let bu = modulus.mul(pk.b_ntt[i], u_ntt[i]);
-        let s = modulus.add(bu, e1_ntt[i]);
-        c0_ntt[i] = modulus.add(s, dm_ntt[i]);
-    }
-    // c1 = a*u + e2
-    let mut c1_ntt = vec![0u64; n];
-    for i in 0..n {
-        let au = modulus.mul(pk.a_ntt[i], u_ntt[i]);
-        c1_ntt[i] = modulus.add(au, e2_ntt[i]);
-    }
 
     Ok(Ciphertext { components_ntt: vec![c0_ntt, c1_ntt] })
 }

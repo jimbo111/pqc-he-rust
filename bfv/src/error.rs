@@ -386,16 +386,11 @@ pub(crate) fn validate(
 /// `2^61` 아래에서 가장 큰 `≡ 1 mod 2N` 소수 중 `q_primes` 에 없는 것 — special prime 을 따로 주지 않는
 /// 생성자의 기본 선택. `n` 은 [`validate`] 를 통과한 값이어야 한다.
 pub(crate) fn choose_special_prime(n: usize, q_primes: &[u64]) -> u64 {
-    let two_n = 2 * n as u64;
-    let mut cand = ((1u64 << 61) - 1) / two_n * two_n + 1;
-    loop {
-        // 2^60..2^61 구간의 `≡ 1 mod 2N` 소수는 매우 많다 — data prime ≤ 64 개로는 못 없앤다.
-        assert!(cand > 1u64 << 60, "no 61-bit special prime found");
-        if is_prime_u64(cand) && !q_primes.contains(&cand) {
-            return cand;
-        }
-        cand -= two_n;
-    }
+    // 2^60..2^61 구간의 `≡ 1 mod 2N` 소수는 매우 많다 — data prime ≤ 64 개로는 못 없앤다.
+    lattice_math::primes::ntt_primes_below(61, n)
+        .take_while(|&p| p > 1u64 << 60)
+        .find(|p| !q_primes.contains(p))
+        .expect("no 61-bit special prime found")
 }
 
 /// special prime P 검증 (data prime 은 [`validate`] 를 이미 통과). P 는 소수, `[3, 2^62)`, `2N | P − 1`,

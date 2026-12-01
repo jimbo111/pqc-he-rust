@@ -41,11 +41,11 @@ pub(crate) fn csub(x: u64, bound: u64) -> u64 {
 /// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q) (lazy 변종 제외).
 #[derive(Clone, Copy, Debug)]
 pub struct Modulus {
-    /// 소수 q, `2 ≤ q < 2^62` (생성 시 검사).
+    /// 소수 q, `2 ≤ q < 2^62` (생성 시 검사). 읽기는 [`Self::q`].
     ///
-    /// **Getter 를 쓸 것** ([`Self::q`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    /// Barrett 상수 (`mu_hi`, `mu_lo`) 가 이 값에서 계산되므로, 생성 뒤에 바꾸면 모든 곱셈이 조용히 틀린다.
-    pub q: u64,
+    /// crate 밖에서는 바꿀 수 없다 (REF-11): Barrett 상수 (`mu_hi`, `mu_lo`) 가 이 값에서 계산되므로, 생성 뒤에
+    /// 바꾸면 모든 곱셈이 조용히 틀린다.
+    pub(crate) q: u64,
     /// Barrett 상수 `μ = ⌊(2^128 − 1)/q⌋` 의 상위 64 bit.
     mu_hi: u64,
     /// Barrett 상수의 하위 64 bit.

@@ -51,14 +51,14 @@ pub struct RnsPublicKey {
 impl RnsPublicKey {
     /// 모양·범위 검증 (BFV-3): `b`, `a` 둘 다 `params.k()` 행 × N, residue `< q_i`.
     pub fn validate(&self, params: &RnsBfvParams) -> Result<(), Error> {
-        check_rows("public key b", &self.b_ntt.residues, &params.basis.primes, params.n)?;
-        check_rows("public key a", &self.a_ntt.residues, &params.basis.primes, params.n)
+        check_rows("public key b", &self.b_ntt.residues, params.basis.primes(), params.n)?;
+        check_rows("public key a", &self.a_ntt.residues, params.basis.primes(), params.n)
     }
 }
 
 impl RnsSecretKey {
     pub(crate) fn from_polys(params: &RnsBfvParams, s_coeff: RnsPoly, s_ntt: RnsPoly) -> Self {
-        Self { s_coeff, s_ntt, primes: params.basis.primes.clone(), psis: params.psis.clone() }
+        Self { s_coeff, s_ntt, primes: params.basis.primes().to_vec(), psis: params.psis.clone() }
     }
 
     /// 외부 계수로부터 생성 — `residues[i][j]` = 계수 j 의 mod `q_i` 표현 (coefficient 도메인; SEAL 에서 export
@@ -79,7 +79,7 @@ impl RnsSecretKey {
         if let Some(row) = residues.iter().find(|r| r.len() != n) {
             return Err(Error::Dimension { what: "secret key", expected: n, got: row.len() });
         }
-        let primes = &params.basis.primes;
+        let primes = params.basis.primes();
         let q0 = primes[0];
         let mut bad = 0u64;
         for j in 0..n {
@@ -96,8 +96,7 @@ impl RnsSecretKey {
             return Err(Error::InvalidSecretKey);
         }
         let s_coeff = RnsPoly::from_residues(residues.to_vec());
-        let mut s_ntt = s_coeff.clone();
-        s_ntt.ntt_forward_assign(&params.ntt_tables);
+        let s_ntt = s_coeff.clone().into_ntt(params.ntt_tables());
         Ok(Self::from_polys(params, s_coeff, s_ntt))
     }
 
@@ -130,7 +129,7 @@ impl RnsSecretKey {
         if self.n() != to.n {
             return Err(Error::Dimension { what: "secret key", expected: to.n, got: self.n() });
         }
-        if self.primes[..k] != to.basis.primes[..] || self.psis[..k] != to.psis[..] {
+        if self.primes[..k] != to.basis.primes()[..] || self.psis[..k] != to.psis[..] {
             return Err(Error::KeyMismatch("secret key was made for a different basis"));
         }
         let trim = |p: &RnsPoly| RnsPoly::from_residues(p.residues[..k].to_vec());
@@ -146,7 +145,7 @@ impl RnsSecretKey {
         if self.n() != params.n {
             return Err(Error::Dimension { what: "secret key", expected: params.n, got: self.n() });
         }
-        if self.primes[..] != params.basis.primes[..] || self.psis[..] != params.psis[..] {
+        if self.primes[..] != params.basis.primes()[..] || self.psis[..] != params.psis[..] {
             return Err(Error::KeyMismatch("secret key was made for a different basis"));
         }
         Ok(())
@@ -156,7 +155,7 @@ impl RnsSecretKey {
 /// signed 작은 계수 → 각 prime residue (branchless). `|x| < min q_i` 는 params 가 보장.
 pub(crate) fn signed_to_rns(x: &[i64], basis: &RnsBasis) -> RnsPoly {
     RnsPoly {
-        residues: basis.primes.iter().map(|&q| x.iter().map(|&v| signed_to_mod(v, q)).collect()).collect(),
+        residues: basis.primes().iter().map(|&q| x.iter().map(|&v| signed_to_mod(v, q)).collect()).collect(),
     }
 }
 
@@ -170,28 +169,23 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (Rn
     //    이전엔 가장 작은 prime 기준으로 뽑은 뒤 `match` 로 secret 값에 분기했다.
     let s_signed = params.secret_dist.sample_signed(rng, n);
     let s_coeff = signed_to_rns(&s_signed, basis);
-    let mut s_ntt = s_coeff.clone(); // s_coeff·s_ntt 는 RnsSecretKey 로 이동 → ZeroizeOnDrop
-    s_ntt.ntt_forward_assign(&params.ntt_tables);
+    let s_ntt = s_coeff.clone().into_ntt(params.ntt_tables()); // s_coeff·s_ntt 는 RnsSecretKey 로 이동 → ZeroizeOnDrop
 
-    // 2. a ← uniform R_Q, per-prime
-    let mut a_ntt_residues = vec![vec![0u64; n]; k];
-    for (i, &q) in basis.primes.iter().enumerate() {
-        a_ntt_residues[i] = sample_uniform_poly(rng, n, q);
-    }
-    let a_ntt_coeff = RnsPoly { residues: a_ntt_residues };
-    let mut a_ntt = a_ntt_coeff;
-    a_ntt.ntt_forward_assign(&params.ntt_tables);
+    // 2. a ← uniform R_Q, per-prime (계수 도메인 — NTT 는 kernel 이).
+    let a_coeff: Vec<Vec<u64>> = basis.primes().iter().map(|&q| sample_uniform_poly(rng, n, q)).collect();
 
     // 3. e ← CBD error. e 노출 = s 노출 (b = −a·s + e) → drop 시 zeroize (REVIEW R-07).
     let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
-    let mut e_ntt = Zeroizing::new(signed_to_rns(&e_signed, basis));
-    e_ntt.ntt_forward_assign(&params.ntt_tables);
 
-    // 4. b = -(a*s) + e (per-prime NTT pointwise)
-    let mut b_ntt = a_ntt.clone();
-    b_ntt.pointwise_mul_assign(&s_ntt, basis); // a*s
-    b_ntt.neg_assign(basis); // -a*s
-    b_ntt.add_assign(&e_ntt, basis); // -a*s + e
+    // 4. b = -(a*s) + e — prime 별 kernel (single-prime 판과 공유).
+    let mut b_rows = Vec::with_capacity(k);
+    let mut a_rows = Vec::with_capacity(k);
+    for ((a, s), tab) in a_coeff.into_iter().zip(&s_ntt.residues).zip(params.ntt_tables().iter()) {
+        let (b, a) = crate::kernel::public_key_row(a, s, &e_signed, tab);
+        b_rows.push(b);
+        a_rows.push(a);
+    }
+    let (b_ntt, a_ntt) = (RnsPoly { residues: b_rows }, RnsPoly { residues: a_rows });
 
     (RnsSecretKey::from_polys(params, s_coeff, s_ntt), RnsPublicKey { b_ntt, a_ntt })
 }
@@ -235,10 +229,10 @@ mod tests {
         let mut as_term = pk.a_ntt.clone();
         as_term.pointwise_mul_assign(&sk.s_ntt, &params.basis);
         t.add_assign(&as_term, &params.basis);
-        t.ntt_inverse_assign(&params.ntt_tables);
+        t.ntt_inverse_assign(params.ntt_tables());
         // After inverse, each prime's residues represent e mod q_i.
         // The smallest prime should have e in [-η, η] range (centered).
-        let q0 = params.basis.primes[0];
+        let q0 = params.basis.primes()[0];
         for j in 0..params.n {
             let v = t.residues[0][j];
             // Centered: |v| ≤ η, so v ∈ [0, η] ∪ [q-η, q-1]

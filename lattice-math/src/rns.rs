@@ -19,23 +19,17 @@ use crate::mod_arith::Modulus;
 /// 값은 Garner mixed-radix 재구성 ([`Self::centered_abs_bits`], [`Self::q_bits`]) 으로 다룬다.
 #[derive(Clone, Debug)]
 pub struct RnsBasis {
+    // field 는 crate 밖에서 바꿀 수 없다 (REF-11): 아래 값들과 private Garner 상수 · `Q` limb 가 모두 `primes` 에서
+    // 계산된다. 읽기는 getter ([`Self::primes`], [`Self::moduli`], [`Self::q_total`], [`Self::m_i_inv`]).
     /// Prime moduli — 서로 다른 소수 (생성 시 검사).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::primes`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     /// `moduli` / `m_i_inv` / private Garner 상수 · `Q` limb 가 모두 이 목록에서 계산된다.
-    pub primes: Vec<u64>,
+    pub(crate) primes: Vec<u64>,
     /// `Modulus` wrapper per prime.
-    ///
-    /// **Getter 를 쓸 것** ([`Self::moduli`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub moduli: Vec<Modulus>,
+    pub(crate) moduli: Vec<Modulus>,
     /// `Q = ∏ primes` — **Q < 2^127 일 때만 `Some`** (u128 CRT 경로용).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::q_total`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub q_total: Option<u128>,
+    pub(crate) q_total: Option<u128>,
     /// `M_i^{-1} mod q_i` (`M_i = Q / q_i`, 각 prime 내).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::m_i_inv`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub m_i_inv: Vec<u64>,
+    pub(crate) m_i_inv: Vec<u64>,
     /// Garner 상수 `(q_0 ⋯ q_{i−1})^{-1} mod q_i` (i ≥ 1; `[0]` 은 1).
     garner_inv: Vec<u64>,
     /// `Q` 의 little-endian u64 limbs.
@@ -289,6 +283,42 @@ impl BaseConverter {
 
     /// `from` (pairwise coprime) → `to`. 각 원소 `2 ≤ m < 2^62`.
     pub fn new(from: &[u64], to: &[u64]) -> Self {
+        Self::build(from, to, None, None)
+    }
+
+    /// 입력·출력 상수곱을 사전계산에 접어 넣은 변환 (PERF-5/8): `x_i` 를 넣으면 `z ≡ in_scale[i]·x_i (mod a_i)` 인
+    /// `z` 의 centered 대표값 `z̄` 에 대해 `output[j] = out_scale[j]·z̄ mod b_j`.
+    ///
+    /// "입력에 `in_scale` 을 곱하는 pass → [`Self::new`] 의 `convert` → 출력에 `out_scale` 을 곱하는 pass" 와
+    /// **bit-exact** 하게 같은 값이다 — `y_i = [x_i·s_i·(A/a_i)⁻¹]_{a_i}` 는 곱하는 순서와 무관한 정확한 mod 연산이라
+    /// f64 보정 `v` 까지 같고, 출력 쪽은 `(v·(−A) + Σ y_i·(A/a_i))·s'_j` 를 항별로 분배한 것. pass 2 개와 임시 다항식
+    /// 2 개가 없어진다 (BFV 의 `t·m̃` 곱 / `−Q⁻¹` 곱). scale 은 임의의 u64 (각 modulus 로 줄여 쓴다).
+    pub fn with_scales(from: &[u64], to: &[u64], in_scale: &[u64], out_scale: &[u64]) -> Self {
+        assert_eq!(in_scale.len(), from.len(), "BaseConverter: one input scale per source modulus");
+        assert_eq!(out_scale.len(), to.len(), "BaseConverter: one output scale per target modulus");
+        Self::build(from, to, Some(in_scale), Some(out_scale))
+    }
+
+    fn build(from: &[u64], to: &[u64], in_scale: Option<&[u64]>, out_scale: Option<&[u64]>) -> Self {
+        let mut conv = Self::build_plain(from, to);
+        if let Some(scale) = in_scale {
+            for ((inv, m), &s) in conv.a_hat_inv.iter_mut().zip(&conv.from).zip(scale) {
+                let w = m.mul(inv.0, s);
+                *inv = (w, m.shoup(w));
+            }
+        }
+        if let Some(scale) = out_scale {
+            for (j, (mb, &s)) in conv.to.iter().zip(scale).enumerate() {
+                for r in conv.a_hat_mod_b[j].iter_mut() {
+                    *r = mb.mul(*r, s);
+                }
+                conv.neg_a_mod_b[j] = mb.mul(conv.neg_a_mod_b[j], s);
+            }
+        }
+        conv
+    }
+
+    fn build_plain(from: &[u64], to: &[u64]) -> Self {
         assert!(!from.is_empty() && from.len() <= Self::MAX_FROM, "BaseConverter: 1..=64 source moduli");
         let from_m: Vec<Modulus> = from.iter().map(|&a| Modulus::new(a)).collect();
         let to_m: Vec<Modulus> = to.iter().map(|&b| Modulus::new(b)).collect();
@@ -650,6 +680,53 @@ mod tests {
     }
 
     /// 40 개 (> 이전 한도 16) 원본 소수 — 주기적 reduce 경로 포함, 작은 centered 값이 정확히 옮겨지는지.
+    /// `with_scales` 는 "입력 곱 → 변환 → 출력 곱" 3 단계와 bit-exact (k = 1, 3, 17; 합성수 대상 포함).
+    #[test]
+    fn scaled_converter_matches_scale_convert_scale() {
+        let mut s = 0x1234_5678u64;
+        let mut rnd = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s >> 1
+        };
+        let big: Vec<u64> = {
+            let mut v = Vec::new();
+            let mut c = (1u64 << 61) - 1;
+            while v.len() < 17 {
+                if crate::primes::is_prime_u64(c) {
+                    v.push(c);
+                }
+                c -= 2;
+            }
+            v
+        };
+        let cases: [(&[u64], &[u64]); 4] =
+            [(&[1125899906826241], &[257]), (&[113, 127, 131], &[65536, 97, 1 << 40]), (&big[..3], &big[3..6]), (&big, &[65537, 12])];
+        for (from, to) in cases {
+            let n = 150; // CHUNK (64) 의 배수가 아닌 길이
+            let in_scale: Vec<u64> = from.iter().map(|_| rnd()).collect();
+            let out_scale: Vec<u64> = to.iter().map(|_| rnd()).collect();
+            let input: Vec<Vec<u64>> = from.iter().map(|&a| (0..n).map(|_| rnd() % a).collect()).collect();
+            // reference: 곱 → 변환 → 곱.
+            let scaled_in: Vec<Vec<u64>> = input
+                .iter()
+                .zip(from.iter().zip(&in_scale))
+                .map(|(r, (&a, &sc))| {
+                    let m = Modulus::new(a);
+                    r.iter().map(|&x| m.mul(x, sc)).collect()
+                })
+                .collect();
+            let mut want = vec![vec![0u64; n]; to.len()];
+            BaseConverter::new(from, to).convert(&scaled_in, &mut want);
+            for (r, (&b, &sc)) in want.iter_mut().zip(to.iter().zip(&out_scale)) {
+                let m = Modulus::new(b);
+                r.iter_mut().for_each(|x| *x = m.mul(*x, sc));
+            }
+            let mut got = vec![vec![0u64; n]; to.len()];
+            BaseConverter::with_scales(from, to, &in_scale, &out_scale).convert(&input, &mut got);
+            assert_eq!(got, want, "k = {}", from.len());
+        }
+    }
+
     #[test]
     fn base_converter_with_many_source_moduli() {
         let mut from = Vec::new();

@@ -26,27 +26,18 @@ use crate::mod_arith::{csub, Modulus};
 /// 미리 계산된 NTT 테이블 (한 prime q + 한 N 에 대해).
 #[derive(Clone, Debug)]
 pub struct NttTables {
+    // 아래 field 는 crate 밖에서 바꿀 수 없다 (REF-11): 서로, 그리고 private Shoup 표와 짝이 맞아야 한다.
+    // 읽기는 getter ([`Self::n`], [`Self::modulus`], [`Self::psi_powers`], [`Self::psi_inv_powers`], [`Self::n_inv`]).
     /// N — 다항식 차수 (power of 2).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::n`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub n: usize,
+    pub(crate) n: usize,
     /// q — 소수, `q ≡ 1 (mod 2N)` 필수.
-    ///
-    /// **Getter 를 쓸 것** ([`Self::modulus`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub modulus: Modulus,
-    /// `psi_powers[i] = ψ^(bit_reverse(i, log2 N))` for i ∈ [0, N).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::psi_powers`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    /// butterfly 는 이 표와 private Shoup 표 (`psi_powers_shoup`) 를 짝으로 쓴다.
-    pub psi_powers: Vec<u64>,
+    pub(crate) modulus: Modulus,
+    /// `psi_powers[i] = ψ^(bit_reverse(i, log2 N))` for i ∈ [0, N). butterfly 는 이 표와 `psi_powers_shoup` 를 짝으로 쓴다.
+    pub(crate) psi_powers: Vec<u64>,
     /// `psi_inv_powers[i] = ψ^{-1 * bit_reverse(i, log2 N)}` for i ∈ [0, N).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::psi_inv_powers`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub psi_inv_powers: Vec<u64>,
+    pub(crate) psi_inv_powers: Vec<u64>,
     /// `N^{-1} mod q` (INTT 후 final 스케일).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::n_inv`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub n_inv: u64,
+    pub(crate) n_inv: u64,
     /// `psi_powers` 의 Shoup 상수.
     psi_powers_shoup: Vec<u64>,
     /// `psi_inv_powers` 의 Shoup 상수.

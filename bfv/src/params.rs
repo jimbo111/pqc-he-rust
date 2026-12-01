@@ -8,7 +8,7 @@ use lattice_math::ntt::NttTables;
 use lattice_math::primes::find_primitive_2n_root;
 
 use crate::error::ParamError;
-use crate::rns_bfv::hps::HpsContext;
+use crate::rns_bfv::hps::{HpsContext, QTables};
 use crate::secret::SecretDist;
 
 extern crate alloc;
@@ -132,7 +132,7 @@ impl BfvParams {
         let delta = q / t;
         let ntt = Arc::new(NttTables::build(n, q, psi));
         let modulus = Modulus::new(q);
-        let hps = Arc::new(HpsContext::new(n, &[q], t));
+        let hps = Arc::new(HpsContext::with_tables(n, &[q], t, QTables::Single(ntt.clone()), None));
         Self { n, q, t, delta, secret_dist, cbd_eta, ntt, modulus, hps }
     }
 

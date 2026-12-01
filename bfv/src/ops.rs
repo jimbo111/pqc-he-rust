@@ -9,7 +9,6 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use lattice_math::rns_poly::RnsPoly;
 
 use crate::ciphertext::Ciphertext;
 use crate::error::Error;
@@ -62,15 +61,13 @@ pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
 pub fn try_hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Result<Ciphertext, Error> {
     a.validate_dim(params, 2)?;
     b.validate_dim(params, 2)?;
-    let wrap = |c: &[u64]| RnsPoly::from_residues(vec![c.to_vec()]);
-    let (a0, a1, b0, b1) = (
-        wrap(&a.components_ntt[0]),
-        wrap(&a.components_ntt[1]),
-        wrap(&b.components_ntt[0]),
-        wrap(&b.components_ntt[1]),
+    // k = 1 인 RNS — 성분을 복사하지 않고 한 행짜리 slice 로 넘긴다.
+    let row = core::slice::from_ref::<Vec<u64>>;
+    let out = params.hps.hom_mul_rows(
+        [row(&a.components_ntt[0]), row(&a.components_ntt[1])],
+        [row(&b.components_ntt[0]), row(&b.components_ntt[1])],
     );
-    let out = params.hps.hom_mul(core::slice::from_ref(&*params.ntt), [&a0, &a1], [&b0, &b1]);
-    Ok(Ciphertext { components_ntt: out.into_iter().map(|p| p.residues.into_iter().next().expect("k = 1")).collect() })
+    Ok(Ciphertext { components_ntt: out.into_iter().map(|rows| rows.into_iter().next().expect("k = 1")).collect() })
 }
 
 #[cfg(test)]

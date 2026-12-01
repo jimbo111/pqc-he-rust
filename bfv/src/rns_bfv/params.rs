@@ -6,7 +6,7 @@ use lattice_math::ntt::NttTables;
 use lattice_math::primes::find_primitive_2n_root;
 use lattice_math::rns::RnsBasis;
 
-use super::hps::HpsContext;
+use super::hps::{HpsContext, QTables};
 use crate::error::ParamError;
 use crate::secret::SecretDist;
 
@@ -37,8 +37,9 @@ pub struct RnsBfvParams {
     pub(crate) n: usize,
     /// RNS basis for ciphertext modulus Q = ∏ q_i.
     pub(crate) basis: Arc<RnsBasis>,
-    /// NTT tables per prime.
-    pub(crate) ntt_tables: Arc<Vec<NttTables>>,
+    /// NTT tables per prime — **최상위 level 의 것 전체**를 하위 level 과 공유한다 (PERF-9). 이 level 은 앞
+    /// `k()` 개만 쓴다: 읽기는 [`Self::ntt_tables`] 로만.
+    ntt_all: Arc<Vec<NttTables>>,
     /// Primitive 2N-th root ψ_i per prime (`ntt_tables[i]` 의 생성 인자). 하위 level params 재구성용.
     pub(crate) psis: Vec<u64>,
     /// Plaintext modulus t.
@@ -147,23 +148,19 @@ impl RnsBfvParams {
         Self::try_new(n, primes, psis, t, secret_dist, eta).unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
     }
 
-    /// 하위 level 용: data prime 의 앞 `k` 개 + **같은** special prime (table 공유). 검증 포함.
+    /// 하위 level 용: data prime 의 앞 `k` 개 + **같은** special prime. 검증 포함.
+    ///
+    /// NTT table (data prime · special prime · HPS 보조 소수) 은 다시 만들지 않고 이 params 의 것을 `Arc` 로 공유한다
+    /// (PERF-9 — 이전엔 level 마다 전부 다시 만들어 n = 8192 에서 `mod_switch` 한 번보다 오래 걸렸다). 새로 계산하는
+    /// 것은 level 에 따라 달라지는 상수뿐: `Δ mod q_i`, CRT / base-conversion 상수.
     pub(crate) fn try_lower_level(&self, k: usize) -> Result<Self, ParamError> {
-        let primes = self.basis.primes[..k].to_vec();
+        let primes = self.basis.primes()[..k].to_vec();
         let psis = self.psis[..k].to_vec();
         crate::error::validate(self.n, &primes, Some(&psis), self.t, self.secret_dist, self.cbd_eta)?;
-        Ok(Self::build(
-            self.n,
-            primes,
-            psis,
-            self.t,
-            self.secret_dist,
-            self.cbd_eta,
-            self.special_prime,
-            Some(self.special_ntt.clone()),
-        ))
+        Ok(Self::build(self.n, primes, psis, self.t, self.secret_dist, self.cbd_eta, self.special_prime, Some(self)))
     }
 
+    /// `parent` = 같은 체인의 상위 level (소수 · ψ 가 그 prefix) — table 을 공유한다.
     #[allow(clippy::too_many_arguments)]
     fn build(
         n: usize,
@@ -173,42 +170,31 @@ impl RnsBfvParams {
         secret_dist: SecretDist,
         eta: usize,
         special_prime: u64,
-        special_ntt: Option<Arc<NttTables>>,
+        parent: Option<&Self>,
     ) -> Self {
-        let basis = Arc::new(RnsBasis::new(primes.clone()));
-        let ntt_tables: Vec<NttTables> = primes
-            .iter()
-            .zip(&psis)
-            .map(|(&q, &psi)| NttTables::build(n, q, psi))
-            .collect();
+        let ntt_all = match parent {
+            Some(top) => top.ntt_all.clone(),
+            None => Arc::new(primes.iter().zip(&psis).map(|(&q, &psi)| NttTables::build(n, q, psi)).collect()),
+        };
+        let special_ntt = match parent {
+            Some(top) => top.special_ntt.clone(),
+            None => Arc::new(NttTables::build(n, special_prime, find_primitive_2n_root(n, special_prime))),
+        };
+        let hps = Arc::new(HpsContext::with_tables(n, &primes, t, QTables::Shared(ntt_all.clone()), parent.map(|p| &*p.hps)));
 
         // Δ = ⌊Q/t⌋ 를 큰 정수 없이: Q = Δ·t + r (r = Q mod t) → Δ ≡ −r · t⁻¹ (mod q_i) (gcd(t, q_i) = 1).
         // Q 크기 제한 없음 (이전엔 u128 나눗셈이라 Q < 2^127). Δ ≥ 2, 2η < min q_i 는 validate 가 보장.
-        let t_mod = lattice_math::mod_arith::Modulus::new(t);
-        let r = primes.iter().fold(1u64, |acc, &q| t_mod.mul(acc, q));
+        // `Q mod t`, `t mod q_i` 는 HPS context 가 이미 갖고 있다 (REF-19).
+        let basis = Arc::new(RnsBasis::new(primes));
+        let r = hps.q_mod_t();
         let delta_rns: Vec<u64> = basis
-            .moduli
+            .moduli()
             .iter()
-            .map(|m| m.neg(m.mul(r % m.q, m.inv(t % m.q))))
+            .zip(hps.t_mod_q())
+            .map(|(m, &t_i)| m.neg(m.mul(r % m.q(), m.inv(t_i))))
             .collect();
 
-        let hps = Arc::new(HpsContext::new(n, &primes, t));
-        let special_ntt = special_ntt.unwrap_or_else(|| {
-            Arc::new(NttTables::build(n, special_prime, find_primitive_2n_root(n, special_prime)))
-        });
-        Self {
-            n,
-            basis,
-            ntt_tables: Arc::new(ntt_tables),
-            psis,
-            t,
-            delta_rns,
-            secret_dist,
-            cbd_eta: eta,
-            hps,
-            special_prime,
-            special_ntt,
-        }
+        Self { n, basis, ntt_all, psis, t, delta_rns, secret_dist, cbd_eta: eta, hps, special_prime, special_ntt }
     }
 
     /// Auto-search primitive 2n-th roots per prime — [`Self::try_new_auto_psi`] 가 `Err` 면 panic.
@@ -238,12 +224,12 @@ impl RnsBfvParams {
 
     /// data prime `q_0, …, q_{k−1}` (`basis().primes` 와 같음).
     pub fn primes(&self) -> &[u64] {
-        &self.basis.primes
+        self.basis.primes()
     }
 
     /// 소수별 NTT table (`ntt_tables()[i]` ↔ `primes()[i]`).
     pub fn ntt_tables(&self) -> &[NttTables] {
-        &self.ntt_tables
+        &self.ntt_all[..self.basis.primes().len()]
     }
 
     /// 소수별 primitive 2N-th root ψ_i (NTT table 의 생성 인자).
@@ -287,7 +273,7 @@ impl RnsBfvParams {
     /// 보안 판정에 쓰는 modulus 크기: data prime 비트 수의 합 **+ special prime 비트 수**
     /// (SEAL `total_coeff_modulus_bit_count` 와 같은 정의 — eval key 가 사는 `Q·P`).
     pub fn total_modulus_bits(&self) -> u32 {
-        crate::security::total_bit_count(&self.basis.primes) + crate::security::total_bit_count(&[self.special_prime])
+        crate::security::total_bit_count(self.basis.primes()) + crate::security::total_bit_count(&[self.special_prime])
     }
 
     /// HE Standard 표로 주장 가능한 보안 수준 (128/192/256), 없으면 `None` — [`crate::security`].
@@ -303,13 +289,51 @@ impl RnsBfvParams {
 
     /// k = number of RNS primes.
     pub fn k(&self) -> usize {
-        self.basis.primes.len()
+        self.basis.primes().len()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PERF-9: 하위 level params 는 상위 level 의 NTT table 을 공유하고 (다시 만들지 않음), 처음부터 만든 같은
+    /// level 의 params 와 같은 상수 · 같은 연산 결과를 낸다. 61-bit 최상위 NTT 소수가 data prime 이라 level 마다
+    /// HPS 보조 소수 목록이 달라지는 경우 포함.
+    #[test]
+    fn lower_level_shares_tables_and_matches_a_fresh_build() {
+        use crate::rns_bfv::{encrypt::encrypt, keygen, mod_switch::next_level_params, ops::hom_mul};
+        use rand_chacha::rand_core::SeedableRng;
+        let u = crate::SecretDist::UniformTernary;
+        let n = 64;
+        let top61: Vec<u64> = lattice_math::primes::ntt_primes_below(61, n).take(4).collect();
+        let small: Vec<u64> = lattice_math::primes::ntt_primes_below(40, n).take(4).collect();
+        // (b): 마지막 data prime 이 61-bit 최상위 소수 → 하위 level 에서는 그 소수가 HPS 보조 basis 로 들어간다.
+        for primes in [small.clone(), vec![small[0], small[1], top61[1], top61[0]]] {
+            let top = RnsBfvParams::new_auto_psi(n, primes.clone(), 257, u, 21);
+            let mut level = top.clone();
+            while level.k() > 1 {
+                let low = next_level_params(&level);
+                let k = low.k();
+                let fresh = RnsBfvParams::new_with_special_prime(n, primes[..k].to_vec(), top.special_prime(), 257, u, 21);
+                assert!(Arc::ptr_eq(&low.ntt_all, &top.ntt_all), "data-prime tables are shared");
+                assert!(Arc::ptr_eq(&low.special_ntt, &top.special_ntt));
+                assert_eq!(low.ntt_tables().len(), k);
+                assert_eq!((low.primes(), low.psis(), low.delta_rns()), (fresh.primes(), fresh.psis(), fresh.delta_rns()));
+                assert_eq!(low.hps().aux_primes(), fresh.hps().aux_primes());
+                assert_eq!(low.total_modulus_bits(), fresh.total_modulus_bits());
+                // 같은 seed → 같은 키 · 암호문 · 곱.
+                let run = |p: &RnsBfvParams| {
+                    let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x61; 32]);
+                    let (_, pk) = keygen(&mut rng, p);
+                    let ct = encrypt(&mut rng, p, &pk, &vec![3u64; n]);
+                    hom_mul(p, &ct, &ct)
+                };
+                assert_eq!(run(&low), run(&fresh), "k = {k}");
+                level = low;
+            }
+        }
+    }
 
     #[test]
     #[should_panic(expected = "must be ≥ 2")]
@@ -328,7 +352,7 @@ mod tests {
         let mut big = lattice_math::primes::SEAL_N4096_Q_PRIMES.to_vec();
         big.push(lattice_math::primes::N1024_Q50);
         let p = RnsBfvParams::try_new_auto_psi(1024, big, 2, u, 1).expect("Q ≈ 2^159 accepted");
-        assert!(p.basis.q_total.is_none() && p.basis.q_bits() > 127);
+        assert!(p.basis.q_total().is_none() && p.basis.q_bits() > 127);
         assert!(RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, u, 1).is_ok());
     }
 
@@ -349,14 +373,7 @@ mod tests {
             );
         }
         // (2) 62-bit 소수 62 개 이상: HPS 보조 basis 가 64 개를 넘어 `BaseConverter::new` 가 assert 였다.
-        let mut primes = Vec::new();
-        let mut c = ((1u64 << 62) - 1) / 4 * 4 + 1;
-        while primes.len() < 64 {
-            if lattice_math::primes::is_prime_u64(c) {
-                primes.push(c);
-            }
-            c -= 4;
-        }
+        let primes: Vec<u64> = lattice_math::primes::ntt_primes_below(62, 2).take(64).collect();
         for k in [62usize, 63, 64] {
             let r = RnsBfvParams::try_new_auto_psi(2, primes[..k].to_vec(), 3, u, 1);
             assert_eq!(r.err(), Some(E::PrimeCount(k)), "k = {k}");
@@ -398,7 +415,7 @@ mod tests {
         assert_eq!((p.k(), p.special_prime()), (2, 97));
         assert_eq!(p.total_modulus_bits(), 5 + 6 + 7);
         let q = RnsBfvParams::try_from_coeff_modulus(4, vec![17, 41, 97], 2, u, 1).unwrap();
-        assert_eq!((q.basis.primes.clone(), q.special_prime()), (vec![17, 41], 97));
+        assert_eq!((q.basis.primes().to_vec(), q.special_prime()), (vec![17, 41], 97));
         // 기본 생성자: 61-bit 최대 NTT 소수.
         let auto = RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 2, u, 1).unwrap();
         let sp = auto.special_prime();
@@ -427,16 +444,7 @@ mod tests {
         use crate::error::{fresh_noise_bound, ParamError as E};
         let u = crate::SecretDist::UniformTernary;
         let ntt_primes = |n: usize, bits: u32, count: usize| -> Vec<u64> {
-            let step = 2 * n as u64;
-            let mut c = ((1u64 << bits) - 1) / step * step + 1;
-            let mut v = Vec::new();
-            while v.len() < count {
-                if lattice_math::primes::is_prime_u64(c) {
-                    v.push(c);
-                }
-                c -= step;
-            }
-            v
+            lattice_math::primes::ntt_primes_below(bits, n).take(count).collect()
         };
         // (1) fuzz 가 찾은 모양: Q ≈ 2^89 (45 + 45 bit), t ≈ 2^61.5 → Δ ≈ 2^27.5 ≥ 2 인데 t² ≈ 2^123 ≫ Q.
         let t = (3_037_000_499u64 * 1_000_000_007) | 1; // ≈ 2^61.4, 홀수
@@ -490,7 +498,7 @@ mod tests {
         let params = RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1);
         assert_eq!(params.n, 4);
         assert_eq!(params.k(), 2);
-        assert_eq!(params.basis.q_total, Some(17 * 41));
+        assert_eq!(params.basis.q_total(), Some(17 * 41));
         // Δ should equal floor(697 / 8) = 87. In RNS: 87 mod 17, 87 mod 41.
         assert_eq!(params.delta_rns, vec![87 % 17, 87 % 41]);
     }

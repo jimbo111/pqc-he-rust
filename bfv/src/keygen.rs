@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use lattice_math::mod_arith::ct_mask;
 use lattice_math::ntt::ntt_forward;
-use lattice_math::sampler::{sample_cbd_poly, sample_uniform_poly, signed_to_mod};
+use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
 use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -95,7 +95,6 @@ impl SecretKey {
 /// BFV keygen. Returns `(sk, pk)`.
 pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &BfvParams) -> (SecretKey, PublicKey) {
     let n = params.n;
-    let m = &params.modulus;
 
     // 1. s ← params.secret_dist (기본 uniform ternary, CT). s_coeff / s_ntt 는 SecretKey 로 이동
     //    (ZeroizeOnDrop) — signed 중간값만 Zeroizing.
@@ -106,23 +105,14 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &BfvParams) -> (Secre
 
     // 2. a ← uniform R_q
     let a_coeff = sample_uniform_poly(rng, n, params.q);
-    let mut a_ntt = a_coeff.clone();
-    ntt_forward(&mut a_ntt, &params.ntt);
 
     // 3. e ← CBD error
     // e 는 s 만큼 민감: b = −a·s + e 이므로 e 를 알면 NTT 도메인에서 s = (e − b)/a.
     // → drop 시 zeroize (REVIEW R-07).
-    let mut e_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
-    ntt_forward(&mut e_ntt, &params.ntt);
+    let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
 
-    // 4. b = -a*s + e (NTT domain pointwise)
-    let mut b_ntt = vec![0u64; n];
-    for i in 0..n {
-        // -(a*s) + e
-        let as_term = m.mul(a_ntt[i], s_ntt[i]);
-        let neg = m.neg(as_term);
-        b_ntt[i] = m.add(neg, e_ntt[i]);
-    }
+    // 4. b = -a*s + e (NTT domain pointwise) — RNS 판과 같은 prime 별 kernel.
+    let (b_ntt, a_ntt) = crate::kernel::public_key_row(a_coeff, &s_ntt, &e_signed, &params.ntt);
 
     (SecretKey { s_coeff, s_ntt }, PublicKey { b_ntt, a_ntt })
 }
@@ -181,7 +171,7 @@ mod tests {
         assert_eq!((sparse.secret_dist(), sparse.security_level()), (SparseTernary(64), None));
         assert_eq!(sparse.with_secret_dist(UniformTernary).unwrap().security_level(), Some(256));
         assert_eq!((p.n(), p.q(), p.t(), p.delta(), p.cbd_eta()), (1024, 12289, 2, 6144, 21));
-        assert_eq!((p.modulus().q, p.ntt_tables().n), (12289, 1024));
+        assert_eq!((p.modulus().q(), p.ntt_tables().n()), (12289, 1024));
 
         // from_coeffs ↔ coeffs round trip: 같은 키 (같은 복호).
         let mut rng = ChaCha20Rng::from_seed([0x35; 32]);
