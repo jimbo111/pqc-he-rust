@@ -1,7 +1,9 @@
 //! 파라미터 검증 오류 (결정 A3).
 //!
 //! HPS (B1) 이후 lifted 경로의 크기 bound 가 사라졌으므로, 남은 검증은 전부 "파라미터가 수학적으로
-//! 성립하는가" 이다. Q = ∏ q_i 의 크기 제한은 없다 (소수 ≤ 16 개, 각 < 2^62). [`crate::params::BfvParams::try_new`] / [`crate::rns_bfv::RnsBfvParams::try_new`] 는
+//! 성립하는가" 이다. Q = ∏ q_i 의 크기 제한은 소수 개수뿐이다 (data 소수 ≤ 64 개, 각 < 2^62, HPS 보조 소수 ≤ 64 개 —
+//! `Σ bits(q_i) + bits(t) + log₂N + 3 ≤ 3840`), 차수는 N ≤ 2^17 ([`MAX_DEGREE`]).
+//! [`crate::params::BfvParams::try_new`] / [`crate::rns_bfv::RnsBfvParams::try_new`] 는
 //! 하위 계층 (`NttTables`, `Modulus`, `RnsBasis`, `BaseConverter`) 이 assert 로 막을 조건까지 **미리** 검사해
 //! `Err` 로 돌려준다. `new` 는 같은 검사를 하고 메시지와 함께 panic 하는 얇은 wrapper (기존 호출부 호환).
 //!
@@ -14,16 +16,25 @@ use lattice_math::mod_arith::Modulus;
 use lattice_math::primes::{find_primitive_2n_root, is_prime_u64};
 use lattice_math::rns::BaseConverter;
 
+use crate::rns_bfv::hps::HpsContext;
 use crate::secret::SecretDist;
 
 extern crate alloc;
+
+/// 지원하는 최대 차수 N = 2^17 (SEAL 의 최대 32768 의 4 배). 이 상한이 `2N` 등 모든 차수 산술의 overflow 를
+/// 막는다 — `usize` 로는 2^63 도 "2 의 거듭제곱" 이라 상한이 없으면 `2·N` 이 0 으로 wrap 한다 (BFV-2).
+pub const MAX_DEGREE: usize = 1 << 17;
 
 /// BFV 파라미터 오류.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParamError {
     /// N 이 2 의 거듭제곱 (≥ 2) 이 아님.
     DegreeNotPowerOfTwo(usize),
-    /// 소수 목록이 비었거나 `BaseConverter::MAX_FROM` 개 초과.
+    /// N > [`MAX_DEGREE`].
+    DegreeTooLarge(usize),
+    /// 소수 목록이 비었거나 `BaseConverter::MAX_FROM` 개 초과, 또는 Q 가 너무 커서 HPS 보조 basis 가
+    /// `BaseConverter::MAX_FROM` 개를 넘음 (`Σ bits(q_i) + bits(t) + log₂N + 3 > 3840`). 값 = data 소수 개수.
+    /// (`try_from_coeff_modulus` 는 소수 < 2 개일 때, `try_next_level_params` 는 더 뗄 소수가 없을 때도.)
     PrimeCount(usize),
     /// `primes` 와 `psis` 길이 불일치.
     LengthMismatch,
@@ -59,17 +70,25 @@ pub enum ParamError {
         /// 가장 작은 q_i.
         min_q: u64,
     },
-    /// `SparseTernary(h)` 의 h 가 0 이거나 N 초과.
+    /// `SparseTernary(h)` 의 h 가 `[min(64, N), N]` 밖 ([`crate::secret::MIN_SPARSE_WEIGHT`]).
     SparseWeight(usize),
+    /// key-switching special prime P 가 소수가 아니거나, 범위 `[3, 2^62)` 밖이거나, `2N ∤ P − 1` 이거나,
+    /// data prime 과 겹침 (RNS BFV 전용).
+    BadSpecialPrime(u64),
 }
 
 impl fmt::Display for ParamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParamError::DegreeNotPowerOfTwo(n) => write!(f, "N = {n} must be a power of 2 (≥ 2)"),
-            ParamError::PrimeCount(k) => {
-                write!(f, "need 1..={} primes, got {k}", BaseConverter::MAX_FROM)
-            }
+            ParamError::DegreeTooLarge(n) => write!(f, "N = {n} exceeds the supported maximum {MAX_DEGREE}"),
+            ParamError::PrimeCount(k) => write!(
+                f,
+                "unsupported prime count {k}: need 1..={max} data primes and Σ bits(q_i) + bits(t) + log2(N) + 3 ≤ {bits} \
+                 (≤ {max} HPS auxiliary primes)",
+                max = BaseConverter::MAX_FROM,
+                bits = 60 * BaseConverter::MAX_FROM
+            ),
             ParamError::LengthMismatch => f.write_str("primes and psis must have the same length"),
             ParamError::BadModulus(q) => write!(f, "modulus {q} is not prime or not in [3, 2^62)"),
             ParamError::DuplicatePrime(q) => write!(f, "duplicate RNS prime {q}"),
@@ -84,7 +103,15 @@ impl fmt::Display for ParamError {
             ParamError::EtaOutOfRange { eta, min_q } => {
                 write!(f, "CBD η = {eta} out of [1, 32] or too large for smallest prime {min_q}")
             }
-            ParamError::SparseWeight(h) => write!(f, "sparse ternary weight h = {h} must be in 1..=N"),
+            ParamError::SparseWeight(h) => write!(
+                f,
+                "sparse ternary weight h = {h} must be in min({}, N)..=N",
+                crate::secret::MIN_SPARSE_WEIGHT
+            ),
+            ParamError::BadSpecialPrime(p) => write!(
+                f,
+                "special prime P = {p} must be a prime in [3, 2^62) with 2N | P − 1 that is not a data prime"
+            ),
         }
     }
 }
@@ -110,6 +137,10 @@ pub(crate) fn validate(
 ) -> Result<Vec<u64>, ParamError> {
     if n < 2 || !n.is_power_of_two() {
         return Err(ParamError::DegreeNotPowerOfTwo(n));
+    }
+    // 어떤 산술보다 먼저: 아래 `2 * n as u64` 는 n = 2^63 에서 0 으로 wrap → `% 0` panic 이었다 (BFV-2).
+    if n > MAX_DEGREE {
+        return Err(ParamError::DegreeTooLarge(n));
     }
     if primes.is_empty() || primes.len() > BaseConverter::MAX_FROM {
         return Err(ParamError::PrimeCount(primes.len()));
@@ -137,12 +168,18 @@ pub(crate) fn validate(
     if product.is_some_and(|p| p / (t as u128) < 2) {
         return Err(ParamError::DeltaTooSmall { t });
     }
+    // HPS 보조 basis P (> 2·t·N·Q) 도 `BaseConverter` 의 source 가 된다 (P → Q). 큰 소수 62 개 이상이면
+    // 보조 소수가 64 개를 넘어 `BaseConverter::new` 가 assert 로 멈췄다 (BFV-2).
+    if HpsContext::aux_prime_count(n, primes, t) > BaseConverter::MAX_FROM {
+        return Err(ParamError::PrimeCount(primes.len()));
+    }
     let min_q = *primes.iter().min().expect("non-empty");
     if !(1..=32).contains(&eta) || 2 * (eta as u64) >= min_q {
         return Err(ParamError::EtaOutOfRange { eta, min_q });
     }
     if let SecretDist::SparseTernary(h) = secret {
-        if h == 0 || h > n {
+        // 너무 가벼운 secret 은 조합 탐색으로 바로 깨진다 (BFV-6) — 하한의 근거는 `MIN_SPARSE_WEIGHT` doc.
+        if h < crate::secret::MIN_SPARSE_WEIGHT.min(n) || h > n {
             return Err(ParamError::SparseWeight(h));
         }
     }
@@ -157,4 +194,38 @@ pub(crate) fn validate(
         }
         None => Ok(primes.iter().map(|&q| find_primitive_2n_root(n, q)).collect()),
     }
+}
+
+/// `2^61` 아래에서 가장 큰 `≡ 1 mod 2N` 소수 중 `q_primes` 에 없는 것 — special prime 을 따로 주지 않는
+/// 생성자의 기본 선택. `n` 은 [`validate`] 를 통과한 값이어야 한다.
+pub(crate) fn choose_special_prime(n: usize, q_primes: &[u64]) -> u64 {
+    let two_n = 2 * n as u64;
+    let mut cand = ((1u64 << 61) - 1) / two_n * two_n + 1;
+    loop {
+        // 2^60..2^61 구간의 `≡ 1 mod 2N` 소수는 매우 많다 — data prime ≤ 64 개로는 못 없앤다.
+        assert!(cand > 1u64 << 60, "no 61-bit special prime found");
+        if is_prime_u64(cand) && !q_primes.contains(&cand) {
+            return cand;
+        }
+        cand -= two_n;
+    }
+}
+
+/// special prime P 검증 (data prime 은 [`validate`] 를 이미 통과). P 는 소수, `[3, 2^62)`, `2N | P − 1`,
+/// data prime 과 다름, `2η < P` (signed 오차의 mod P 표현).
+///
+/// `q_i < P` 는 **요구하지 않는다** — ModDown `round(x / P)` 은 서로 소인 임의의 P 에서 정확하다. P 가 작으면
+/// key-switch 잡음 `Σ d_i·e_i / P` (`d_i < q_i`) 가 그만큼 커질 뿐이다 (`dir/noise-notes.md` §3.5).
+pub(crate) fn validate_special_prime(n: usize, primes: &[u64], p: u64, eta: usize) -> Result<(), ParamError> {
+    if !(3..Modulus::MAX_Q).contains(&p)
+        || !is_prime_u64(p)
+        || (p - 1) % (2 * n as u64) != 0
+        || primes.contains(&p)
+    {
+        return Err(ParamError::BadSpecialPrime(p));
+    }
+    if 2 * (eta as u64) >= p {
+        return Err(ParamError::EtaOutOfRange { eta, min_q: p });
+    }
+    Ok(())
 }

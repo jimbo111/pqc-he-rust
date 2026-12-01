@@ -191,13 +191,18 @@ mod live {
         out[..len].to_vec()
     }
 
-    /// 우리 쪽 = SEAL 의 data level (special prime 제외).
+    /// 우리 쪽 = SEAL 과 같은 구조 (BFV-1): data level = 마지막을 뺀 prime, **special prime = SEAL 의 마지막
+    /// prime**. key switching (relin / 회전) 의 modulus 와 `security_level()` 판정이 SEAL 과 같아진다.
     fn params_for(seal: &Seal, primes: &[u64]) -> RnsBfvParams {
-        RnsBfvParams::new_auto_psi(seal.n, primes[..seal.k].to_vec(), T, SecretDist::UniformTernary, 21)
+        let p = RnsBfvParams::from_coeff_modulus(seal.n, primes.to_vec(), T, SecretDist::UniformTernary, 21);
+        assert_eq!((p.k(), p.special_prime()), (seal.k, *primes.last().unwrap()));
+        p
     }
 
     fn params() -> RnsBfvParams {
-        RnsBfvParams::new_auto_psi(4096, SEAL_N4096_Q_PRIMES[..2].to_vec(), T, SecretDist::UniformTernary, 21)
+        let p = RnsBfvParams::from_coeff_modulus(4096, SEAL_N4096_Q_PRIMES.to_vec(), T, SecretDist::UniformTernary, 21);
+        assert_eq!((p.k(), p.total_modulus_bits(), p.security_level()), (2, 109, Some(128)));
+        p
     }
 
     /// NTT 도메인 RNS 암호문 → 계수 도메인 residue (prime-major, 성분 연결).
@@ -323,7 +328,7 @@ mod live {
         let (b_ours, b_seal) = (seal.noise_budget(&raw3, 3), seal.noise_budget(&seal3, 3));
         eprintln!("after one mul: our HPS {b_ours} / SEAL {b_seal}; after our relin {}", seal.noise_budget(&raw2, 2));
         assert!(b_ours.abs_diff(b_seal) <= 2, "mul budget ours {b_ours} vs SEAL {b_seal}");
-        assert!(seal.noise_budget(&raw2, 2) + 1 >= b_ours, "relin must cost ≤ 1 bit");
+        assert!(seal.noise_budget(&raw2, 2) + 1 >= b_ours, "relin (SEAL's 37-bit special prime) must cost ≤ 1 bit after a mul");
     }
 
     #[test]
@@ -429,6 +434,9 @@ mod live {
         let mut seal = Seal::new(n, &primes, 7);
         let p = params_for(&seal, &primes);
         assert!(p.basis.q_total.is_none() && p.basis.q_bits() > 127, "data level must exceed 2^127");
+        // SEAL BFVDefault(N) 은 전체 coeff_modulus (special prime 포함) 가 HE Standard 128-bit 상한과 같다.
+        let total_bits: u32 = primes.iter().map(|q| 64 - q.leading_zeros()).sum();
+        assert_eq!(p.total_modulus_bits(), total_bits);
         assert_eq!(p.security_level(), Some(128));
         let sk = sk_from_raw(&p, &seal.keygen());
         let mut rng = ChaCha20Rng::from_seed([0xB7; 32]);
@@ -495,7 +503,8 @@ mod live {
             assert_eq!(got_theirs, want, "SEAL rotation (step {step}) → our decrypt/decode");
             let (b_ours, b_seal) = (seal.noise_budget(&ours_raw, 2), seal.noise_budget(&theirs_raw, 2));
             eprintln!("rotation step {step}: budget ours {b_ours} / SEAL {b_seal}");
-            assert!(b_ours + 1 >= b_seal, "our rotation must not cost more than SEAL's (+1)");
+            // 같은 special prime (SEAL 의 37-bit) → 회전 비용도 SEAL 과 같아야 한다 (±1).
+            assert!(b_ours.abs_diff(b_seal) <= 1, "rotation budget ours {b_ours} vs SEAL {b_seal}");
         }
     }
 

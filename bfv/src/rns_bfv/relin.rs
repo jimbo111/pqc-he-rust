@@ -3,7 +3,9 @@
 //!
 //! # 구성
 //!
-//! 특수 소수 `P` (61-bit, `≡ 1 mod 2N`, Q 의 어떤 소수보다 큼) 를 키 생성 시 하나 고른다.
+//! 특수 소수 `P` (`≡ 1 mod 2N`, Q 의 소수와 다름) 는 **파라미터의 일부** ([`RnsBfvParams::special_prime`]) —
+//! 키마다 고르지 않는다. 키가 `R_{Q·P}` 위의 RLWE 표본이므로 `security_level()` 이 P 까지 센다 (BFV-1).
+//! 기본 생성자는 61-bit 최대 NTT 소수를, `from_coeff_modulus` 는 SEAL 처럼 마지막 소수를 쓴다.
 //! `ε_i` = Q 의 CRT idempotent (`≡ 1 mod q_i`, `≡ 0 mod q_j (j≠i)`).
 //!
 //! ```text
@@ -17,7 +19,7 @@
 //!   (c0', c1') = (c0, c1) + ModDown_P(B, A)       (ModDown = round(·/P), mod_switch 와 같은 RNS 식)
 //! ```
 //!
-//! key-switch 잡음 `Σ d_i·e_i ≈ k·q_max·N·σ` 가 `P ≈ 2^61` 로 나뉘어 사라지고, ModDown 의 반올림
+//! key-switch 잡음 `Σ d_i·e_i ≈ k·q_max·N·σ` 가 `P` 로 나뉘고 (`P ≈ 2^61 ≥ q_max` 면 사라진다), ModDown 의 반올림
 //! `≈ ½(1 + ‖s‖₁)` 만 남는다. single-prime base-2^w relin (`crate::relin`) 은 digit 크기 2^w 만큼의 잡음을
 //! 그대로 남긴다 (`dir/noise-notes.md` §3.2) — 이것이 SEAL 이 special prime 을 두는 이유다.
 //!
@@ -26,12 +28,11 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use lattice_math::mod_arith::Modulus;
+use lattice_math::mod_arith::{ct_mask, Modulus};
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
-use lattice_math::primes::{find_primitive_2n_root, is_prime_u64};
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
@@ -44,9 +45,8 @@ extern crate alloc;
 /// NTT 도메인 residue. relin (`s_from = s²`) 과 Galois 회전 (`s_from = s(X^g)`, [`super::galois`]) 이 공유.
 #[derive(Clone, Debug)]
 pub struct KeySwitchKey {
-    /// 특수 소수 P.
+    /// 키를 만든 params 의 특수 소수 P (`key_switch` 가 params 의 P 와 같은지 확인).
     pub special_prime: u64,
-    special_ntt: NttTables,
     /// 키를 만든 level 의 Q 소수들 (하위 level 은 이 prefix 여야 함).
     q_primes: Vec<u64>,
     /// `keys[i] = (b_i, a_i)`; residues 순서 `[q_0, …, q_{k−1}, P]`.
@@ -56,30 +56,21 @@ pub struct KeySwitchKey {
 /// RNS relinearization key (`s² → s`).
 pub type RnsRelinKey = KeySwitchKey;
 
-/// `2^61` 아래에서 가장 큰 `≡ 1 mod 2N` 소수 중 `q_primes` 에 없는 것.
-fn choose_special_prime(n: usize, q_primes: &[u64]) -> u64 {
-    let two_n = 2 * n as u64;
-    let mut cand = ((1u64 << 61) - 1) / two_n * two_n + 1;
-    loop {
-        assert!(cand > 1u64 << 60, "no 61-bit special prime found");
-        if is_prime_u64(cand) && !q_primes.contains(&cand) {
-            return cand;
-        }
-        cand -= two_n;
-    }
-}
-
 /// `sk` 의 signed 계수 (|s_j| ≤ 1) — q_0 residue 에서 복원. secret → `Zeroizing`.
+///
+/// secret 계수에 분기하지 않는다 (BFV-8): `c > q_0/2` 비교 결과를 [`ct_mask`] (optimizer 에 불투명) 로 mask 화해
+/// `c − (q_0 & mask)` 를 계산한다. 이전의 `if c > q0 / 2 { … } else { … }` 는 secret 의존 분기였다.
 pub(crate) fn secret_signed(params: &RnsBfvParams, sk: &RnsSecretKey) -> Zeroizing<Vec<i64>> {
     let q0 = params.basis.primes[0];
+    let half = q0 / 2;
     Zeroizing::new(
-        sk.s_coeff.residues[0].iter().map(|&c| if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 }).collect(),
+        sk.s_coeff.residues[0].iter().map(|&c| c.wrapping_sub(q0 & ct_mask(c > half)) as i64).collect(),
     )
 }
 
 /// Key-switching key 생성. `from_qp` = 바꿀 대상 비밀 `s_from` 의 QP 위 NTT residue (`[q_0..q_{k−1}, P]`)
 /// 를 만드는 함수 — `s` 의 QP NTT residue 를 받는다.
-pub(crate) fn keyswitch_keygen<R: RngCore>(
+pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &RnsBfvParams,
     sk: &RnsSecretKey,
@@ -88,14 +79,14 @@ pub(crate) fn keyswitch_keygen<R: RngCore>(
     let n = params.n;
     let k = params.k();
     let q_primes = params.basis.primes.clone();
-    let p = choose_special_prime(n, &q_primes);
-    assert!(q_primes.iter().all(|&q| q < p), "special prime must exceed every q_i");
+    // P 는 params 가 정한다 (검증 완료, table 공유). q_i < P 는 필요 없음 — `p % q_l` 로 줄여 쓴다.
+    let p = params.special_prime();
     let p_mod = Modulus::new(p);
-    let special_ntt = NttTables::build(n, p, find_primitive_2n_root(n, p));
+    let special_ntt: &NttTables = params.special_ntt();
 
     // QP 위의 모든 modulus / table (마지막이 P).
     let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([p_mod]).collect();
-    let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([&special_ntt]).collect();
+    let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([special_ntt]).collect();
 
     let to_qp_ntt = |x: &[i64]| -> Zeroizing<Vec<Vec<u64>>> {
         let mut out = Zeroizing::new(Vec::with_capacity(k + 1));
@@ -133,11 +124,11 @@ pub(crate) fn keyswitch_keygen<R: RngCore>(
         })
         .collect();
 
-    KeySwitchKey { special_prime: p, special_ntt, q_primes, keys }
+    KeySwitchKey { special_prime: p, q_primes, keys }
 }
 
 /// Relin key 생성 (top-level `params`) — `s² → s`.
-pub fn keygen_relin<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey) -> RnsRelinKey {
+pub fn keygen_relin<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey) -> RnsRelinKey {
     keyswitch_keygen(rng, params, sk, |moduli, _, s_qp| {
         Zeroizing::new(s_qp.iter().zip(moduli).map(|(r, m)| r.iter().map(|&x| m.mul(x, x)).collect()).collect())
     })
@@ -150,13 +141,15 @@ pub(crate) fn key_switch(params: &RnsBfvParams, c_ntt: &RnsPoly, key: &KeySwitch
     let l = params.k();
     assert!(l <= key.keys.len(), "ciphertext level above the key-switching key level");
     assert_eq!(&key.q_primes[..l], &params.basis.primes[..], "key was made for a different basis");
-    let p = key.special_prime;
+    let p = params.special_prime();
+    assert_eq!(key.special_prime, p, "key was made for a different special prime");
+    let special_ntt: &NttTables = params.special_ntt();
     let p_mod = Modulus::new(p);
     let k_key = key.keys.len();
 
     // 대상 modulus: q_0..q_{l−1}, P. 키 residue index: j (<l) 그대로, P 는 k_key.
     let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([p_mod]).collect();
-    let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([&key.special_ntt]).collect();
+    let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([special_ntt]).collect();
     let key_index = |j: usize| if j < l { j } else { k_key };
 
     // d_i = [c]_{q_i} (계수 도메인).
@@ -184,7 +177,7 @@ pub(crate) fn key_switch(params: &RnsBfvParams, c_ntt: &RnsPoly, key: &KeySwitch
     let p_inv: Vec<u64> = params.basis.moduli.iter().map(|m| m.inv(p % m.q)).collect();
     let mod_down = |mut acc: Vec<Vec<u64>>| -> Vec<Vec<u64>> {
         let mut x_p = acc.pop().expect("P residue");
-        ntt_inverse(&mut x_p, &key.special_ntt);
+        ntt_inverse(&mut x_p, special_ntt);
         acc.iter_mut()
             .enumerate()
             .map(|(j, x_j)| {
@@ -253,6 +246,105 @@ mod tests {
             budgets.push(after);
         }
         assert!(budgets.windows(2).all(|w| w[0] > w[1]), "budgets {budgets:?}");
+    }
+
+    fn ntt_primes_below(n: usize, start: u64, count: usize) -> Vec<u64> {
+        let step = 2 * n as u64;
+        let mut c = (start - 1) / step * step + 1;
+        let mut v = Vec::new();
+        while v.len() < count {
+            if lattice_math::primes::is_prime_u64(c) {
+                v.push(c);
+            }
+            c -= step;
+        }
+        v
+    }
+
+    /// `ct·ct` (m = 1 + X, t = 2) 를 relin 한 뒤 복호가 맞는지 + relin 이 먹은 budget (bit).
+    fn relin_cost(p: &RnsBfvParams, seed: u8) -> u32 {
+        let mut rng = ChaCha20Rng::from_seed([seed; 32]);
+        let (sk, pk) = keygen(&mut rng, p);
+        let rk = keygen_relin(&mut rng, p, &sk);
+        assert_eq!(rk.special_prime, p.special_prime());
+        let mut m = vec![0u64; p.n];
+        m[0] = 1;
+        m[1] = 1;
+        let ct = encrypt(&mut rng, p, &pk, &m);
+        let prod = hom_mul(p, &ct, &ct);
+        let out = relinearize(p, &prod, &rk);
+        let mut want = vec![0u64; p.n];
+        want[0] = 1;
+        want[2] = 1;
+        assert_eq!(decrypt(p, &sk, &out), want);
+        invariant_noise_budget(p, &sk, &prod) - invariant_noise_budget(p, &sk, &out)
+    }
+
+    /// BFV-1 / BFV-2: data prime 이 special prime **이상**이어도 (이전엔 `keygen_relin` 이 assert 로 panic —
+    /// `try_new` 는 `Ok` 였다) key switching 은 정확하다. 잡음은 `q_max / P` 만큼 커진다.
+    #[test]
+    fn data_primes_at_or_above_the_special_prime_still_relinearize() {
+        let n = 1024;
+        let u = crate::SecretDist::UniformTernary;
+        let top61 = ntt_primes_below(n, (1u64 << 61) - 1, 2);
+        let top62 = ntt_primes_below(n, (1u64 << 62) - 1, 1);
+        // (a) 가장 큰 61-bit NTT 소수가 data prime → 자동 P 는 그 다음 것 (q_0 > P).
+        let a = RnsBfvParams::new_auto_psi(n, vec![top61[0]], 2, u, 21);
+        assert_eq!(a.special_prime(), top61[1]);
+        // (b) 62-bit data prime → q_0 ≈ 2·P.
+        let b = RnsBfvParams::new_auto_psi(n, top62.clone(), 2, u, 21);
+        assert!(b.basis.primes[0] > b.special_prime());
+        // (c) 50-bit data prime 2 개에 30-bit special prime — P ≪ q_i.
+        let small_p = ntt_primes_below(n, (1u64 << 30) - 1, 1)[0];
+        let data = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
+        let c = RnsBfvParams::new_with_special_prime(n, data.clone(), small_p, 2, u, 21);
+        let reference = RnsBfvParams::new_auto_psi(n, data, 2, u, 21);
+        let costs = [relin_cost(&a, 0x31), relin_cost(&b, 0x32), relin_cost(&c, 0x33), relin_cost(&reference, 0x33)];
+        std::eprintln!("relin cost (bits): q0>P {} / q0≈2P {} / 30-bit P under 50-bit q {} / 61-bit P {}", costs[0], costs[1], costs[2], costs[3]);
+        assert!(costs[0] <= 2 && costs[1] <= 3, "costs {costs:?}");
+        assert!(costs[3] <= 1, "61-bit P over 50-bit primes is (almost) free");
+        assert!(costs[2] > costs[3], "a special prime below the data primes must cost noise");
+    }
+
+    /// BFV-8: mask 산술판 `secret_signed` 가 이전 분기판과 같은 값 (uniform / sparse, 작은 q_0 포함).
+    #[test]
+    fn secret_signed_matches_the_branching_reference() {
+        let u = crate::SecretDist::UniformTernary;
+        let cases = [
+            RnsBfvParams::new_auto_psi(4, vec![17, 41], 2, u, 1),
+            params(),
+            RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001], 2, crate::SecretDist::SparseTernary(64), 21),
+            RnsBfvParams::new_auto_psi(1024, ntt_primes_below(1024, (1u64 << 62) - 1, 1), 2, u, 21),
+        ];
+        let mut rng = ChaCha20Rng::from_seed([0x35; 32]);
+        for p in &cases {
+            for _ in 0..4 {
+                let (sk, _) = keygen(&mut rng, p);
+                let q0 = p.basis.primes[0];
+                let reference: Vec<i64> = sk.s_coeff.residues[0]
+                    .iter()
+                    .map(|&c| if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 })
+                    .collect();
+                let got = secret_signed(p, &sk);
+                assert_eq!(*got, reference);
+                assert!(got.iter().all(|x| (-1..=1).contains(x)));
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "different special prime")]
+    fn key_switch_rejects_a_key_made_for_another_special_prime() {
+        let n = 1024;
+        let u = crate::SecretDist::UniformTernary;
+        let data = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
+        let other_p = ntt_primes_below(n, (1u64 << 60) - 1, 1)[0];
+        let (p1, p2) = (params(), RnsBfvParams::new_with_special_prime(n, data, other_p, 2, u, 21));
+        let mut rng = ChaCha20Rng::from_seed([0x34; 32]);
+        let (sk, pk) = keygen(&mut rng, &p1);
+        let rk = keygen_relin(&mut rng, &p1, &sk);
+        let ct = encrypt(&mut rng, &p1, &pk, &vec![1u64; n]);
+        let _ = relinearize(&p2, &hom_mul(&p2, &ct, &ct), &rk);
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub struct BfvParams {
     pub t: u64,
     /// Δ = ⌊q / t⌋ — encryption scale-up factor.
     pub delta: u64,
-    /// secret `s` / ephemeral `u` 분포 (기본 uniform ternary — 결정 B11).
+    /// 장기 secret `s` 의 분포 (기본 uniform ternary — 결정 B11). ephemeral `u` 는 항상 uniform (BFV-6).
     pub secret_dist: SecretDist,
     /// CBD parameter for error sampler (variance η/2; σ ≈ √(η/2)).
     pub cbd_eta: usize,
@@ -174,6 +174,21 @@ mod tests {
         );
         assert_eq!(BfvParams::try_new_auto_psi(1 << 2, 0xFFFF_FFFF_FFFF_FFC5, 2, u, 1).err(), Some(E::BadModulus(0xFFFF_FFFF_FFFF_FFC5)));
         assert!(BfvParams::try_new_auto_psi(4, 7681, 8, u, 1).is_ok());
+        // BFV-6: sparse weight 하한 — N ≥ 64 이면 h ≥ 64, 그보다 작은 차수는 h = N 만.
+        let q = lattice_math::primes::N1024_Q50;
+        for h in [0usize, 1, 8, 63, 1025] {
+            let r = BfvParams::try_new_auto_psi(1024, q, 2, SecretDist::SparseTernary(h), 21);
+            assert_eq!(r.err(), Some(E::SparseWeight(h)), "h = {h}");
+            let r = crate::rns_bfv::RnsBfvParams::try_new_auto_psi(1024, vec![q], 2, SecretDist::SparseTernary(h), 21);
+            assert_eq!(r.err(), Some(E::SparseWeight(h)), "rns h = {h}");
+        }
+        assert!(BfvParams::try_new_auto_psi(1024, q, 2, SecretDist::SparseTernary(64), 21).is_ok());
+        assert!(BfvParams::try_new_auto_psi(1024, q, 2, SecretDist::SparseTernary(1024), 21).is_ok());
+        assert_eq!(
+            BfvParams::try_new_auto_psi(4, 7681, 8, SecretDist::SparseTernary(3), 1).err(),
+            Some(E::SparseWeight(3))
+        );
+        assert!(BfvParams::try_new_auto_psi(4, 7681, 8, SecretDist::SparseTernary(4), 1).is_ok());
     }
 
     #[test]

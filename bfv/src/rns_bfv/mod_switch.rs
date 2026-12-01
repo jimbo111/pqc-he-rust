@@ -10,6 +10,7 @@ use lattice_math::rns_poly::RnsPoly;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsSecretKey;
 use super::params::RnsBfvParams;
+use crate::error::ParamError;
 
 extern crate alloc;
 
@@ -17,20 +18,25 @@ extern crate alloc;
 ///
 /// ψ_i 는 `params.psis` 에서 그대로 가져온다 — 재탐색 없음. (이전 brute-force 재탐색은
 /// 36-bit SEAL prime 에서 비현실적이었고, 다른 ψ 를 고르면 상위 level 의 NTT-domain 데이터와
-/// 호환되지 않는 table 이 생겼다.)
+/// 호환되지 않는 table 이 생겼다.) **special prime 은 그대로 유지**한다 — 상위 level 에서 만든
+/// relin / Galois key 가 하위 level 에서도 동작하고, `security_level()` 은 `bits(Q') + bits(P)` 로 판정.
+///
+/// 하위 level 이 성립하지 않으면 panic — [`try_next_level_params`] 는 같은 일을 `Result` 로.
 pub fn next_level_params(params: &RnsBfvParams) -> RnsBfvParams {
+    assert!(params.k() >= 2, "cannot drop prime from single-prime basis");
+    try_next_level_params(params).unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
+}
+
+/// [`next_level_params`] 의 `Result` 판 (BFV-2). 실패하는 경우:
+/// - 소수가 1 개뿐 → [`ParamError::PrimeCount`]`(0)` (뗄 소수가 없음);
+/// - 남는 `Q' = Q / q_last` 가 `2t` 미만 → [`ParamError::DeltaTooSmall`] (t 가 큰 파라미터의 최하위 level);
+/// - 남는 소수 중 가장 작은 것이 `2η` 이하 → [`ParamError::EtaOutOfRange`] (불가능 — 상위 level 이 이미 검사).
+pub fn try_next_level_params(params: &RnsBfvParams) -> Result<RnsBfvParams, ParamError> {
     let k = params.k();
-    assert!(k >= 2, "cannot drop prime from single-prime basis");
-    let new_primes: Vec<u64> = params.basis.primes[..k - 1].to_vec();
-    let new_psis: Vec<u64> = params.psis[..k - 1].to_vec();
-    RnsBfvParams::new(
-        params.n,
-        new_primes,
-        new_psis,
-        params.t,
-        params.secret_dist,
-        params.cbd_eta,
-    )
+    if k < 2 {
+        return Err(ParamError::PrimeCount(k - 1));
+    }
+    params.try_lower_level(k - 1)
 }
 
 /// Switch ciphertext from `from` (basis Q) to `to` (basis Q' = Q / q_ℓ, 마지막 prime 제거).
@@ -168,6 +174,21 @@ mod tests {
                 mod_switch_lifted_reference(&small_from, &small_to, &prod).components
             );
         }
+    }
+
+    /// BFV-2 회귀: 하위 level 이 성립하지 않을 때 `Err` (이전엔 `next_level_params` 가 panic 뿐).
+    #[test]
+    fn try_next_level_params_reports_instead_of_panicking() {
+        let u = crate::SecretDist::UniformTernary;
+        // Q = 17·7681, t = 1000: 최상위는 Δ = 130, 하위 (Q' = 17) 는 Δ = 0.
+        let top = RnsBfvParams::try_new_auto_psi(4, vec![17, 7681], 1000, u, 1).unwrap();
+        assert_eq!(try_next_level_params(&top).err(), Some(ParamError::DeltaTooSmall { t: 1000 }));
+        assert!(std::panic::catch_unwind(|| next_level_params(&top)).is_err());
+        let one = RnsBfvParams::try_new_auto_psi(4, vec![7681], 8, u, 1).unwrap();
+        assert_eq!(try_next_level_params(&one).err(), Some(ParamError::PrimeCount(0)));
+        let ok = RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, u, 1).unwrap();
+        let low = try_next_level_params(&ok).unwrap();
+        assert_eq!((low.k(), low.special_prime()), (1, ok.special_prime()));
     }
 
     #[test]

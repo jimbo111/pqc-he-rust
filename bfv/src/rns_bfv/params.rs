@@ -3,6 +3,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use lattice_math::ntt::NttTables;
+use lattice_math::primes::find_primitive_2n_root;
 use lattice_math::rns::RnsBasis;
 
 use super::hps::HpsContext;
@@ -12,6 +13,17 @@ use crate::secret::SecretDist;
 extern crate alloc;
 
 /// Multi-prime BFV parameters.
+///
+/// # Special prime (key-switching modulus)
+///
+/// relin / Galois key 는 `R_{Q·P}` 위의 RLWE 표본이다 ([`super::relin`]). 공격자가 보는 가장 큰 modulus 가
+/// `Q·P` 이므로 **P 는 파라미터의 일부**이고 [`Self::security_level`] 에 포함된다 (SEAL 의
+/// `coeff_modulus` 마지막 소수와 같은 역할). 고르는 방법:
+///
+/// - [`Self::try_from_coeff_modulus`] — SEAL 방식: 마지막 소수가 P, 나머지가 data level.
+/// - [`Self::try_with_special_prime`] — data prime 과 P 를 따로.
+/// - [`Self::try_new`] / [`Self::try_new_auto_psi`] — P 자동: `2^61` 아래 가장 큰 NTT 소수 중 Q 에 없는 것
+///   (key-switch 잡음 ≤ 1 bit). **61 bit 가 보안 예산에 더해진다**는 점에 주의.
 #[derive(Clone, Debug)]
 pub struct RnsBfvParams {
     /// Polynomial degree N (power of 2).
@@ -26,17 +38,21 @@ pub struct RnsBfvParams {
     pub t: u64,
     /// Δ = ⌊Q / t⌋ — encoded as RNS (Δ mod each q_i).
     pub delta_rns: Vec<u64>,
-    /// secret `s` / ephemeral `u` 분포 (기본 uniform ternary — 결정 B11).
+    /// 장기 secret `s` 의 분포 (기본 uniform ternary — 결정 B11). ephemeral `u` 는 항상 uniform (BFV-6).
     pub secret_dist: SecretDist,
     /// CBD η for error sampler.
     pub cbd_eta: usize,
     /// HPS 곱셈 / RNS-native decrypt 사전계산 (보조 basis P 포함).
     pub hps: Arc<HpsContext>,
+    /// key-switching special prime P — 생성자만 정할 수 있다 (검증 우회 방지로 비공개, [`Self::special_prime`]).
+    special_prime: u64,
+    /// P 의 NTT table — 모든 key-switching key 와 하위 level params 가 공유 (키마다 다시 만들지 않음).
+    special_ntt: Arc<NttTables>,
 }
 
 impl RnsBfvParams {
     /// 검증 후 생성 — 실패하면 [`ParamError`] (결정 A3). 소수성, 중복, `2N | q_i − 1`, ψ_i primitive,
-    /// Q < 2^127, 소수 ≤ 16 개, gcd(t, q_i) = 1, Δ ≥ 2, 2η < min q_i 를 미리 검사.
+    /// 소수 개수, gcd(t, q_i) = 1, Δ ≥ 2, 2η < min q_i 를 미리 검사. special prime 은 자동 (타입 doc).
     pub fn try_new(
         n: usize,
         primes: Vec<u64>,
@@ -46,7 +62,8 @@ impl RnsBfvParams {
         eta: usize,
     ) -> Result<Self, ParamError> {
         crate::error::validate(n, &primes, Some(&psis), t, secret_dist, eta)?;
-        Ok(Self::build(n, primes, psis, t, secret_dist, eta))
+        let special = crate::error::choose_special_prime(n, &primes);
+        Ok(Self::build(n, primes, psis, t, secret_dist, eta, special, None))
     }
 
     /// [`Self::try_new`] + ψ_i 자동 탐색 (각 소수의 최소 primitive root).
@@ -58,7 +75,63 @@ impl RnsBfvParams {
         eta: usize,
     ) -> Result<Self, ParamError> {
         let psis = crate::error::validate(n, &primes, None, t, secret_dist, eta)?;
-        Ok(Self::build(n, primes, psis, t, secret_dist, eta))
+        let special = crate::error::choose_special_prime(n, &primes);
+        Ok(Self::build(n, primes, psis, t, secret_dist, eta, special, None))
+    }
+
+    /// data prime 과 key-switching special prime 을 따로 지정 (ψ 자동). `special_prime` 은 소수,
+    /// `[3, 2^62)`, `≡ 1 mod 2N`, data prime 과 달라야 한다 — 아니면 [`ParamError::BadSpecialPrime`].
+    ///
+    /// `q_i < P` 는 요구하지 않는다 (정확성엔 무관). P 가 data prime 보다 작으면 key-switch 잡음이
+    /// 그만큼 (`≈ log₂(q_max / P)` bit) 커진다 — `dir/noise-notes.md` §3.5.
+    pub fn try_with_special_prime(
+        n: usize,
+        data_primes: Vec<u64>,
+        special_prime: u64,
+        t: u64,
+        secret_dist: SecretDist,
+        eta: usize,
+    ) -> Result<Self, ParamError> {
+        let psis = crate::error::validate(n, &data_primes, None, t, secret_dist, eta)?;
+        crate::error::validate_special_prime(n, &data_primes, special_prime, eta)?;
+        Ok(Self::build(n, data_primes, psis, t, secret_dist, eta, special_prime, None))
+    }
+
+    /// [`Self::try_with_special_prime`] 가 `Err` 면 panic.
+    pub fn new_with_special_prime(
+        n: usize,
+        data_primes: Vec<u64>,
+        special_prime: u64,
+        t: u64,
+        secret_dist: SecretDist,
+        eta: usize,
+    ) -> Self {
+        Self::try_with_special_prime(n, data_primes, special_prime, t, secret_dist, eta)
+            .unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
+    }
+
+    /// SEAL 방식: `coeff_modulus` 전체를 받아 **마지막 소수 = special prime**, 나머지 = data level.
+    /// SEAL `BFVDefault(N)` 의 소수 목록을 그대로 넣으면 SEAL 과 같은 구조 (암호문은 data level, eval key 는
+    /// 전체 modulus) 가 되고, `security_level()` 이 SEAL 의 `sec_level_type::tc128` 판정과 같은 합을 본다.
+    /// 소수가 2 개 미만이면 [`ParamError::PrimeCount`].
+    pub fn try_from_coeff_modulus(
+        n: usize,
+        mut coeff_modulus: Vec<u64>,
+        t: u64,
+        secret_dist: SecretDist,
+        eta: usize,
+    ) -> Result<Self, ParamError> {
+        if coeff_modulus.len() < 2 {
+            return Err(ParamError::PrimeCount(coeff_modulus.len()));
+        }
+        let special = coeff_modulus.pop().expect("len ≥ 2");
+        Self::try_with_special_prime(n, coeff_modulus, special, t, secret_dist, eta)
+    }
+
+    /// [`Self::try_from_coeff_modulus`] 가 `Err` 면 panic.
+    pub fn from_coeff_modulus(n: usize, coeff_modulus: Vec<u64>, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
+        Self::try_from_coeff_modulus(n, coeff_modulus, t, secret_dist, eta)
+            .unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
     }
 
     /// Build params from RNS primes + their primitive 2n-th roots — [`Self::try_new`] 가 `Err` 면 panic.
@@ -66,7 +139,34 @@ impl RnsBfvParams {
         Self::try_new(n, primes, psis, t, secret_dist, eta).unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
     }
 
-    fn build(n: usize, primes: Vec<u64>, psis: Vec<u64>, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
+    /// 하위 level 용: data prime 의 앞 `k` 개 + **같은** special prime (table 공유). 검증 포함.
+    pub(crate) fn try_lower_level(&self, k: usize) -> Result<Self, ParamError> {
+        let primes = self.basis.primes[..k].to_vec();
+        let psis = self.psis[..k].to_vec();
+        crate::error::validate(self.n, &primes, Some(&psis), self.t, self.secret_dist, self.cbd_eta)?;
+        Ok(Self::build(
+            self.n,
+            primes,
+            psis,
+            self.t,
+            self.secret_dist,
+            self.cbd_eta,
+            self.special_prime,
+            Some(self.special_ntt.clone()),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        n: usize,
+        primes: Vec<u64>,
+        psis: Vec<u64>,
+        t: u64,
+        secret_dist: SecretDist,
+        eta: usize,
+        special_prime: u64,
+        special_ntt: Option<Arc<NttTables>>,
+    ) -> Self {
         let basis = Arc::new(RnsBasis::new(primes.clone()));
         let ntt_tables: Vec<NttTables> = primes
             .iter()
@@ -85,6 +185,9 @@ impl RnsBfvParams {
             .collect();
 
         let hps = Arc::new(HpsContext::new(n, &primes, t));
+        let special_ntt = special_ntt.unwrap_or_else(|| {
+            Arc::new(NttTables::build(n, special_prime, find_primitive_2n_root(n, special_prime)))
+        });
         Self {
             n,
             basis,
@@ -95,6 +198,8 @@ impl RnsBfvParams {
             secret_dist,
             cbd_eta: eta,
             hps,
+            special_prime,
+            special_ntt,
         }
     }
 
@@ -103,10 +208,31 @@ impl RnsBfvParams {
         Self::try_new_auto_psi(n, primes, t, secret_dist, eta).unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
     }
 
+    /// key-switching special prime P (relin / Galois key 의 추가 modulus).
+    pub fn special_prime(&self) -> u64 {
+        self.special_prime
+    }
+
+    /// P 의 NTT table (key switching 전용).
+    pub(crate) fn special_ntt(&self) -> &NttTables {
+        &self.special_ntt
+    }
+
+    /// 보안 판정에 쓰는 modulus 크기: data prime 비트 수의 합 **+ special prime 비트 수**
+    /// (SEAL `total_coeff_modulus_bit_count` 와 같은 정의 — eval key 가 사는 `Q·P`).
+    pub fn total_modulus_bits(&self) -> u32 {
+        crate::security::total_bit_count(&self.basis.primes) + crate::security::total_bit_count(&[self.special_prime])
+    }
+
     /// HE Standard 표로 주장 가능한 보안 수준 (128/192/256), 없으면 `None` — [`crate::security`].
+    ///
+    /// **항상 key-switching modulus `Q·P` 기준** ([`Self::total_modulus_bits`]): relin / Galois key 는
+    /// `R_{Q·P}` 위의 RLWE 표본이라 공개되는 순간 그 modulus 가 공격 표면이다 (HE Standard / SEAL 도 special
+    /// prime 을 포함한 전체 `coeff_modulus` 로 판정). eval key 를 전혀 만들지 않는 응용에는 보수적인 값이다.
+    /// 하위 level (`next_level_params`) 도 같은 P 를 유지하므로 `bits(Q') + bits(P)` 로 판정한다 — 단, 상위
+    /// level 에서 만든 키가 공개돼 있으면 실제 보안은 그 상위 level 의 값이다.
     pub fn security_level(&self) -> Option<u32> {
-        let bits = crate::security::total_bit_count(&self.basis.primes);
-        crate::security::he_standard_level(self.n, bits, self.secret_dist, self.cbd_eta)
+        crate::security::he_standard_level(self.n, self.total_modulus_bits(), self.secret_dist, self.cbd_eta)
     }
 
     /// k = number of RNS primes.
@@ -138,6 +264,94 @@ mod tests {
         let p = RnsBfvParams::try_new_auto_psi(1024, big, 2, u, 1).expect("Q ≈ 2^159 accepted");
         assert!(p.basis.q_total.is_none() && p.basis.q_bits() > 127);
         assert!(RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, u, 1).is_ok());
+    }
+
+    /// BFV-2 회귀: `try_new*` 가 `Ok` 면 하위 계층 assert 가 걸리지 않고, 걸릴 입력은 `Err` 다.
+    #[test]
+    fn try_new_contract_holds_at_the_extremes() {
+        use crate::error::{ParamError as E, MAX_DEGREE};
+        let u = crate::SecretDist::UniformTernary;
+        // (1) n = 2^63: `2·n` 이 0 으로 wrap → `% 0` panic 이었다.
+        for n in [1usize << 63, 1usize << 18, MAX_DEGREE << 1] {
+            assert_eq!(RnsBfvParams::try_new_auto_psi(n, vec![12289], 2, u, 21).err(), Some(E::DegreeTooLarge(n)));
+            assert_eq!(RnsBfvParams::try_new(n, vec![12289], vec![3], 2, u, 21).err(), Some(E::DegreeTooLarge(n)));
+            assert_eq!(crate::BfvParams::try_new(n, 12289, 2, 3, u, 21).err(), Some(E::DegreeTooLarge(n)));
+            assert_eq!(crate::BfvParams::try_new_auto_psi(n, 12289, 2, u, 21).err(), Some(E::DegreeTooLarge(n)));
+            assert_eq!(
+                RnsBfvParams::try_with_special_prime(n, vec![12289], 40961, 2, u, 21).err(),
+                Some(E::DegreeTooLarge(n))
+            );
+        }
+        // (2) 62-bit 소수 62 개 이상: HPS 보조 basis 가 64 개를 넘어 `BaseConverter::new` 가 assert 였다.
+        let mut primes = Vec::new();
+        let mut c = ((1u64 << 62) - 1) / 4 * 4 + 1;
+        while primes.len() < 64 {
+            if lattice_math::primes::is_prime_u64(c) {
+                primes.push(c);
+            }
+            c -= 4;
+        }
+        for k in [62usize, 63, 64] {
+            let r = RnsBfvParams::try_new_auto_psi(2, primes[..k].to_vec(), 3, u, 1);
+            assert_eq!(r.err(), Some(E::PrimeCount(k)), "k = {k}");
+        }
+        // 61 개는 보조 소수 정확히 64 개 → 생성되고 실제로 동작.
+        let p = RnsBfvParams::try_new_auto_psi(2, primes[..61].to_vec(), 3, u, 1).expect("k = 61 fits");
+        assert_eq!(p.hps.p_primes.len(), 64);
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x62; 32]);
+        let (sk, pk) = crate::rns_bfv::keygen(&mut rng, &p);
+        let rk = crate::rns_bfv::relin::keygen_relin(&mut rng, &p, &sk);
+        let ct = crate::rns_bfv::encrypt::encrypt(&mut rng, &p, &pk, &[2, 1]);
+        let sq = crate::rns_bfv::relin::relinearize(&p, &crate::rns_bfv::ops::hom_mul(&p, &ct, &ct), &rk);
+        // (2 + X)² = 4 + 4X + X² ≡ 1 + X − 1 = X (mod X² + 1, 3)
+        assert_eq!(crate::rns_bfv::decrypt::decrypt(&p, &sk, &sq), vec![0, 1]);
+        // 65 개는 여전히 개수 자체로 거부.
+        let mut too_many = primes.clone();
+        too_many.push(5);
+        assert_eq!(RnsBfvParams::try_new_auto_psi(2, too_many, 3, u, 1).err(), Some(E::PrimeCount(65)));
+        // (3) 가장 큰 차수도 생성 가능 (작은 소수 1 개로 — table 만 만든다).
+        let q = {
+            let step = 2 * MAX_DEGREE as u64;
+            let mut c = (1u64 << 30) / step * step + 1;
+            while !lattice_math::primes::is_prime_u64(c) {
+                c += step;
+            }
+            c
+        };
+        assert!(RnsBfvParams::try_new_auto_psi(MAX_DEGREE, vec![q], 2, u, 21).is_ok());
+    }
+
+    /// BFV-1: special prime 은 params 의 일부이고 검증된다.
+    #[test]
+    fn special_prime_constructors_and_validation() {
+        use crate::error::ParamError as E;
+        let u = crate::SecretDist::UniformTernary;
+        // n = 4 (2N = 8): 17, 41, 73, 97 은 ≡ 1 mod 8.
+        let p = RnsBfvParams::try_with_special_prime(4, vec![17, 41], 97, 2, u, 1).unwrap();
+        assert_eq!((p.k(), p.special_prime()), (2, 97));
+        assert_eq!(p.total_modulus_bits(), 5 + 6 + 7);
+        let q = RnsBfvParams::try_from_coeff_modulus(4, vec![17, 41, 97], 2, u, 1).unwrap();
+        assert_eq!((q.basis.primes.clone(), q.special_prime()), (vec![17, 41], 97));
+        // 기본 생성자: 61-bit 최대 NTT 소수.
+        let auto = RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 2, u, 1).unwrap();
+        let sp = auto.special_prime();
+        assert!(sp >> 60 == 1 && sp % 8 == 1 && lattice_math::primes::is_prime_u64(sp));
+        assert_eq!(auto.total_modulus_bits(), 5 + 6 + 61);
+
+        let bad = |sp: u64| RnsBfvParams::try_with_special_prime(4, vec![17, 41], sp, 2, u, 1).err();
+        assert_eq!(bad(17), Some(E::BadSpecialPrime(17)), "duplicate of a data prime");
+        assert_eq!(bad(13), Some(E::BadSpecialPrime(13)), "13 ≢ 1 mod 8");
+        assert_eq!(bad(25), Some(E::BadSpecialPrime(25)), "composite");
+        assert_eq!(bad(0), Some(E::BadSpecialPrime(0)));
+        assert_eq!(bad(u64::MAX), Some(E::BadSpecialPrime(u64::MAX)), "≥ 2^62");
+        assert_eq!(
+            RnsBfvParams::try_with_special_prime(4, vec![7681, 12289], 17, 2, u, 9).err(),
+            Some(E::EtaOutOfRange { eta: 9, min_q: 17 }),
+            "2η must stay below P as well"
+        );
+        assert_eq!(RnsBfvParams::try_from_coeff_modulus(4, vec![17], 2, u, 1).err(), Some(E::PrimeCount(1)));
+        assert_eq!(RnsBfvParams::try_from_coeff_modulus(4, vec![], 2, u, 1).err(), Some(E::PrimeCount(0)));
     }
 
     #[test]

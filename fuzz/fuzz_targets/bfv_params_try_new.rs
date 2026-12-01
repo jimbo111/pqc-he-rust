@@ -1,12 +1,50 @@
-//! 결정 A3: `try_new` / `try_new_auto_psi` 는 어떤 입력에도 panic 하지 않고 `Ok` / `Err` 를 낸다.
-//! `Ok` 면 그 파라미터로 keygen → encrypt → decrypt round-trip 이 성립해야 한다 (검증 누락 탐지).
+//! 결정 A3 / BFV-2 / BFV-10: `try_*` 생성자는 어떤 입력에도 panic · hang 없이 `Ok` / `Err` 를 내고,
+//! `Ok` 면 **그 파라미터로 하는 모든 연산의 하위 assert 가 걸리지 않는다**.
+//!
+//! 도달 범위 (2026-12-01 확장):
+//! - `log₂N` 0..=63 (2^63 포함 — `2·N` wrap), 2 의 거듭제곱이 아닌 N
+//! - 소수 1..=64 개: 임의 u64 / `2N·m + 1` 후보 / **59–62 bit 의 실제 NTT 소수** (HPS 보조 basis 한도, `q_i ≥ P`)
+//! - t: 20 bit 이하 또는 2^62 까지
+//! - 생성자 4 종: `try_new_auto_psi`, `try_with_special_prime`, `try_from_coeff_modulus`, `try_new` (ψ 지정)
+//! - `Ok` + N ≤ 64: keygen → relin / Galois keygen → encrypt → HomMul → relin → 회전 →
+//!   `try_next_level_params` / mod switch (최대 3 단계, 하위 level 에서 relin · 회전) → decrypt.
+//!   **noise budget ≥ 30 bit 이면 복호 결과가 평문 연산과 같아야 한다** (검증·연산 버그 탐지 — 아래 `MIN_BUDGET`).
+//! - single-prime `BfvParams` (keygen → mul → base-2^w relin → decrypt) 와 `BatchEncoder::try_new`.
+//!
+//! 입력 인코딩은 `fuzz/README.md` 와 `fuzz/seeds/bfv_params_try_new/` 참조.
 #![no_main]
 
-use bfv::rns_bfv::{decrypt::decrypt, encrypt::encrypt, keygen::keygen, params::RnsBfvParams};
+use bfv::encoder::BatchEncoder;
+use bfv::rns_bfv::{
+    ciphertext::RnsCiphertext,
+    decrypt::{decrypt, invariant_noise_budget},
+    encrypt::encrypt,
+    galois::{apply_galois, galois_elt_from_step, keygen_galois},
+    keygen::{keygen, RnsSecretKey},
+    mod_switch::{mod_switch, switch_sk, try_next_level_params},
+    ops::hom_mul,
+    params::RnsBfvParams,
+    relin::{keygen_relin, relinearize},
+};
 use bfv::{BfvParams, SecretDist};
 use libfuzzer_sys::fuzz_target;
-use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::rand_core::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// 지원 최대 차수 (bfv::error::MAX_DEGREE 와 같은 값 — 하니스의 비용 계산용).
+const MAX_N: usize = 1 << 17;
+/// 생성 비용 상한: NTT table 은 (소수 수 × N) 에 비례.
+const COST_CAP: usize = 1 << 14;
+/// 정확성을 요구하는 최소 noise budget (bit).
+///
+/// "budget > 0 ⇒ 복호 정확" 은 **잡음이 아직 Q/2 를 넘지 않았을 때만** 참이다: budget 은 `[t·m̃]_Q` 의 centered
+/// 크기라, 잡음이 이미 wrap 했으면 그 계수는 (−Q/2, Q/2) 의 임의 값처럼 보이고 확률 2^−B 로 "budget ≥ B" 가 된다
+/// (예: q = 17, t = 8 은 fresh 부터 wrap — budget 1 인데 복호는 틀림). 30 bit 면 오탐 확률 ≈ 2^−30.
+const MIN_BUDGET: u32 = 30;
+/// 전체 파이프라인을 돌리는 최대 차수.
+const PIPELINE_MAX_N: usize = 64;
 
 fn u64_at(d: &[u8], i: usize) -> u64 {
     let mut b = [0u8; 8];
@@ -16,42 +54,300 @@ fn u64_at(d: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b)
 }
 
+fn mul_mod(a: u64, b: u64, m: u64) -> u64 {
+    (a as u128 * b as u128 % m as u128) as u64
+}
+
+fn pow_mod(mut b: u64, mut e: u64, m: u64) -> u64 {
+    let mut acc = 1 % m;
+    b %= m;
+    while e != 0 {
+        if e & 1 == 1 {
+            acc = mul_mod(acc, b, m);
+        }
+        b = mul_mod(b, b, m);
+        e >>= 1;
+    }
+    acc
+}
+
+/// 결정적 Miller–Rabin (u64 전 범위) — 하니스가 큰 NTT 소수를 직접 만들기 위한 것.
+fn is_prime(n: u64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    for p in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+        if n % p == 0 {
+            return n == p;
+        }
+    }
+    let (mut d, mut s) = (n - 1, 0);
+    while d % 2 == 0 {
+        d /= 2;
+        s += 1;
+    }
+    'witness: for a in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+        let mut x = pow_mod(a, d, n);
+        if x == 1 || x == n - 1 {
+            continue;
+        }
+        for _ in 1..s {
+            x = mul_mod(x, x, n);
+            if x == n - 1 {
+                continue 'witness;
+            }
+        }
+        return false;
+    }
+    true
+}
+
+thread_local! {
+    /// (bits, 2N) → 2^bits 아래의 `≡ 1 mod 2N` 소수들 (큰 것부터), 필요한 만큼만 채운다.
+    static PRIME_CACHE: RefCell<HashMap<(u32, u64), (Vec<u64>, u64)>> = RefCell::new(HashMap::new());
+}
+
+/// `2^bits` 아래에서 `skip` 번째로 큰 `≡ 1 mod 2N` 소수.
+fn nth_ntt_prime_below(bits: u32, two_n: u64, skip: usize) -> u64 {
+    PRIME_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        let (list, next) = c.entry((bits, two_n)).or_insert_with(|| (Vec::new(), ((1u64 << bits) - 1) / two_n * two_n + 1));
+        while list.len() <= skip {
+            if *next <= two_n {
+                return 1; // 후보 소진 (작은 bits × 큰 2N) — 거부될 값
+            }
+            if is_prime(*next) {
+                list.push(*next);
+            }
+            *next -= two_n;
+        }
+        list[skip]
+    })
+}
+
+/// 평문 공간 `Z_t[X]/(X^N + 1)` 의 곱 (기대값).
+fn negacyclic(a: &[u64], b: &[u64], t: u64) -> Vec<u64> {
+    let n = a.len();
+    let t = t as u128;
+    let mut o = vec![0u128; n];
+    for i in 0..n {
+        for j in 0..n {
+            let p = a[i] as u128 * b[j] as u128 % t;
+            let k = i + j;
+            if k < n {
+                o[k] = (o[k] + p) % t;
+            } else {
+                o[k - n] = (o[k - n] + t - p) % t;
+            }
+        }
+    }
+    o.into_iter().map(|x| x as u64).collect()
+}
+
+/// 평문에 σ_g: 계수 j → 위치 `j·g mod 2N` (≥ N 이면 부호 반전).
+fn galois_pt(a: &[u64], g: u64, t: u64) -> Vec<u64> {
+    let n = a.len();
+    let m = 2 * n as u64;
+    let mut o = vec![0u64; n];
+    for j in 0..n {
+        let e = j as u64 * g % m;
+        if e < n as u64 {
+            o[e as usize] = a[j];
+        } else {
+            o[(e - n as u64) as usize] = (t - a[j]) % t;
+        }
+    }
+    o
+}
+
+/// fresh 암호문이 반드시 맞아야 하는 크기 조건 (잡음 ≤ t·η·(2N+1) 의 넉넉한 상한) — budget 과 무관한 해석적 기준.
+fn fresh_must_decrypt(q_bits: u32, t: u64, n: usize) -> bool {
+    // t·v (≈ t·η·(2N+1)) 와 (Q mod t)·m (< t²) 둘 다 Q/2 아래여야 한다 → t 비트를 두 번 센다.
+    q_bits > 2 * (64 - t.leading_zeros()) + 2 * n.trailing_zeros() + 16
+}
+
+/// budget ≥ `MIN_BUDGET` (또는 `force`) 이면 복호가 기대값과 같아야 한다.
+fn check(what: &str, p: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext, want: &[u64]) {
+    check_if(what, p, sk, ct, want, false)
+}
+
+fn check_if(what: &str, p: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext, want: &[u64], force: bool) {
+    if force || invariant_noise_budget(p, sk, ct) >= MIN_BUDGET {
+        assert_eq!(
+            decrypt(p, sk, ct),
+            want,
+            "{what}: wrong plaintext (n={} primes={:?} P={} t={})",
+            p.n,
+            p.basis.primes,
+            p.special_prime(),
+            p.t
+        );
+    }
+}
+
+fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
+    let (n, t) = (p.n, p.t);
+    let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 0) ^ u64_at(data, 8));
+    let (sk, pk) = keygen(&mut rng, p);
+    let rk = keygen_relin(&mut rng, p, &sk);
+    // 회전 step: 0 (열 교환) 은 항상, 행 회전은 |step| < N/2 인 것만 (N ≥ 4).
+    let mut steps = vec![0i64];
+    let half = (n / 2) as i64;
+    if half > 1 {
+        steps.push(1);
+        let s = (data.get(21).copied().unwrap_or(0) as i8 as i64) % half;
+        if s != 0 && s != 1 {
+            steps.push(s);
+        }
+    }
+    let gk = keygen_galois(&mut rng, p, &sk, &steps);
+
+    let m1: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
+    let m2: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
+    let (c1, c2) = (encrypt(&mut rng, p, &pk, &m1), encrypt(&mut rng, p, &pk, &m2));
+    let q_bits: u32 = p.basis.primes.iter().map(|q| 64 - q.leading_zeros()).sum();
+    check_if("fresh", p, &sk, &c1, &m1, fresh_must_decrypt(q_bits, t, n));
+    let prod = negacyclic(&m1, &m2, t);
+    let c3 = hom_mul(p, &c1, &c2);
+    check("mul", p, &sk, &c3, &prod);
+    let cr = relinearize(p, &c3, &rk);
+    check("relin", p, &sk, &cr, &prod);
+    for &step in &steps {
+        let g = galois_elt_from_step(n, step);
+        check("rotate", p, &sk, &apply_galois(p, &cr, g, &gk), &galois_pt(&prod, g, t));
+    }
+
+    // 하위 level: top-level 키 그대로 relin / 회전.
+    let (mut pp, mut ss, mut c3l, mut crl) = (p.clone(), sk.clone(), c3, cr);
+    for _ in 0..3 {
+        let Ok(np) = try_next_level_params(&pp) else { break };
+        assert_eq!(np.special_prime(), p.special_prime());
+        c3l = mod_switch(&pp, &np, &c3l);
+        crl = mod_switch(&pp, &np, &crl);
+        ss = switch_sk(&ss, &pp, &np);
+        pp = np;
+        check("mod_switch(mul)", &pp, &ss, &c3l, &prod);
+        check("mod_switch(relin)", &pp, &ss, &crl, &prod);
+        check("relin@low", &pp, &ss, &relinearize(&pp, &c3l, &rk), &prod);
+        let g = galois_elt_from_step(n, 0);
+        check("rotate@low", &pp, &ss, &apply_galois(&pp, &crl, g, &gk), &galois_pt(&prod, g, t));
+    }
+}
+
+fn single_pipeline(p: &BfvParams, data: &[u8]) {
+    use bfv::decrypt::{decrypt, invariant_noise_budget};
+    use bfv::{encrypt::encrypt, ops::hom_mul, relin};
+    let (n, t) = (p.n, p.t);
+    let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 4) ^ 0x51);
+    let (sk, pk) = bfv::keygen(&mut rng, p);
+    let base_bits = 1 + (data.get(20).copied().unwrap_or(0) % 32) as u32;
+    let rk = relin::keygen_relin(&mut rng, p, &sk, base_bits);
+    let m1: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
+    let m2: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
+    let (c1, c2) = (encrypt(&mut rng, p, &pk, &m1), encrypt(&mut rng, p, &pk, &m2));
+    if fresh_must_decrypt(64 - p.q.leading_zeros(), t, n) || invariant_noise_budget(p, &sk, &c1) >= MIN_BUDGET {
+        assert_eq!(decrypt(p, &sk, &c1), m1, "single fresh n={n} q={} t={t}", p.q);
+    }
+    let prod = negacyclic(&m1, &m2, t);
+    let c3 = hom_mul(p, &c1, &c2);
+    if invariant_noise_budget(p, &sk, &c3) >= MIN_BUDGET {
+        assert_eq!(decrypt(p, &sk, &c3), prod, "single mul n={n} q={} t={t}", p.q);
+    }
+    let cr = relin::relinearize(p, &c3, &rk);
+    if invariant_noise_budget(p, &sk, &cr) >= MIN_BUDGET {
+        assert_eq!(decrypt(p, &sk, &cr), prod, "single relin n={n} q={} t={t} w={base_bits}", p.q);
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     if data.len() < 4 {
         return;
     }
-    // n: 2^0..2^15 (가끔 2 의 거듭제곱 아님), 소수: 임의 u64 또는 "NTT-friendly 근처" 값.
-    let log_n = data[0] % 16;
-    let n = if data[1] & 0x80 != 0 { (1usize << log_n) + data[1] as usize } else { 1usize << log_n };
-    let k = (data[2] % 4) as usize + 1;
+    // ---- 디코드 (README 의 표)
+    let log_n = data[0] % 64;
+    let flags = data[1];
+    let mut n = 1usize << log_n;
+    if flags & 0x80 != 0 {
+        n = n.wrapping_add(flags as usize); // 2 의 거듭제곱이 아닌 N
+    }
+    let ctor = flags & 3;
+    let mut k = (data[2] % 64) as usize + 1;
     let eta = (data[3] % 40) as usize;
-    let t = u64_at(data, 4) % (1 << 20);
-    let secret = if data[3] & 1 == 1 { SecretDist::SparseTernary(data[2] as usize) } else { SecretDist::UniformTernary };
-    let primes: Vec<u64> = (0..k)
-        .map(|i| {
-            let raw = u64_at(data, 12 + 8 * i);
-            if raw & 1 == 0 {
-                // 2N·m + 1 형태 (NTT-friendly 후보) — 소수일 수도 아닐 수도.
-                (raw >> 20) % (1 << 40) * (2 * n as u64).max(1) + 1
-            } else {
-                raw
-            }
-        })
-        .collect();
+    let t_raw = u64_at(data, 4);
+    let t = if flags & 4 != 0 { t_raw % (1 << 62) } else { t_raw % (1 << 20) };
+    let secret = if flags & 8 != 0 {
+        SecretDist::SparseTernary(data.get(20).copied().unwrap_or(0) as usize)
+    } else {
+        SecretDist::UniformTernary
+    };
+    // 비용 제한: 지원 범위의 N 에서는 (소수 수 × N) 을 묶는다. 범위 밖 N 은 검증에서 바로 거부돼야 한다.
+    let in_range = (2..=MAX_N).contains(&n) && n.is_power_of_two();
+    if in_range {
+        k = k.min(COST_CAP / n).max(1);
+    } else if n <= MAX_N {
+        k = k.min(4);
+    }
+    let two_n = if in_range { 2 * n as u64 } else { 2 };
+    let decode_prime = |raw: u64, idx: usize| -> u64 {
+        match raw & 3 {
+            // 2N·m + 1 (작은 NTT-friendly 후보 — 소수일 수도 아닐 수도)
+            0 => ((raw >> 20) % (1 << 40)).wrapping_mul(two_n).wrapping_add(1),
+            // 임의 u64
+            1 => raw,
+            // 2^bits (59..=62) 아래의 실제 NTT 소수, (idx + skip) 번째
+            2 => nth_ntt_prime_below(59 + ((raw >> 2) & 3) as u32, two_n, idx + ((raw >> 4) & 0x3F) as usize),
+            // 2N·m + 1, m 최대 52 bit
+            _ => ((raw >> 8) % (1 << 52)).wrapping_mul(two_n).wrapping_add(1),
+        }
+    };
+    let special = decode_prime(u64_at(data, 12), 64);
+    let primes: Vec<u64> = (0..k).map(|i| decode_prime(u64_at(data, 22 + 8 * i), i)).collect();
 
+    // ---- single-prime + encoder
     let single = BfvParams::try_new_auto_psi(n, primes[0], t, secret, eta);
-    let rns = RnsBfvParams::try_new_auto_psi(n, primes.clone(), t, secret, eta);
-    // 비용 제한: round-trip 은 작은 n 에서만.
-    if let (Ok(p), true) = (rns, n <= 256) {
-        let mut rng = ChaCha20Rng::from_seed([data[0]; 32]);
-        let (sk, pk) = keygen(&mut rng, &p);
-        let m: Vec<u64> = (0..n as u64).map(|i| i % 2 % p.t).collect();
-        let ct = encrypt(&mut rng, &p, &pk, &m);
-        // 잡음 여유가 없는 (작은 Q) 파라미터는 틀릴 수 있다 — 여유가 충분할 때만 정확성을 요구.
-        let q_bits: u32 = p.basis.primes.iter().map(|q| 64 - q.leading_zeros()).sum();
-        if q_bits > 64 - p.t.leading_zeros() + 2 * (n.trailing_zeros()) + 16 {
-            assert_eq!(decrypt(&p, &sk, &ct), m, "round trip failed for accepted params n={n} primes={:?} t={}", p.basis.primes, p.t);
+    if let Ok(p) = &single {
+        let _ = BfvParams::try_new(n, p.q, t, special, secret, eta); // 임의 ψ — Ok / Err 무엇이든
+        if n <= PIPELINE_MAX_N {
+            single_pipeline(p, data);
         }
     }
-    let _ = single;
+    let _ = BatchEncoder::try_new(n, t, t_raw >> 32);
+    let _ = BatchEncoder::try_new(n, primes[0], special);
+
+    // ---- RNS
+    let rns = match ctor {
+        0 => RnsBfvParams::try_new_auto_psi(n, primes.clone(), t, secret, eta),
+        1 => RnsBfvParams::try_with_special_prime(n, primes.clone(), special, t, secret, eta),
+        2 => RnsBfvParams::try_from_coeff_modulus(n, primes.clone(), t, secret, eta),
+        _ => {
+            // ψ 지정 생성자: 자동 ψ 는 반드시 통과, 한 개를 망가뜨린 것은 Ok / Err 무엇이든 (panic 만 아니면).
+            let auto = RnsBfvParams::try_new_auto_psi(n, primes.clone(), t, secret, eta);
+            if let Ok(a) = &auto {
+                let again = RnsBfvParams::try_new(n, primes.clone(), a.psis.clone(), t, secret, eta);
+                assert!(again.is_ok(), "auto ψ rejected by try_new");
+                let mut bad = a.psis.clone();
+                bad[0] = special % primes[0].max(1);
+                let _ = RnsBfvParams::try_new(n, primes.clone(), bad, t, secret, eta);
+                let _ = RnsBfvParams::try_new(n, primes.clone(), a.psis[1..].to_vec(), t, secret, eta);
+            }
+            auto
+        }
+    };
+    let Ok(p) = rns else { return };
+    assert!(in_range, "accepted N = {n} outside the supported range");
+    // 보안 판정은 key-switching modulus 기준 (BFV-1).
+    let bits = |q: u64| 64 - q.leading_zeros();
+    assert_eq!(p.total_modulus_bits(), p.basis.primes.iter().map(|&q| bits(q)).sum::<u32>() + bits(p.special_prime()));
+    let _ = p.security_level();
+
+    if n <= PIPELINE_MAX_N {
+        rns_pipeline(&p, data);
+    } else if n <= 256 {
+        // 중간 크기: round trip 만.
+        let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 0));
+        let (sk, pk) = keygen(&mut rng, &p);
+        let m: Vec<u64> = (0..n as u64).map(|i| i % 2 % p.t).collect();
+        let q_bits: u32 = p.basis.primes.iter().map(|&q| bits(q)).sum();
+        check_if("fresh (mid n)", &p, &sk, &encrypt(&mut rng, &p, &pk, &m), &m, fresh_must_decrypt(q_bits, p.t, n));
+    }
 });

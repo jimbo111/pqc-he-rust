@@ -7,13 +7,14 @@
 //!
 //! 암호문에 σ_g 를 성분별로 적용하면 `c0(X^g) + c1(X^g)·s(X^g)` — 비밀이 `s(X^g)` 로 바뀐다. 그래서
 //! `c1(X^g)` 를 `s(X^g) → s` key-switching key ([`super::relin::KeySwitchKey`], relin 과 같은 special-prime
-//! hybrid 방식) 로 바꿔 `(c0(X^g) + δ_b, δ_a)` 를 만든다. 잡음 비용 ≈ relin (≤ 1 bit).
+//! hybrid 방식) 로 바꿔 `(c0(X^g) + δ_b, δ_a)` 를 만든다. 잡음 비용: special prime 이 61 bit 면 ≤ 1 bit,
+//! SEAL 구조 (P ≈ q_i) 면 fresh 암호문에서 ≈ 3 bit (SEAL 과 동일 — `dir/noise-notes.md` §3.5).
 //!
 //! 2026-11-10: SEAL 4.3.2 `rotate_rows` / `rotate_columns` 와 대조 (`bfv/tests/cross_check_seal.rs` 시나리오 7).
 
 use alloc::vec::Vec;
 use lattice_math::rns_poly::RnsPoly;
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
@@ -26,15 +27,33 @@ use lattice_math::sampler::signed_to_mod;
 extern crate alloc;
 
 /// SEAL `GaloisTool::get_elt_from_step` 와 같은 규칙: step 0 → `2N − 1` (열 교환), 그 외 행 회전.
+///
+/// `n` 은 2 의 거듭제곱 (2 ≤ N ≤ [`crate::error::MAX_DEGREE`]), `|step| < N/2` — 아니면 panic.
+/// `3^k mod 2N` 은 square-and-multiply (O(log N)). 이전 구현은 `step.abs()` (release 에서 `i64::MIN` 이
+/// 그대로 음수) 와 k 번 반복 곱이라 `step = i64::MIN` 에서 ~2^63 회 loop 로 멈췄다 (BFV-2).
 pub fn galois_elt_from_step(n: usize, step: i64) -> u64 {
+    assert!(
+        n.is_power_of_two() && (2..=crate::error::MAX_DEGREE).contains(&n),
+        "N must be a power of two in [2, 2^17]"
+    );
     let m = 2 * n as u64;
     if step == 0 {
         return m - 1;
     }
-    let half = (n / 2) as i64;
-    assert!(step.abs() < half, "row rotation step must satisfy |step| < N/2");
-    let k = if step < 0 { (half + step) as u64 } else { step as u64 };
-    (0..k).fold(1u64, |acc, _| acc * 3 % m)
+    let half = (n / 2) as u64;
+    assert!(step.unsigned_abs() < half, "row rotation step must satisfy |step| < N/2");
+    // step < 0 → 3^(N/2 − |step|) (3 의 위수가 N/2).
+    let mut k = if step < 0 { half - step.unsigned_abs() } else { step as u64 };
+    // m ≤ 2^18 → 곱이 2^36 미만.
+    let (mut base, mut acc) = (3 % m, 1u64);
+    while k != 0 {
+        if k & 1 == 1 {
+            acc = acc * base % m;
+        }
+        base = base * base % m;
+        k >>= 1;
+    }
+    acc
 }
 
 /// 계수 벡터에 σ_g 적용 (부호 있는 permutation): 계수 j → 위치 `j·g mod 2N` (≥ N 이면 −).
@@ -86,7 +105,7 @@ impl GaloisKeys {
 }
 
 /// 주어진 회전 step 들 (0 = 열 교환) 에 대한 Galois key 생성.
-pub fn keygen_galois<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey, steps: &[i64]) -> GaloisKeys {
+pub fn keygen_galois<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey, steps: &[i64]) -> GaloisKeys {
     let keys = steps
         .iter()
         .map(|&step| {
@@ -166,6 +185,28 @@ mod tests {
         let sw = enc.decode_matrix(&decrypt(&p, &sk, &rotate_columns(&p, &ct, &gk)));
         let want: Vec<u64> = (0..n).map(|i| slots[(i + row) % n]).collect();
         assert_eq!(sw, want, "rotate_columns swaps the rows");
+    }
+
+    /// BFV-2 회귀: 극단 step 이 hang / wrap 없이 즉시 panic, 정상 step 은 이전 (반복 곱) 구현과 같은 값.
+    #[test]
+    fn galois_elt_from_step_handles_extreme_steps() {
+        for step in [i64::MIN, i64::MIN + 1, i64::MAX, 2048, -2048] {
+            assert!(std::panic::catch_unwind(|| galois_elt_from_step(4096, step)).is_err(), "step {step}");
+        }
+        assert!(std::panic::catch_unwind(|| galois_elt_from_step(1usize << 63, 1)).is_err());
+        assert!(std::panic::catch_unwind(|| galois_elt_from_step(12, 1)).is_err());
+        for n in [4usize, 16, 4096] {
+            let (m, half) = (2 * n as u64, (n / 2) as i64);
+            for step in (1 - half)..half {
+                if step == 0 {
+                    continue;
+                }
+                let k = if step < 0 { half + step } else { step } as u64;
+                let naive = (0..k).fold(1u64, |acc, _| acc * 3 % m);
+                assert_eq!(galois_elt_from_step(n, step), naive, "n={n} step={step}");
+            }
+        }
+        assert_eq!(galois_elt_from_step(2, 0), 3);
     }
 
     #[test]

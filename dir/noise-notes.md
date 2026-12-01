@@ -24,8 +24,12 @@ budget = bits(q) − bits(max_j |[t·m̃_j]_q|) − 1        (0 이하는 0)
 
 SEAL `Decryptor::invariant_noise_budget` 와 같은 정의 → SEAL cross-check 시 숫자를 직접 비교 가능.
 
-- **budget > 0 ⇒ 복호화 정확** (테스트 `noise_budget_tracks_decryption_correctness` 가 고정).
+- **잡음이 아직 Q/2 를 넘지 않았다면** budget > 0 ⇒ 복호화 정확 (테스트 `noise_budget_tracks_decryption_correctness`
+  가 고정).
 - budget = 0 이어도 우연히 맞을 수 있다 — 역은 성립 안 함.
+- ⚠️ budget 은 `[t·m̃]_q` 의 centered 크기라 **이미 넘친 (wrap 한) 암호문도 확률 ≈ 2^−B 로 "budget ≥ B" 로 보인다**
+  (2026-12-01, fuzz 확장 중 확인: q = 17, t = 8 은 fresh 부터 budget 1 인데 복호가 틀림). 정상 회로의 여유를 재는
+  진단값이지 임의 암호문의 정확성 증명이 아니다 — 자동 검사에는 넉넉한 하한 (fuzz target 은 30 bit) 을 둘 것.
 
 ---
 
@@ -36,12 +40,12 @@ SEAL `Decryptor::invariant_noise_budget` 와 같은 정의 → SEAL cross-check 
 
 | 연산 | noise | budget 소모 (비트) |
 |---|---|---|
-| **Fresh** (public-key enc) | `v = −e·u + e₁ + e₂·s` → `‖v‖∞ ≤ η·(2h + 1)` (u, s 모두 weight h) | budget ≈ `log₂q − log₂(t·η·(2h+1)) − 1` (최악) — 전형은 ~5 비트 더 좋음 |
+| **Fresh** (public-key enc) | `v = −e·u + e₁ + e₂·s` → `‖v‖∞ ≤ η·(h_u + h + 1)` (s 는 weight h, **u 는 항상 uniform — h_u ≈ 2N/3**, 2026-12-01 BFV-6) | budget ≈ `log₂q − log₂(t·η·(2h+1)) − 1` (최악) — 전형은 ~5 비트 더 좋음 |
 | **HomAdd** | `v₁ + v₂` | ≤ 1 |
 | **HomMul** (tensor + `t/q` scale) | `≈ t·(1 + ‖s‖₁)·(‖v₁‖ + ‖v₂‖)` + 반올림 `≈ t·‖s‖₁²` | ≈ `log₂(t·(h+1)·2)` — h=64, t=2 이면 ≈ 8 |
 | **Relin** (single-prime, base 2^w) | `Σᵢ dᵢ·eᵢ`, `‖dᵢ‖∞ < 2^w` → 전형 `≈ √N·2^w·η·√k` | 첫 곱셈 직후엔 이것이 지배적 — w 를 줄이면 회복 (§3.2) |
-| **Relin** (RNS, special prime P) | `(Σᵢ dᵢ·eᵢ)/P + 반올림 ½·(1 + ‖s‖₁)` (`dᵢ < qᵢ`) | **≤ 1** — P ≈ 2^61 이 key-switch 잡음을 지운다 (§3.3) |
-| **Galois 회전** (같은 key switching) | 위와 같음 (σ_g 는 잡음 크기를 보존) | **≤ 1** (SEAL 4.3.2 은 37-bit special prime 이라 ≈ 3 — 실측 49 → 46 vs 우리 49 → 48) |
+| **Relin** (RNS, special prime P) | `(Σᵢ dᵢ·eᵢ)/P + 반올림 ½·(1 + ‖s‖₁)` (`dᵢ < qᵢ`) | P ≥ q_max 이면 **≤ 1** (곱셈 직후엔 P ≈ q_max 여도 0 — 곱셈 잡음이 지배). P ≪ q_max 이면 `≈ log₂(q_max/P)` 만큼 더 (§3.5) |
+| **Galois 회전** (같은 key switching) | 위와 같음 (σ_g 는 잡음 크기를 보존) | fresh 암호문에서: P = 61 bit 이면 ≤ 1, **SEAL 구조 (P = 37 bit ≈ q_i) 면 ≈ 3** — 실측 49 → 46, SEAL 4.3.2 도 49 → 46 |
 | **Mod switch** (q_ℓ 제거) | `v·Q'/Q + (반올림 ≤ ½)·(1 + ‖s‖₁)` | ≈ `log₂ q_ℓ` 만큼 budget 감소 (q 가 줄어드니 당연), 반올림 항은 무시 가능 |
 
 곱셈 1 회당 소모가 `log₂(t·h)` 수준이라는 것이 핵심: **depth d 회로에는 대략**
@@ -77,6 +81,11 @@ log₂q ≳ fresh 비용 + d · (log₂(t·(h+1)) + 1) + relin 비용
 | 4096 | 50 | 257 | uniform | 2^16 | 31 | 30 | 12 | 0 | | | | 1 |
 | 4096 | 50 | 257 | sparse64 | 2^4 | 33 | 33 | 17 | 1 | 0 | | | 2 |
 
+> 2026-12-01 (BFV-6): 암호화의 ephemeral `u` 는 이제 sparse 파라미터에서도 uniform ternary 다. 위 표의
+> **sparse64 행의 fresh / +add 값은 그 전 (u 도 sparse) 측정**이라 지금은 uniform 행과 거의 같다 (≈ −2 bit).
+> 곱셈당 소모 (‖s‖₁ 이 지배) 와 depth 는 최대 1 단계 차이 — 필요하면 재측정할 것. `SparseTernary(h)` 는
+> `h ≥ min(64, N)` 만 허용.
+
 읽는 법:
 - **uniform 의 비용**: fresh −2 bit, 곱셈당 +1–2 bit → 같은 파라미터에서 depth 약 −1. 보안 표가 적용되는
   대가 (결정 B11). §2 식으로는 h ≈ 2N/3 이라 `log₂(t·(h+1)·2)` 가 sparse64 보다 커짐.
@@ -94,7 +103,12 @@ log₂q ≳ fresh 비용 + d · (log₂(t·(h+1)) + 1) + relin 비용
 base 를 줄이면 relin key 와 relin 시간이 k 에 비례해 늘지만 depth 를 회복. SEAL 은 이 문제를 **special prime 을
 둔 hybrid key switching** 으로 해결한다 (결정 B8 / REVIEW R-21).
 
-### 3.3 RNS, SEAL 파라미터 (n = 4096, `SEAL_N4096_Q_PRIMES`, Q ≈ 2^109, t = 65537, η = 21)
+### 3.3 RNS, SEAL 소수 (n = 4096, `SEAL_N4096_Q_PRIMES`, t = 65537, η = 21)
+
+> ⚠️ **2026-12-01 (BFV-1)**: 아래 "3 prime 전부 data" 표는 **보안 표 밖**이다. relin / Galois key 는 `Q·P` 위의
+> RLWE 표본이라 `security_level()` 은 data 109 bit + 자동 special prime 61 bit = **170 bit** 로 판정 → `None`
+> (n = 4096 의 128-bit 상한은 109). 128-bit 를 주장하려면 SEAL 과 같은 구조 (data = 처음 2 prime 72 bit,
+> special = 3 번째 37-bit prime; `RnsBfvParams::from_coeff_modulus`) 를 써야 하고, 그러면 depth 는 1 이다 (§3.5).
 
 | 상태 | prime 수 | log Q | uniform (기본) | sparse64 |
 |---|---:|---:|---:|---:|
@@ -112,7 +126,7 @@ SEAL `invariant_noise_budget` = 49 = 우리 값; 곱셈 1 회 후 우리 HPS 21 
 암호문이 호환된다.
 
 **HomMul + RNS relin (HPS, special prime — Task 9)**, uniform, 상수 평문 3 의 반복 제곱 (`seal_scale.rs`
-`depth_with_relinearization_at_seal_scale`):
+`depth_with_relinearization_at_seal_scale`), **3 prime 전부 data + 61-bit P (보안 주장 없음)**:
 
 | 단계 | budget |
 |---|---:|
@@ -127,25 +141,63 @@ N = 8192 / Q ≈ 2^218 로.
 
 ### 3.4 n = 8192, SEAL `BFVDefault(8192)` (2026-11-10 — Q < 2^127 제한 해제 후)
 
-data level = 처음 4 prime (43+43+44+44 = 174 bit), t = 65537, uniform ternary, η = 21, RNS relin (special prime).
-`security_level()` = 128. 상수 3 의 반복 제곱 (`bfv/tests/seal_scale.rs` `n8192_depth_beyond_the_old_q_bound`):
+data level = 처음 4 prime (43+43+44+44 = 174 bit), **special prime = 5 번째 44-bit prime** (SEAL 과 같음 —
+`from_coeff_modulus`), t = 65537, uniform ternary, η = 21. 합 218 bit → `security_level()` = 128.
+상수 3 의 반복 제곱 (`bfv/tests/seal_scale.rs` `n8192_depth_beyond_the_old_q_bound`, 2026-12-01 재측정):
 
-| 단계 | budget |
-|---|---:|
-| fresh | 146 |
-| mul + relin 1 | 118 |
-| 2 | 89 |
-| 3 | 61 |
-| 4 | 31 |
-| 5 | 3 → **depth 5** |
+| 단계 | P = 44 bit (SEAL, 128-bit) | P = 61 bit 자동 (235 bit, 보안 주장 없음) |
+|---|---:|---:|
+| fresh | 146 | 146 |
+| mul + relin 1 | 118 | 118 |
+| 2 | 89 | 89 |
+| 3 | 60 | 61 |
+| 4 | 31 | 31 |
+| 5 | 3 → **depth 5** | 3 → depth 5 |
+
+special prime 을 61 → 44 bit 로 줄여도 depth 는 그대로다 (곱셈 잡음이 지배; 차이 ≤ 1 bit).
 
 곱셈당 ≈ 28–30 bit (n = 4096 과 같은 크기 — §2 식의 `log₂(t·N·‖s‖)` 에서 N 이 2 배라 +1–2 bit).
 SEAL 대조 (`cross_check_seal.rs` 시나리오 6, 다른 seed): fresh SEAL 150 / 우리 150, mul + relin 후 122 / 122.
 
+### 3.5 special prime 의 크기 — 보안 예산 vs key-switch 잡음 (2026-12-01, BFV-1)
+
+relin / Galois key 는 `R_{Q·P}` 위의 RLWE 표본이므로 **보안 판정은 `bits(Q) + bits(P)`**
+(`RnsBfvParams::total_modulus_bits`, SEAL `total_coeff_modulus_bit_count` 와 같은 정의). P 를 크게 잡으면 key-switch
+잡음이 사라지지만 그만큼 data level 에 쓸 수 있는 비트가 줄어든다.
+
+| 구성 | data | P | 합 | `security_level()` | depth (t = 65537, 상수 3 제곱) |
+|---|---:|---:|---:|---|---|
+| n = 4096 SEAL 구조 (`from_coeff_modulus`) | 72 | 37 | 109 | **128** | 1 (budget 45 → 17) |
+| n = 4096 3 prime data + 자동 P | 109 | 61 | 170 | `None` | 2 (82 → 54 → 26) |
+| n = 8192 SEAL 구조 | 174 | 44 | 218 | **128** | 5 |
+| n = 8192 4 prime data + 자동 P | 174 | 61 | 235 | `None` | 5 |
+
+수정 전에는 2·4 번째 행이 128 을 주장했다 (data level 만 셌음).
+
+key-switch 잡음과 P (n = 1024, t = 2, `ct·ct` 직후 relin 의 budget 소모 — `relin.rs`
+`data_primes_at_or_above_the_special_prime_still_relinearize`):
+
+| data prime | P | relin 비용 |
+|---|---|---:|
+| 50 bit × 2 | 61 bit (자동) | 0 |
+| 61 bit (가장 큰 NTT 소수) | 61 bit (그 다음 소수, q > P) | 0 |
+| 62 bit | 61 bit (q ≈ 2P) | 0 |
+| 50 bit × 2 | **30 bit** (q ≈ 2^20·P) | **12** |
+
+`q_i < P` 는 정확성 조건이 아니다 (ModDown 은 서로 소인 P 면 정확) — 그래서 `q_i ≥ P` 를 막던 assert 를 없앴다.
+잡음 `Σ dᵢ·eᵢ / P` 는 `q_max / P` 에 비례하므로 P 는 가장 큰 data prime 과 같은 크기 이상으로 잡을 것 (SEAL
+`BFVDefault` 가 그렇다). fresh 암호문의 회전은 SEAL 구조 (P ≈ q_i) 에서 ≈ 3 bit (SEAL 과 동일), 곱셈 뒤의
+relin 은 0 bit.
+
 ## 4. 파라미터 고르는 순서 (현재 코드 기준)
 
 1. 필요한 곱셈 depth d 와 평문 modulus t 를 정한다 (batching 이면 t 소수, t ≡ 1 mod 2N).
+   **t² 은 Q 보다 충분히 작아야 한다**: 복호 조건은 `|t·v − (Q mod t)·m| < Q/2` 이고 둘째 항이 t² 까지 커진다.
+   파라미터 검증은 `Δ = ⌊Q/t⌋ ≥ 2` 만 보므로 `t ≈ 2^61, Q ≈ 2^89` 같은 조합은 생성은 되지만 fresh 암호문도 복호가
+   틀린다 (2026-12-01 fuzz 로 확인 — budget 0).
 2. §2 식으로 필요한 log q 를 어림 → 보안 표 (HE Standard, 결정 B11 이후 `security_level()`) 로 최소 N 결정.
+   RNS 변종은 **special prime 까지 합친 비트 수**가 표 안이어야 한다 (§3.5) — data level 에 쓸 수 있는 건
+   `상한 − bits(P)`.
 3. ~~lifted 경로 제약~~ — HPS (Task 9) 이후 HomMul·decrypt, 2026-11-10 이후 Δ·noise budget 까지 Q 크기 제약 없음.
    남은 제약: 각 소수 < 2^62, Q 의 소수 ≤ 64 개 (`BaseConverter::MAX_FROM`). n = 8192 / 16384 / 32768 (SEAL
    `BFVDefault`, data level 174 / 389 / 825 bit) 모두 SEAL 과 budget 일치 — fresh 150 / 364 / 800, 곱셈+relin 후
