@@ -15,7 +15,7 @@ mod common;
 use common::dispatch_param;
 use cross_test_harness::acvp::{self, SigGenCase};
 use cross_test_harness::hex;
-use slh_dsa::hazmat::{slh_sign_internal, split_sk};
+use slh_dsa::hazmat::{slh_sign_internal, split_sk, SkParts};
 use slh_dsa::params::*;
 
 const CURATED: &str = include_str!("vectors/sigGen_curated.json");
@@ -24,7 +24,7 @@ const CURATED: &str = include_str!("vectors/sigGen_curated.json");
 fn check_siggen_internal<P: SlhParam>(case: &SigGenCase) {
     let sk = hex::decode(&case.sk);
     let (msg, expected) = (hex::decode(&case.message), hex::decode(&case.signature));
-    let (sk_seed, sk_prf, pk_seed, pk_root) = split_sk::<P>(&sk).expect("4N-byte SK");
+    let SkParts { sk_seed, sk_prf, pk_seed, pk_root } = split_sk::<P>(&sk).expect("4N-byte SK");
     let sig = slh_sign_internal::<P::Hash, P>(&msg, sk_seed, sk_prf, pk_seed, pk_root, None);
     // 불일치 시: R = [0, N), FORS = [N, N + K(A+1)N), 그 뒤가 HT.
     common::assert_sig_eq(&sig, &expected, &format!("{} tcId={}", case.parameter_set, case.tc_id));

@@ -18,7 +18,7 @@ use cross_test_harness::hex;
 mod common;
 
 use common::dispatch_param;
-use slh_dsa::hazmat::{slh_sign, slh_verify, slh_verify_internal, split_sk};
+use slh_dsa::hazmat::{slh_sign, slh_verify, slh_verify_internal, split_sk, SkParts};
 use slh_dsa::params::*;
 
 const SIGGEN: &str = include_str!("vectors/sigGen_external_hedged_curated.json");
@@ -33,7 +33,7 @@ fn check_siggen<P: SlhParam>(c: &SigGenCase) {
     let ctx = hex::decode(c.context.as_deref().expect("curated cases have context"));
     let addrnd = hex::decode(c.additional_randomness.as_deref().expect("hedged case"));
     assert!(!ctx.is_empty(), "curated to exercise non-empty context");
-    let (sk_seed, sk_prf, pk_seed, pk_root) = split_sk::<P>(&sk).expect("4N-byte SK");
+    let SkParts { sk_seed, sk_prf, pk_seed, pk_root } = split_sk::<P>(&sk).expect("4N-byte SK");
 
     let sig = slh_sign::<P::Hash, P>(&msg, &ctx, sk_seed, sk_prf, pk_seed, pk_root, Some(&addrnd))
         .expect("ctx ≤ 255");

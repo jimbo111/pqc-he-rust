@@ -13,7 +13,7 @@ use std::cell::Cell;
 use slh_dsa::adrs::{Adrs, AdrsType};
 use slh_dsa::fors::{fors_pk_from_sig_into, fors_sign_into};
 use slh_dsa::hash::HashFns;
-use slh_dsa::hazmat::{slh_keygen_internal, slh_sign_internal, slh_verify_internal, split_sk};
+use slh_dsa::hazmat::{slh_keygen_internal, slh_sign_internal, slh_verify_internal, split_sk, SkParts};
 use slh_dsa::ht::{ht_sign_into, ht_verify};
 use slh_dsa::params::*;
 use slh_dsa::wots::{wots_pk_from_sig_into, wots_pkgen_into, wots_sign_into};
@@ -55,7 +55,7 @@ fn check<P: SlhParam>() {
     let n = P::N;
     let (seed_a, seed_b, seed_c) = (vec![0x11u8; n], vec![0x22u8; n], vec![0x33u8; n]);
     let (sk, _pk) = slh_keygen_internal::<P::Hash, P>(&seed_a, &seed_b, &seed_c);
-    let (sk_seed, sk_prf, pk_seed, pk_root) = split_sk::<P>(&sk).expect("4N-byte SK");
+    let SkParts { sk_seed, sk_prf, pk_seed, pk_root } = split_sk::<P>(&sk).expect("4N-byte SK");
     let ctx = <P::Hash as HashFns>::ctx(pk_seed);
     let msg_n = vec![0xA7u8; n];
 

@@ -4,7 +4,7 @@
 //! (h'=8~9 → 256~512 leaves of top-layer XMSS tree, sign 당 수십초 ~ 수 분 소요).
 //! `cargo test --release -- --ignored` 로 별도 실행.
 
-use crate::hazmat::{slh_keygen_internal, slh_sign_internal, slh_verify_internal, split_sk};
+use crate::hazmat::{slh_keygen_internal, slh_sign_internal, slh_verify_internal, split_sk, SkParts};
 use crate::params::*;
 
 /// keygen → sign (hedged, 고정 addrnd) → verify → 변조 거부. hash 계열과 `N` 은 `P` 가 결정한다.
@@ -16,7 +16,7 @@ fn roundtrip<P: SlhParam>() {
     let (sk, pk) = slh_keygen_internal::<P::Hash, P>(&sk_seed, &sk_prf, &pk_seed);
     assert_eq!(sk.len(), P::SK_BYTES);
     assert_eq!(pk.len(), P::PK_BYTES);
-    let (sk_seed, sk_prf, pk_seed, pk_root) = split_sk::<P>(&sk).expect("4N-byte SK");
+    let SkParts { sk_seed, sk_prf, pk_seed, pk_root } = split_sk::<P>(&sk).expect("4N-byte SK");
     assert_eq!(pk, [pk_seed, pk_root].concat(), "{name}: PK = PK.seed ‖ PK.root");
 
     let msg = b"phase 9 12-param roundtrip";

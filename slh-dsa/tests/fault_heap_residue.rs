@@ -16,7 +16,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-use slh_dsa::hazmat::{slh_sign, split_sk};
+use slh_dsa::hazmat::{slh_sign, split_sk, SkParts};
 use slh_dsa::keys::{Error, SigningKey};
 use slh_dsa::params::{SlhDsaSha2_128f, SlhDsaSha2_192f, SlhDsaShake128f, SlhParam};
 
@@ -105,7 +105,7 @@ fn check<P: SlhParam>(name: &str) {
     bad[4 * n - 1] ^= 1;
     let (msg, ctx) = (b"fault residue probe".as_slice(), b"ctx".as_slice());
     // 폐기될 서명과 같은 bytes (deterministic) 를 자체 검증 없는 저수준 함수로.
-    let (sk_seed, sk_prf, pk_seed, pk_root) = split_sk::<P>(&bad).expect("4N-byte SK");
+    let SkParts { sk_seed, sk_prf, pk_seed, pk_root } = split_sk::<P>(&bad).expect("4N-byte SK");
     let faulty = slh_sign::<P::Hash, P>(msg, ctx, sk_seed, sk_prf, pk_seed, pk_root, None).unwrap();
     assert_eq!(faulty.len(), P::sig_bytes());
     set_needles(&faulty, n);

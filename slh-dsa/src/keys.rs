@@ -32,7 +32,7 @@ use rand_core::{CryptoRng, RngCore};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::hazmat::{external_message, slh_keygen_internal, slh_sign_internal, slh_verify_internal, split_sk};
+use crate::hazmat::{external_message, slh_keygen_internal, slh_sign_internal, slh_verify_internal, split_sk, SkParts};
 use crate::params::SlhParam;
 
 /// 타입 API 의 오류.
@@ -129,7 +129,7 @@ impl<P: SlhParam> SigningKey<P> {
         VerifyingKey { bytes: self.bytes[2 * P::N..].to_vec(), _p: PhantomData }
     }
 
-    fn parts(&self) -> (&[u8], &[u8], &[u8], &[u8]) {
+    fn parts(&self) -> SkParts<'_> {
         split_sk::<P>(&self.bytes).expect("SigningKey always holds SK_BYTES bytes")
     }
 
@@ -151,7 +151,7 @@ impl<P: SlhParam> SigningKey<P> {
     /// **Deterministic** 서명 (`opt_rand = PK.seed`). RNG 가 없을 때만 — 같은 메시지 재서명이 같은 경로를
     /// 밟아 fault 실험을 재현하기 쉽다 (B12). verify-before-release.
     pub fn sign_deterministic(&self, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>, Error> {
-        self.sign_with_randomness(msg, ctx, self.parts().2)
+        self.sign_with_randomness(msg, ctx, self.parts().pk_seed)
     }
 
     /// 주어진 `opt_rand` (N bytes) 로 서명 — KAT / ACVP 재현용. verify-before-release.
@@ -171,7 +171,7 @@ impl<P: SlhParam> SigningKey<P> {
             return Err(Error::InvalidLength);
         }
         let m_prime = external_message(msg, ctx).ok_or(Error::ContextTooLong)?;
-        let (sk_seed, sk_prf, pk_seed, pk_root) = self.parts();
+        let SkParts { sk_seed, sk_prf, pk_seed, pk_root } = self.parts();
         let mut sig = slh_sign_internal::<P::Hash, P>(&m_prime, sk_seed, sk_prf, pk_seed, pk_root, Some(opt_rand));
         fault(&mut sig);
         if slh_verify_internal::<P::Hash, P>(&m_prime, &sig, pk_seed, pk_root) {

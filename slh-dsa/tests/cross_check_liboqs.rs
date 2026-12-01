@@ -19,7 +19,7 @@
 
 use std::ffi::{c_char, c_int, CString};
 
-use slh_dsa::hazmat::{slh_keygen_internal, slh_sign, slh_verify, split_sk};
+use slh_dsa::hazmat::{slh_keygen_internal, slh_sign, slh_verify, split_sk, SkParts};
 use slh_dsa::params::*;
 
 // === Raw oqs.h FFI declarations ===
@@ -121,7 +121,7 @@ fn ours_to_liboqs<P: SlhParam>(alg: &str) {
     let pk_seed = vec![0xCCu8; P::N];
     let (sk, pk) = slh_keygen_internal::<P::Hash, P>(&sk_seed, &sk_prf, &pk_seed);
     assert_eq!(pk.len(), pk_len);
-    let (sk_seed, sk_prf, pk_seed, pk_root) = split_sk::<P>(&sk).expect("4N-byte SK");
+    let SkParts { sk_seed, sk_prf, pk_seed, pk_root } = split_sk::<P>(&sk).expect("4N-byte SK");
 
     // Our sign (pure mode, empty ctx).
     let msg = b"liboqs interop pure ctx empty";
