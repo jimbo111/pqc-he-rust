@@ -1,26 +1,30 @@
-//! Samplers — uniform / ternary / centered-binomial (Gaussian approximation).
+//! Samplers — uniform / ternary / centered-binomial (Gaussian approximation) / CDT discrete Gaussian.
 //!
 //! ⚠️ σ ≈ √(η/2) for CBD(η). Used as BFV error distribution.
 //! - CBD(20) → σ ≈ 3.16 (HE Standard σ = 3.19 보다 약간 작음), CBD(21) → σ ≈ 3.24 (SEAL 과 같음).
-//! - True discrete Gaussian via CDT 는 future work (FACCT 등).
+//! - 진짜 discrete Gaussian `D_{Z,σ}` 는 [`cdt`] — σ = 3.19 기본 ([`sample_gaussian_signed`]), 128-bit CDT,
+//!   통계적 거리 < 2^-122. CBD 보다 느리다 (표 전체 scan) — 수치는 `cdt` 모듈 문서.
 //!
 //! # Constant-time 범위 (REVIEW R-09, 결정 B7)
 //!
 //! secret 을 만드는 sampler 는 **값에 의존하는 분기·메모리 접근이 없다**:
-//! [`sample_ternary_uniform_signed`], [`sample_cbd_signed`] 와 그 mod-q 판, [`signed_to_mod`].
+//! [`sample_ternary_uniform_signed`], [`sample_cbd_signed`] 와 그 mod-q 판, [`CdtSampler`]
+//! ([`sample_gaussian_signed`] / [`sample_gaussian_poly`]), [`signed_to_mod`].
 //! 예외: [`sample_ternary_hw`] (fixed-weight sparse) 는 Fisher-Yates 라 위치가 secret 의존 —
 //! opt-in 전용으로 남긴다. rejection 횟수는 출력값과 독립이라 누출 아님.
 //!
-//! rejection loop 는 모두 **상한이 있다**: 정상 RNG 에서 2^-128 미만의 확률로만 닿는 연속 거부 횟수에서
+//! rejection loop 는 모두 **상한이 있다** (CDT 는 rejection 자체가 없다): 정상 RNG 에서 2^-128 미만의 확률로만 닿는 연속 거부 횟수에서
 //! panic 한다 (all-ones 만 내는 고장난 RNG 에서 keygen 이 영원히 멈추지 않게). RNG 소비량과 출력은 그대로.
 //!
 //! signed 판 (`i64`) 은 RNS 처럼 같은 secret 을 여러 modulus 로 옮겨야 할 때 쓴다.
 
 pub mod cbd;
+pub mod cdt;
 pub mod ternary;
 pub mod uniform;
 
 pub use cbd::{sample_cbd_poly, sample_cbd_signed};
+pub use cdt::{sample_gaussian_poly, sample_gaussian_signed, CdtError, CdtSampler};
 pub use ternary::{sample_ternary_hw, sample_ternary_uniform_signed};
 pub use uniform::sample_uniform_poly;
 
