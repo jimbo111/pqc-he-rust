@@ -18,7 +18,7 @@
 
 use std::hint::black_box;
 
-use lattice_math::sampler::{sample_cbd_signed, sample_ternary_uniform_signed};
+use lattice_math::sampler::{sample_cbd_signed, sample_ternary_uniform_signed, CdtSampler};
 use rand_core::RngCore;
 
 const DEPTH: usize = 256 * 1024;
@@ -84,6 +84,9 @@ impl ByteLcg {
         (self.state >> 56) as u8
     }
 }
+
+/// 테스트 전용 표시 — CDT sampler 는 `CryptoRng` 를 요구한다 (이 LCG 는 암호학적 RNG 가 아니다).
+impl rand_core::CryptoRng for ByteLcg {}
 
 impl RngCore for ByteLcg {
     fn next_u32(&mut self) -> u32 {
@@ -158,6 +161,41 @@ fn cbd_leaves_no_random_bytes() {
             black_box(&s);
             assert!(untouched > DEPTH / 2);
             assert_eq!(hits, [0], "η={eta}: random bytes of the last sample were left on the stack");
+        }
+    });
+}
+
+/// CDT discrete Gaussian: 난수 buffer (sample 당 17 byte = 128-bit `u` + 부호 byte, 64 sample 씩) 와 그로부터
+/// 읽은 `u` 가 stack 에 남지 않는다. needle = 마지막 `fill_bytes` 의 첫 · 마지막 sample 과 가운데 조각들의 `u`
+/// (16 byte) — buffer 사본과, spill 된 `u` (little-endian 16 byte 로 같은 byte 열) 를 모두 잡는다.
+#[test]
+fn cdt_leaves_no_random_bytes() {
+    on_big_stack(|| {
+        let samplers = [CdtSampler::he_standard(), CdtSampler::try_with_tail_bound(16, 5, 20).unwrap()];
+        for (i, cdt) in samplers.iter().enumerate() {
+            // n = 4096 (64 sample chunk 로 나눠떨어짐), 1000 (마지막 chunk 40 sample), 1.
+            for (n, seed) in [(4096usize, 21u64), (1000, 22), (1, 23)] {
+                let mut rng = ByteLcg::new(seed + 100 * i as u64);
+                poison();
+                let s = deeper(|| cdt.sample_signed(&mut rng, n));
+                let last_chunk = if n % 64 == 0 { 64 } else { n % 64 };
+                assert_eq!(rng.last.len(), last_chunk * 17, "sampler draws 17 bytes per sample");
+                let needles: Vec<Vec<u8>> =
+                    rng.last.chunks(17).step_by((last_chunk / 4).max(1)).chain(rng.last.chunks(17).last()).map(|c| c[..16].to_vec()).collect();
+                let (hits, untouched) = scan(&needles);
+                black_box(&s);
+                assert!(untouched > DEPTH / 2);
+                assert!(hits.iter().all(|&h| h == 0), "n={n}: random bytes that determine the samples were left on the stack: {hits:?}");
+                // mod-q 판: signed 중간 벡터는 heap (`Zeroizing`), 난수 buffer 는 같은 경로.
+                let mut rng = ByteLcg::new(seed + 100 * i as u64 + 50);
+                poison();
+                let p = deeper(|| cdt.sample_poly(&mut rng, n, 12289));
+                let needles: Vec<Vec<u8>> = rng.last.chunks(17).step_by((last_chunk / 4).max(1)).map(|c| c[..16].to_vec()).collect();
+                let (hits, untouched) = scan(&needles);
+                black_box(&p);
+                assert!(untouched > DEPTH / 2);
+                assert!(hits.iter().all(|&h| h == 0), "n={n}: sample_poly left random bytes on the stack: {hits:?}");
+            }
         }
     });
 }

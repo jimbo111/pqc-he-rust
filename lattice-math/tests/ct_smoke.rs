@@ -199,3 +199,89 @@ fn signed_to_mod_timing() {
     report("signed_to_mod (CBD error)", &r);
 }
 
+
+/// 미리 채워 둔 byte buffer 를 그대로 내주는 RNG — sampler 의 "secret 입력" (난수) 을 class 별로 고정하기 위한 것.
+struct BufferRng<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl rand_core::RngCore for BufferRng<'_> {
+    fn next_u32(&mut self) -> u32 {
+        unimplemented!("samplers under test only call fill_bytes")
+    }
+    fn next_u64(&mut self) -> u64 {
+        unimplemented!("samplers under test only call fill_bytes")
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        dest.copy_from_slice(&self.data[self.pos..self.pos + dest.len()]);
+        self.pos += dest.len();
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+impl rand_core::CryptoRng for BufferRng<'_> {}
+
+/// CDT discrete Gaussian (`sampler/cdt.rs`) — secret = RNG 가 내준 byte (출력 sample 을 그대로 결정).
+///
+/// 세 가지 class 쌍, 모두 **같은 buffer** 에 `random & mask` / `random | mask` 로 채운다:
+/// - 0 vs 무작위: u = 0 → 모든 표 entry 에서 `u < T[i]` (크기 0, 부호 +).
+/// - 0xFF vs 무작위: u = 2^128 − 1 → 모든 entry 에서 `u ≥ T[i]` (크기 44, 부호 −).
+/// - mod-q 판 (`sample_poly`) 0 vs 무작위: `signed_to_mod` 까지 포함.
+///
+/// early-exit CDT (표를 앞에서부터 보다가 멈추는 구현) 라면 첫 쌍은 class A 가 1 entry, 둘째 쌍은 44 entry 를
+/// 보게 되어 반드시 LEAK 이다 — 아래 `(early-exit reference)` 행이 그 양성 대조.
+#[test]
+#[ignore = "timing — run manually (see module doc)"]
+fn cdt_gaussian_timing() {
+    use lattice_math::sampler::cdt::CDT_BYTES_PER_SAMPLE;
+    use lattice_math::sampler::CdtSampler;
+    let cdt = CdtSampler::he_standard();
+    let q = SEAL_N4096_Q_PRIMES[0];
+    let len = BATCH * CDT_BYTES_PER_SAMPLE;
+    let random: Vec<u8> = random_vec(256, len, 77).iter().map(|&x| x as u8).collect();
+    let mut buf = vec![0u8; len];
+    // or = false: buf = random & mask(class) (class A = 0). or = true: buf = random | !mask(class) (class A = 0xFF).
+    let fill = |c: bool, or: bool, buf: &mut [u8]| {
+        let mask = black_box((c as u8).wrapping_neg());
+        let or_mask = black_box((or as u8).wrapping_neg()) & !mask;
+        for (x, &r) in buf.iter_mut().zip(&random) {
+            *x = (r & mask) | or_mask;
+        }
+    };
+
+    let r = measure(N_MEAS, 61, |c| {
+        fill(c, false, &mut buf);
+        black_box(cdt.sample_signed(&mut BufferRng { data: black_box(&buf), pos: 0 }, BATCH));
+    });
+    report("CDT sample_signed (0 vs random)", &r);
+    assert!(r.samples_per_class.0 > 1000 && r.samples_per_class.1 > 1000);
+
+    let r = measure(N_MEAS, 62, |c| {
+        fill(c, true, &mut buf);
+        black_box(cdt.sample_signed(&mut BufferRng { data: black_box(&buf), pos: 0 }, BATCH));
+    });
+    report("CDT sample_signed (0xFF vs random)", &r);
+
+    let r = measure(N_MEAS, 63, |c| {
+        fill(c, false, &mut buf);
+        black_box(cdt.sample_poly(&mut BufferRng { data: black_box(&buf), pos: 0 }, BATCH, q));
+    });
+    report("CDT sample_poly (0 vs random)", &r);
+
+    // 양성 대조: 같은 표 · 같은 buffer 방식으로, 표를 앞에서부터 보다 멈추는 (early-exit) 구현은 잡혀야 한다.
+    let table = cdt.cdf_table();
+    let leaky = measure(N_MEAS, 64, |c| {
+        fill(c, true, &mut buf);
+        let mut acc = 0usize;
+        for b in black_box(&buf).chunks_exact(CDT_BYTES_PER_SAMPLE) {
+            let u = u128::from_le_bytes(b[..16].try_into().unwrap());
+            acc += table.iter().take_while(|&&t| black_box(u) >= t).count();
+        }
+        black_box(acc);
+    });
+    report("(early-exit reference CDT)", &leaky);
+    assert!(!leaky.looks_constant_time(), "positive control: early-exit CDT scan was not detected: {leaky:?}");
+}
