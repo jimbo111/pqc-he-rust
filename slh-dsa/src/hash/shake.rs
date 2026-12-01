@@ -2,6 +2,16 @@
 //!
 //! 6 함수 모두 `SHAKE256(input, 8n bits)` 로 통일 (PRF_msg, H_msg 의 output 은 다른 길이).
 //! ADRS 는 32-byte raw (compressed 아님).
+//!
+//! ## ⚠️ 빌드 플래그 hazard — AVX-512 (audit PERF-10)
+//!
+//! SHAKE 변종의 비용은 사실상 `keccak::f1600` 호출 수다. `keccak` 0.1 의 portable 구현은 AVX-512 가 켜진
+//! target 으로 컴파일하면 LLVM 이 round 를 512-bit vector 로 "자동 벡터화" 해 **2.2× 느려진다** —
+//! AVX-512 Xeon 실측 (`f1600` 1 회): 기본 x86-64 387 ns, `-C target-cpu=x86-64-v3` 308 ns,
+//! `-C target-cpu=native` (= AVX-512) **846 ns**. 즉 "최적화하려고" `target-cpu=native` 나 `x86-64-v4` 를
+//! 주면 AVX-512 머신에서 SHAKE 서명 / 검증이 2 배 이상 느려진다. SHAKE 변종을 쓰는 배포는 기본 target
+//! 또는 `x86-64-v3` 로 빌드하고, 플래그를 바꿨으면 서명 시간을 다시 잴 것. (SHA-2 변종은 Keccak 을 쓰지 않는다 —
+//! SHA-NI 는 runtime 감지라 target 플래그와 무관.) 4-way batched Keccak 은 구현하지 않았다 (CONTRIBUTING.md "알려진 gap" 6).
 
 use alloc::vec::Vec;
 use zeroize::Zeroize;

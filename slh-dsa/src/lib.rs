@@ -13,6 +13,12 @@
 //! 자체 검증 없이 서명을 그대로 반환하고 (fault 대책 없음), deterministic 모드를 인자 하나로 고르며, 키
 //! 조각을 같은 타입 `&[u8]` 로 받는다. 그래서 crate root 에는 re-export 하지 않는다: 쓰려면
 //! `slh_dsa::hazmat::…` 라고 적어야 한다 (audit SLH-5).
+//!
+//! ## 빌드 주의 — `-C target-cpu=native` / `x86-64-v4` (AVX-512)
+//!
+//! AVX-512 가 켜진 target 으로 빌드하면 `keccak::f1600` 이 ~2.2× 느려져 (387 → 846 ns) **SHAKE 변종의 서명 ·
+//! 검증이 2 배 이상 느려진다**. 기본 target 또는 `x86-64-v3` (308 ns) 를 쓸 것 — 자세한 수치는
+//! [`hash::shake`] 모듈 doc. SHA-2 변종은 Keccak 을 쓰지 않는다.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
