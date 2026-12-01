@@ -22,6 +22,13 @@
 //!   RNS 변종은 **key-switching special prime 까지 포함한 `Q·P`** 로 판정한다 (relin / Galois key 가 그 modulus
 //!   위의 RLWE 표본) — SEAL 과 같은 구조는 [`rns_bfv::RnsBfvParams::from_coeff_modulus`].
 //!
+//! - **신뢰할 수 없는 입력** (BFV-3): 암호문 · 공개키 · 평가 키는 모양과 범위가 보장되지 않는다. 모든 연산은
+//!   진입부에서 `validate` 를 부르며, `try_*` 판 (`try_decrypt`, `try_hom_add`, `try_hom_mul`, `try_relinearize`,
+//!   `try_apply_galois` / `try_rotate_*`, `try_mod_switch`, `try_encrypt`) 은 [`Error`] 를 돌려주고 기존 이름은 같은
+//!   오류로 panic 한다 — index panic 이나 "q 이상인 residue 가 조용히 퍼지는" 일은 없다. 외부 입력을 다루는
+//!   서비스는 `try_*` 를 쓸 것 (panic = DoS). 평가 키는 필드가 비공개이고 `try_from_parts` 로만 외부 성분을
+//!   받는다. 자세한 내용은 [`error`] 모듈 doc. 검증은 모양·범위만 본다 — 위의 decryption-oracle 경고는 그대로다.
+//!
 //! - **난수원** (BFV-4): 비밀을 만드는 모든 진입점 (keygen, encrypt, relin / Galois keygen,
 //!   [`SecretDist::sample_signed`]) 은 `R: RngCore + CryptoRng` 를 요구한다 — 통계용 PRNG (`SmallRng`, 카운터 등)
 //!   를 실수로 넘기면 컴파일되지 않는다. 테스트의 고정 seed 는 `ChaCha20Rng` (CSPRNG) 로.
@@ -75,7 +82,7 @@ pub mod encoder;
 pub mod rns_bfv;
 
 pub use ciphertext::Ciphertext;
-pub use error::ParamError;
+pub use error::{Error, ParamError};
 pub use keygen::{keygen, PublicKey, SecretKey};
 pub use params::BfvParams;
 pub use secret::SecretDist;

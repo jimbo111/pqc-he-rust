@@ -39,6 +39,9 @@ use zeroize::Zeroizing;
 extern crate alloc;
 
 /// HPS 곱셈 / RNS-native decrypt 용 사전계산 (params 생성 시 1 회).
+///
+/// **저수준 API** — [`Self::hom_mul`] / [`Self::decrypt_scale`] 는 입력을 검증하지 않는다 (행 수 = Q 의 소수 수,
+/// 행 길이 = N, residue `< q_i` 가 아니면 panic 하거나 틀린 값). 외부 입력은 `try_hom_mul` / `try_decrypt` 로.
 #[derive(Clone, Debug)]
 pub struct HpsContext {
     /// 보조 basis P 의 소수들 (61-bit, `≡ 1 mod 2N`).

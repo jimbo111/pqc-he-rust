@@ -7,6 +7,7 @@ use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::params::RnsBfvParams;
+use crate::error::{check_rows, Error};
 
 extern crate alloc;
 
@@ -33,6 +34,30 @@ pub struct RnsPublicKey {
     pub b_ntt: RnsPoly,
     /// a ← U(R_Q).
     pub a_ntt: RnsPoly,
+}
+
+impl RnsPublicKey {
+    /// 모양·범위 검증 (BFV-3): `b`, `a` 둘 다 `params.k()` 행 × N, residue `< q_i`.
+    pub fn validate(&self, params: &RnsBfvParams) -> Result<(), Error> {
+        check_rows("public key b", &self.b_ntt.residues, &params.basis.primes, params.n)?;
+        check_rows("public key a", &self.a_ntt.residues, &params.basis.primes, params.n)
+    }
+}
+
+impl RnsSecretKey {
+    /// 이 params (level) 의 키인지 — **행 수와 길이만** 본다 (값은 secret 이라 분기하지 않는다).
+    /// 다른 level 의 키로 복호하면 이전엔 `RnsPoly` 의 assert 가 panic 했다.
+    pub(crate) fn check_shape(&self, params: &RnsBfvParams) -> Result<(), Error> {
+        for poly in [&self.s_coeff, &self.s_ntt] {
+            if poly.residues.len() != params.k() {
+                return Err(Error::Level { what: "secret key", expected: params.k(), got: poly.residues.len() });
+            }
+            if let Some(row) = poly.residues.iter().find(|r| r.len() != params.n) {
+                return Err(Error::Dimension { what: "secret key", expected: params.n, got: row.len() });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// signed 작은 계수 → 각 prime residue (branchless). `|x| < min q_i` 는 params 가 보장.

@@ -67,8 +67,8 @@ fn security_level_counts_the_special_prime() {
     for p in [&seal, &wide] {
         let (sk, _) = keygen(&mut rng, p);
         let rk = keygen_relin(&mut rng, p, &sk);
-        assert_eq!(rk.special_prime, p.special_prime());
-        assert_eq!(rk.keys[0].0.k(), p.k() + 1, "key residues live over Q·P");
+        assert_eq!(rk.special_prime(), p.special_prime());
+        assert_eq!(rk.keys()[0].0.k(), p.k() + 1, "key residues live over Q·P");
     }
 }
 

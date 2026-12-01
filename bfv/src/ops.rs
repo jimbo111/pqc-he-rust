@@ -12,14 +12,23 @@ use alloc::vec::Vec;
 use lattice_math::rns_poly::RnsPoly;
 
 use crate::ciphertext::Ciphertext;
+use crate::error::Error;
 use crate::params::BfvParams;
 
 extern crate alloc;
 
 /// Homomorphic addition. Same-dim → same-dim. Operands can have differing dims (pad shorter).
+///
+/// 입력이 [`Ciphertext::validate`] 를 통과하지 못하면 panic — `Result` 판은 [`try_hom_add`].
 pub fn hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
-    assert_eq!(a.n(), params.n);
-    assert_eq!(b.n(), params.n);
+    try_hom_add(params, a, b).unwrap_or_else(|e| panic!("bfv::hom_add: {e}"))
+}
+
+/// [`hom_add`] 의 `Result` 판 (BFV-3). residue ≥ q 인 입력은 이전에 release 빌드에서 panic 없이 q 이상인
+/// residue 를 그대로 내보냈다 (이후 연산이 조용히 틀림) — 이제 [`Error::ResidueOutOfRange`].
+pub fn try_hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Result<Ciphertext, Error> {
+    a.validate(params)?;
+    b.validate(params)?;
     let max_dim = a.dim().max(b.dim());
     let n = params.n;
     let m = &params.modulus;
@@ -36,18 +45,23 @@ pub fn hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
         }
         out.push(row);
     }
-    Ciphertext { components_ntt: out }
+    Ok(Ciphertext { components_ntt: out })
 }
 
 /// Homomorphic mult of two 2-component ciphertexts → 3-component result (HPS).
 ///
 /// Output `c''` 은 `c''[0] + c''[1]·s + c''[2]·s² ≈ Δ · (m_1 · m_2)`.
 /// Decrypt 는 이미 3-component 지원 (loop 1..dim).
+///
+/// 입력이 2 성분이 아니거나 [`Ciphertext::validate`] 를 통과하지 못하면 panic — `Result` 판은 [`try_hom_mul`].
 pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
-    assert_eq!(a.dim(), 2, "HomMul requires 2-component inputs");
-    assert_eq!(b.dim(), 2);
-    assert_eq!(a.n(), params.n);
-    assert_eq!(b.n(), params.n);
+    try_hom_mul(params, a, b).unwrap_or_else(|e| panic!("bfv::hom_mul: {e}"))
+}
+
+/// [`hom_mul`] 의 `Result` 판 (BFV-3): 두 입력 모두 정확히 2 성분 ([`Error::ComponentCount`]) + 모양·범위.
+pub fn try_hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Result<Ciphertext, Error> {
+    a.validate_dim(params, 2)?;
+    b.validate_dim(params, 2)?;
     let wrap = |c: &[u64]| RnsPoly::from_residues(vec![c.to_vec()]);
     let (a0, a1, b0, b1) = (
         wrap(&a.components_ntt[0]),
@@ -56,7 +70,7 @@ pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
         wrap(&b.components_ntt[1]),
     );
     let out = params.hps.hom_mul(core::slice::from_ref(&*params.ntt), [&a0, &a1], [&b0, &b1]);
-    Ciphertext { components_ntt: out.into_iter().map(|p| p.residues.into_iter().next().expect("k = 1")).collect() }
+    Ok(Ciphertext { components_ntt: out.into_iter().map(|p| p.residues.into_iter().next().expect("k = 1")).collect() })
 }
 
 #[cfg(test)]

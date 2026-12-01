@@ -10,6 +10,9 @@
 //! - Decrypt — RNS-native (`[t·m̃]_Q` 를 Q → {t} 확장). noise budget 만 u128 lift (진단용).
 //! - Mod switching — drops highest prime from RNS basis (RNS-native).
 //! - Galois 회전 ([`galois`]) — SEAL 행렬 batching 배치에서 `rotate_rows` / `rotate_columns`.
+//!
+//! 모든 연산에 `Result` 를 돌려주는 `try_*` 판이 있다 (BFV-3, [`crate::error`]) — 외부에서 온 암호문 · 키에는
+//! 그쪽을 쓸 것. 이름이 같은 기존 함수는 같은 검증을 하고 `Err` 면 panic 한다.
 
 pub mod ciphertext;
 pub mod decrypt;

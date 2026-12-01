@@ -7,23 +7,47 @@ use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
+use crate::error::Error;
 use crate::keygen::PublicKey;
 use crate::params::BfvParams;
 use crate::secret::SecretDist;
 
 extern crate alloc;
 
+/// 평문 검증: 길이 N, 모든 계수 `< t`. 평문은 secret 이므로 **위치에 따라 일찍 끝내지 않는다** (전체를 훑어
+/// 결과 하나만 분기).
+pub(crate) fn check_plaintext(m_coeff: &[u64], n: usize, t: u64) -> Result<(), Error> {
+    if m_coeff.len() != n {
+        return Err(Error::Dimension { what: "plaintext", expected: n, got: m_coeff.len() });
+    }
+    if m_coeff.iter().fold(false, |bad, &c| bad | (c >= t)) {
+        return Err(Error::PlaintextRange);
+    }
+    Ok(())
+}
+
 /// Encrypt a plaintext polynomial `m ∈ R_t` (coefficient domain, each coefficient ∈ [0, t)).
+///
+/// 입력이 틀리면 (평문 길이 / 범위, 공개키 모양) panic — `Result` 판은 [`try_encrypt`].
 pub fn encrypt<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &BfvParams,
     pk: &PublicKey,
     m_coeff: &[u64],
 ) -> Ciphertext {
-    assert_eq!(m_coeff.len(), params.n);
-    for &c in m_coeff {
-        assert!(c < params.t, "plaintext coefficient {} ≥ t={}", c, params.t);
-    }
+    try_encrypt(rng, params, pk, m_coeff).unwrap_or_else(|e| panic!("bfv::encrypt: {e}"))
+}
+
+/// [`encrypt`] 의 `Result` 판 (BFV-3): 평문 길이 ≠ N → [`Error::Dimension`], 계수 ≥ t →
+/// [`Error::PlaintextRange`], 공개키 모양·범위 → [`PublicKey::validate`] 의 오류. 오류면 RNG 를 쓰지 않는다.
+pub fn try_encrypt<R: RngCore + CryptoRng>(
+    rng: &mut R,
+    params: &BfvParams,
+    pk: &PublicKey,
+    m_coeff: &[u64],
+) -> Result<Ciphertext, Error> {
+    check_plaintext(m_coeff, params.n, params.t)?;
+    pk.validate(params)?;
 
     let n = params.n;
     let modulus = &params.modulus;
@@ -60,7 +84,7 @@ pub fn encrypt<R: RngCore + CryptoRng>(
         c1_ntt[i] = modulus.add(au, e2_ntt[i]);
     }
 
-    Ciphertext { components_ntt: vec![c0_ntt, c1_ntt] }
+    Ok(Ciphertext { components_ntt: vec![c0_ntt, c1_ntt] })
 }
 
 #[cfg(test)]

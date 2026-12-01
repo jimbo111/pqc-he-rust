@@ -10,7 +10,7 @@ use lattice_math::rns_poly::RnsPoly;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsSecretKey;
 use super::params::RnsBfvParams;
-use crate::error::ParamError;
+use crate::error::{Error, ParamError};
 
 extern crate alloc;
 
@@ -56,18 +56,40 @@ pub fn try_next_level_params(params: &RnsBfvParams) -> Result<RnsBfvParams, Para
 /// 연산량: 제거되는 prime 의 residue 만 INTT 1 회, 남는 prime 마다 r 의 NTT 1 회 —
 /// 뺄셈과 `q_ℓ^{-1}` 곱은 NTT 도메인에서 (선형이므로 동일). SEAL 의
 /// `divide_and_round_q_last_ntt_inplace` 와 같은 구조. 남는 prime 의 ψ 가 `from`/`to` 에서
-/// 같아야 하므로 (`next_level_params` 가 보장) assert 한다.
+/// 같아야 하므로 (`next_level_params` 가 보장) 확인한다.
+///
+/// `from` / `to` 가 이웃 level 이 아니거나 암호문이 검증을 통과하지 못하면 panic — `Result` 판은
+/// [`try_mod_switch`].
 pub fn mod_switch(
     from: &RnsBfvParams,
     to: &RnsBfvParams,
     ct: &RnsCiphertext,
 ) -> RnsCiphertext {
+    try_mod_switch(from, to, ct).unwrap_or_else(|e| panic!("rns_bfv::mod_switch: {e}"))
+}
+
+/// [`mod_switch`] 의 `Result` 판 (BFV-3): `to` 가 `from` 의 바로 아래 level (소수 하나 적고, 남는 소수와 ψ 가
+/// 같고, N 과 special prime 이 같음) 이 아니면 [`Error::ParamsMismatch`], 암호문은 `from` 기준 [`RnsCiphertext::validate`].
+pub fn try_mod_switch(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext) -> Result<RnsCiphertext, Error> {
     let k = from.k();
-    assert_eq!(ct.k(), k);
-    assert_eq!(to.k() + 1, k, "mod_switch drops exactly one prime");
-    assert_eq!(to.n, from.n);
-    assert_eq!(&from.basis.primes[..k - 1], &to.basis.primes[..], "to must keep from's first k−1 primes");
-    assert_eq!(&from.psis[..k - 1], &to.psis[..], "NTT roots must match across levels");
+    if to.k() + 1 != k {
+        return Err(Error::ParamsMismatch("mod_switch drops exactly one prime"));
+    }
+    if to.n != from.n {
+        return Err(Error::ParamsMismatch("mod_switch levels must share N"));
+    }
+    if from.basis.primes[..k - 1] != to.basis.primes[..] {
+        return Err(Error::ParamsMismatch("to must keep from's first k−1 primes"));
+    }
+    if from.psis[..k - 1] != to.psis[..] {
+        return Err(Error::ParamsMismatch("NTT roots must match across levels"));
+    }
+    // 암호문 자체는 special prime 과 무관하지만, P 가 다른 params 는 "같은 체인의 아래 level" 이 아니다 —
+    // 상위 level 의 평가 키가 그 params 에서 동작하지 않는다 (fuzz `bfv_ct_malformed` 가 찾은 느슨함).
+    if from.special_prime() != to.special_prime() {
+        return Err(Error::ParamsMismatch("mod_switch levels must share the special prime"));
+    }
+    ct.validate(from)?;
 
     let q_l = from.basis.primes[k - 1];
     let half = q_l / 2;
@@ -99,7 +121,7 @@ pub fn mod_switch(
             RnsPoly { residues }
         })
         .collect();
-    RnsCiphertext { components }
+    Ok(RnsCiphertext { components })
 }
 
 /// Switch secret key correspondingly — drop residues for the dropped prime.

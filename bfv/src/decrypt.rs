@@ -6,6 +6,7 @@ use lattice_math::rns_poly::RnsPoly;
 use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
+use crate::error::Error;
 use crate::keygen::SecretKey;
 use crate::params::BfvParams;
 
@@ -14,8 +15,9 @@ extern crate alloc;
 /// 암호문의 phase `m̃ = Σ ct[i] · s^i mod q` (coefficient domain). `decrypt` 와 noise budget 이 공유.
 ///
 /// 결과는 `Δ·m + noise` 를 담으므로 secret — `Zeroizing` 으로 반환.
+///
+/// 호출 전에 `ct.validate(params)` 와 `sk.check_shape(params)` 가 통과해야 한다 (`try_*` 가 보장).
 fn phase(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Zeroizing<Vec<u64>> {
-    assert_eq!(ct.n(), params.n);
     let modulus = &params.modulus;
 
     // Σ ct[i] · s^i  in NTT domain. s^i 사본과 누적값 (= Δm + noise) 은 secret → drop 시 zeroize.
@@ -50,11 +52,24 @@ fn phase(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Zeroizing<Vec<u
 /// 이전 식 `⌊(t·m̃ + ⌊q/2⌋)/q⌋ mod t` 와 bit-exact — 단 `[t·m̃]_q` 가 반올림 경계 `±q/2` 의 `≈ 2^-52·q` 이내
 /// (q ≥ 2^52 일 때만 가능, noise budget 0 인 지점) 이면 f64 보정이 다른 대표값을 골라 그 계수가 ±1 달라질 수 있다
 /// ([`crate::rns_bfv::hps`] 모듈 doc — RNS decrypt 와 같은 성질, 테스트 `hps_decrypt_matches_u128_reference`).
+///
+/// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_decrypt`].
 pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> {
+    try_decrypt(params, sk, ct).unwrap_or_else(|e| panic!("bfv::decrypt: {e}"))
+}
+
+/// [`decrypt`] 의 `Result` 판 (BFV-3) — 암호문은 [`Ciphertext::validate`], 비밀키는 길이를 검사한다.
+/// 성분 0 개 / 길이가 다른 성분 / residue ≥ q 는 이전에 index panic 이거나 (release) 조용히 틀린 값이었다.
+///
+/// ⚠️ `Ok` 는 "모양이 맞다" 는 뜻일 뿐이다. 신뢰할 수 없는 암호문의 복호 결과를 밖으로 돌려주면 안 된다는
+/// 점은 그대로다 (crate doc 의 보안 모델).
+pub fn try_decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Result<Vec<u64>, Error> {
+    ct.validate(params)?;
+    sk.check_shape(params)?;
     let mut m_tilde = phase(params, sk, ct);
     // phase (= Δ·m + noise) 는 secret → RnsPoly 로 옮긴 뒤에도 drop 시 zeroize.
     let phase_rns = Zeroizing::new(RnsPoly::from_residues(alloc::vec![core::mem::take(&mut *m_tilde)]));
-    params.hps.decrypt_scale(&phase_rns)
+    Ok(params.hps.decrypt_scale(&phase_rns))
 }
 
 /// **Invariant noise budget** (bits) — SEAL `Decryptor::invariant_noise_budget` 와 같은 정의.
@@ -71,7 +86,16 @@ pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> 
 /// "budget ≥ B" 로 보인다** — 작은 q 에서는 흔하다 (q = 17, t = 8 은 fresh 부터 budget 1 인데 복호가 틀림).
 /// 즉 budget 은 정상 회로의 여유를 재는 진단값이지, 임의 암호문의 정확성 증명이 아니다. 곱셈마다 대략
 /// `log2(t·N·‖s‖)` 비트씩 소모 — `dir/noise-notes.md` 참조 (REVIEW R-20).
+///
+/// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_invariant_noise_budget`].
 pub fn invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> u32 {
+    try_invariant_noise_budget(params, sk, ct).unwrap_or_else(|e| panic!("bfv::invariant_noise_budget: {e}"))
+}
+
+/// [`invariant_noise_budget`] 의 `Result` 판 (BFV-3).
+pub fn try_invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Result<u32, Error> {
+    ct.validate(params)?;
+    sk.check_shape(params)?;
     let m_tilde = phase(params, sk, ct);
     let q = params.q as u128;
     let t = params.t as u128;
@@ -83,7 +107,7 @@ pub fn invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertex
         })
         .max()
         .unwrap_or(0);
-    budget_bits(q, norm)
+    Ok(budget_bits(q, norm))
 }
 
 /// `bits(q) − bits(norm) − 1`, 0 이하는 0. RNS 판과 공유.

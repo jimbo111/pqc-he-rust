@@ -8,6 +8,7 @@ use lattice_math::sampler::{sample_cbd_poly, sample_uniform_poly, signed_to_mod}
 use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::error::{check_rows, Error};
 use crate::params::BfvParams;
 
 extern crate alloc;
@@ -36,6 +37,26 @@ pub struct PublicKey {
     pub b_ntt: Vec<u64>,
     /// a = uniform random (NTT domain).
     pub a_ntt: Vec<u64>,
+}
+
+impl PublicKey {
+    /// 모양·범위 검증 (BFV-3): `b`, `a` 둘 다 길이 N, residue `< q`.
+    pub fn validate(&self, params: &BfvParams) -> Result<(), Error> {
+        check_rows("public key b", core::slice::from_ref(&self.b_ntt), &[params.q], params.n)?;
+        check_rows("public key a", core::slice::from_ref(&self.a_ntt), &[params.q], params.n)
+    }
+}
+
+impl SecretKey {
+    /// 이 params 로 만든 키인지 — **길이만** 본다 (값은 secret 이라 분기하지 않는다).
+    pub(crate) fn check_shape(&self, params: &BfvParams) -> Result<(), Error> {
+        for len in [self.s_coeff.len(), self.s_ntt.len()] {
+            if len != params.n {
+                return Err(Error::Dimension { what: "secret key", expected: params.n, got: len });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// BFV keygen. Returns `(sk, pk)`.

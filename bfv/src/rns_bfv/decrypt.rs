@@ -7,13 +7,17 @@ use zeroize::Zeroizing;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsSecretKey;
 use super::params::RnsBfvParams;
+use crate::error::Error;
 
 extern crate alloc;
 
 /// phase `m̃ = Σ ct[i] · s^i mod Q` (coefficient domain, RNS). secret → `Zeroizing`.
-fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Zeroizing<RnsPoly> {
-    assert_eq!(ct.n(), params.n);
-    assert_eq!(ct.k(), params.k());
+///
+/// 암호문 ([`RnsCiphertext::validate`]) 과 비밀키의 level (`sk.k() == params.k()`) 을 먼저 검사한다 — 성분 0 개,
+/// 길이가 다른 행, 소수 개수 불일치, 다른 level 의 sk 는 이전엔 index / assert panic 이었다 (BFV-3).
+fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Result<Zeroizing<RnsPoly>, Error> {
+    ct.validate(params)?;
+    sk.check_shape(params)?;
 
     let basis = &params.basis;
 
@@ -34,13 +38,13 @@ fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Ze
     // INTT → coefficient domain per prime.
     let mut m_tilde_rns = acc_ntt;
     m_tilde_rns.ntt_inverse_assign(&params.ntt_tables);
-    m_tilde_rns
+    Ok(m_tilde_rns)
 }
 
 /// phase 를 CRT 로 u128 lift — 테스트 (lifted 공식과의 대조) 전용. Q < 2^127.
 #[cfg(test)]
 fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Zeroizing<Vec<u128>> {
-    Zeroizing::new(phase_rns(params, sk, ct).to_lifted_u128(&params.basis))
+    Zeroizing::new(phase_rns(params, sk, ct).expect("valid test input").to_lifted_u128(&params.basis))
 }
 
 /// Decrypt `ct` using `sk`. Output: plaintext coefficients ∈ [0, t).
@@ -48,9 +52,19 @@ fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) ->
 /// **RNS-native** (REVIEW R-29): `round(t·m̃/Q) ≡ −[t·m̃]_Q · Q⁻¹ (mod t)` — centered `[t·m̃]_Q` 의
 /// mod t 를 HPS exact base extension (Q → {t}) 으로 구한다. u128 CRT lift 와 `(t+1)·Q < 2^128`
 /// 제약이 없다 ([`super::hps`]).
+///
+/// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_decrypt`].
 pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Vec<u64> {
-    let phase = phase_rns(params, sk, ct);
-    params.hps.decrypt_scale(&phase)
+    try_decrypt(params, sk, ct).unwrap_or_else(|e| panic!("rns_bfv::decrypt: {e}"))
+}
+
+/// [`decrypt`] 의 `Result` 판 (BFV-3) — 암호문 [`RnsCiphertext::validate`] + 비밀키 level 검사.
+///
+/// ⚠️ `Ok` 는 "모양이 맞다" 는 뜻일 뿐이다. 신뢰할 수 없는 암호문의 복호 결과 (또는 성공 여부) 를 밖으로
+/// 돌려주면 안 된다는 점은 그대로다 (crate doc 의 보안 모델 — BFV 는 IND-CPA 뿐).
+pub fn try_decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Result<Vec<u64>, Error> {
+    let phase = phase_rns(params, sk, ct)?;
+    Ok(params.hps.decrypt_scale(&phase))
 }
 
 /// RNS 판 invariant noise budget (bits) — 정의는 [`crate::decrypt::invariant_noise_budget`] 와 같음
@@ -65,8 +79,19 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
 /// **Q 크기 제한 없음** (2026-11-10): `t·m̃ mod q_i` 를 RNS 로 만든 뒤 계수마다 Garner mixed-radix 로 정확히
 /// 재구성 ([`lattice_math::rns::RnsBasis::centered_abs_bits`]). 이전 u128 lift 판은 `(t+1)·Q < 2^128` 이 필요해
 /// n = 8192 급 Q (≈ 2^218) 에서 쓸 수 없었다. f64 는 잡음이 작을 때 상쇄 오차로 정밀도가 모자라 쓰지 않는다.
+///
+/// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_invariant_noise_budget`].
 pub fn invariant_noise_budget(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> u32 {
-    let phase = phase_rns(params, sk, ct);
+    try_invariant_noise_budget(params, sk, ct).unwrap_or_else(|e| panic!("rns_bfv::invariant_noise_budget: {e}"))
+}
+
+/// [`invariant_noise_budget`] 의 `Result` 판 (BFV-3).
+pub fn try_invariant_noise_budget(
+    params: &RnsBfvParams,
+    sk: &RnsSecretKey,
+    ct: &RnsCiphertext,
+) -> Result<u32, Error> {
+    let phase = phase_rns(params, sk, ct)?;
     let basis = &params.basis;
     let k = basis.primes.len();
     let t_mod_q: Vec<u64> = basis.moduli.iter().map(|m| params.t % m.q).collect();
@@ -78,7 +103,7 @@ pub fn invariant_noise_budget(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &Rns
         }
         max_bits = max_bits.max(basis.centered_abs_bits(&residues));
     }
-    basis.q_bits().saturating_sub(max_bits).saturating_sub(1)
+    Ok(basis.q_bits().saturating_sub(max_bits).saturating_sub(1))
 }
 
 #[cfg(test)]

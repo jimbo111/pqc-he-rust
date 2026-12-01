@@ -15,34 +15,107 @@ use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
+use crate::error::{check_rows, Error};
 use crate::keygen::SecretKey;
 use crate::params::BfvParams;
 
 extern crate alloc;
 
 /// Relin key — `k` gadget components, each `(b_ntt, a_ntt)`.
-#[derive(Clone, Debug)]
+///
+/// 필드는 비공개 (BFV-3): 이전엔 `base_bits` / `k` 가 `pub` 이라 `relinearize` 가 검증 없이 믿었다
+/// (`base_bits = 64` → shift overflow, `k > keys.len()` → index panic). 만드는 길은 [`keygen_relin`] 과, 외부에서
+/// 받은 키를 검증하는 [`RelinKey::try_from_parts`] 둘뿐이다. `Debug` 는 모양만 출력한다.
+#[derive(Clone)]
 pub struct RelinKey {
     /// `(b_i, a_i)` for i ∈ [0, k).
-    pub keys: Vec<(Vec<u64>, Vec<u64>)>,
+    keys: Vec<(Vec<u64>, Vec<u64>)>,
     /// `T = 2^base_bits` — decomposition base.
-    pub base_bits: u32,
-    /// Number of gadget digits k = ceil(log_T(q)).
-    pub k: usize,
+    base_bits: u32,
 }
 
-/// Generate a relin key from `sk`.
+impl core::fmt::Debug for RelinKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RelinKey")
+            .field("base_bits", &self.base_bits)
+            .field("k", &self.keys.len())
+            .field("n", &self.keys.first().map_or(0, |(b, _)| b.len()))
+            .finish()
+    }
+}
+
+impl RelinKey {
+    /// gadget digit 수 `k = ⌈bits(q) / base_bits⌉`.
+    fn digits(params: &BfvParams, base_bits: u32) -> usize {
+        let q_bits = 64 - params.q.leading_zeros();
+        (q_bits as usize).div_ceil(base_bits as usize)
+    }
+
+    /// 외부에서 받은 성분으로 생성 — [`Self::validate`] 를 통과해야 한다.
+    pub fn try_from_parts(params: &BfvParams, base_bits: u32, keys: Vec<(Vec<u64>, Vec<u64>)>) -> Result<Self, Error> {
+        let rk = Self { keys, base_bits };
+        rk.validate(params)?;
+        Ok(rk)
+    }
+
+    /// 검증 (BFV-3): `base_bits ∈ 1..=32`, 성분 수 = `⌈bits(q) / base_bits⌉` (digit 이 q 전체를 덮고 shift 가
+    /// 64 bit 를 넘지 않음), 각 `(b_i, a_i)` 길이 N, residue `< q`.
+    pub fn validate(&self, params: &BfvParams) -> Result<(), Error> {
+        if !(1..=32).contains(&self.base_bits) {
+            return Err(Error::KeyMismatch("relin base_bits must be in 1..=32"));
+        }
+        let k = Self::digits(params, self.base_bits);
+        if self.keys.len() != k {
+            return Err(Error::Dimension { what: "relin key digits", expected: k, got: self.keys.len() });
+        }
+        for (b, a) in &self.keys {
+            check_rows("relin key b", core::slice::from_ref(b), &[params.q], params.n)?;
+            check_rows("relin key a", core::slice::from_ref(a), &[params.q], params.n)?;
+        }
+        Ok(())
+    }
+
+    /// `(b_i, a_i)` (NTT 도메인), i ∈ [0, k).
+    pub fn keys(&self) -> &[(Vec<u64>, Vec<u64>)] {
+        &self.keys
+    }
+
+    /// decomposition base `T = 2^base_bits`.
+    pub fn base_bits(&self) -> u32 {
+        self.base_bits
+    }
+
+    /// gadget digit 수 k.
+    pub fn k(&self) -> usize {
+        self.keys.len()
+    }
+}
+
+/// Generate a relin key from `sk`. `base_bits ∉ 1..=32` 이거나 `sk` 가 다른 params 의 것이면 panic —
+/// `Result` 판은 [`try_keygen_relin`].
 pub fn keygen_relin<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &BfvParams,
     sk: &SecretKey,
     base_bits: u32,
 ) -> RelinKey {
-    assert!((1..=32).contains(&base_bits));
+    try_keygen_relin(rng, params, sk, base_bits).unwrap_or_else(|e| panic!("bfv::keygen_relin: {e}"))
+}
+
+/// [`keygen_relin`] 의 `Result` 판.
+pub fn try_keygen_relin<R: RngCore + CryptoRng>(
+    rng: &mut R,
+    params: &BfvParams,
+    sk: &SecretKey,
+    base_bits: u32,
+) -> Result<RelinKey, Error> {
+    if !(1..=32).contains(&base_bits) {
+        return Err(Error::KeyMismatch("relin base_bits must be in 1..=32"));
+    }
+    sk.check_shape(params)?;
     let n = params.n;
     let m = &params.modulus;
-    let q_bits = 64 - params.q.leading_zeros();
-    let k = (q_bits as usize).div_ceil(base_bits as usize);
+    let k = RelinKey::digits(params, base_bits);
 
     // s² in NTT domain.
     let s2_ntt: Zeroizing<Vec<u64>> = Zeroizing::new(sk.s_ntt.iter().map(|&s| m.mul(s, s)).collect());
@@ -67,12 +140,20 @@ pub fn keygen_relin<R: RngCore + CryptoRng>(
         }
         keys.push((b_ntt, a_ntt));
     }
-    RelinKey { keys, base_bits, k }
+    Ok(RelinKey { keys, base_bits })
 }
 
-/// Relinearize a 3-component ciphertext to 2-component.
+/// Relinearize a 3-component ciphertext to 2-component. 입력이 3 성분이 아니거나 암호문 / 키가 검증을
+/// 통과하지 못하면 panic — `Result` 판은 [`try_relinearize`].
 pub fn relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Ciphertext {
-    assert_eq!(ct.dim(), 3, "relinearize expects 3-component input");
+    try_relinearize(params, ct, rk).unwrap_or_else(|e| panic!("bfv::relinearize: {e}"))
+}
+
+/// [`relinearize`] 의 `Result` 판 (BFV-3): 암호문은 정확히 3 성분 + [`Ciphertext::validate`], 키는
+/// [`RelinKey::validate`] (다른 params 로 만든 키도 여기서 걸린다).
+pub fn try_relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Result<Ciphertext, Error> {
+    ct.validate_dim(params, 3)?;
+    rk.validate(params)?;
     let n = params.n;
     let m = &params.modulus;
 
@@ -85,7 +166,7 @@ pub fn relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Cipher
     let mut new_c0 = ct.components_ntt[0].clone();
     let mut new_c1 = ct.components_ntt[1].clone();
 
-    for i in 0..rk.k {
+    for i in 0..rk.k() {
         let shift = (i as u32) * rk.base_bits;
         // Extract i-th digit of each coefficient.
         let mut digit_coeff = vec![0u64; n];
@@ -104,7 +185,7 @@ pub fn relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Cipher
         }
     }
 
-    Ciphertext { components_ntt: vec![new_c0, new_c1] }
+    Ok(Ciphertext { components_ntt: vec![new_c0, new_c1] })
 }
 
 #[cfg(test)]
