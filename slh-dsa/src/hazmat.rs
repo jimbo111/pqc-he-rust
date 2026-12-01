@@ -281,6 +281,11 @@ where
     H: HashFns,
     P: SlhParam,
 {
+    // 공격자가 고르는 값 중 싼 검사 (길이) 를 먼저 — 틀린 길이의 서명에 메시지 전체를 복사하지 않는다
+    // (audit SLH-7a). 길이는 공개 정보라 조기 반환이 누설하는 것은 없다.
+    if sig.len() != P::sig_bytes() {
+        return false;
+    }
     match external_message(msg, ctx) {
         Some(m_prime) => slh_verify_internal::<H, P>(&m_prime, sig, pk_seed, pk_root),
         None => false,

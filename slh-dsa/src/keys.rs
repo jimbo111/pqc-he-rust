@@ -52,6 +52,9 @@ pub enum Error {
     /// 서명 검증 실패 ([`VerifyingKey::verify_strict`]) — 서명 / 메시지 / context / 키 중 무엇이 틀렸는지는
     /// 구분하지 않는다.
     InvalidSignature,
+    /// RNG 가 난수를 내지 못했다 ([`SigningKey::try_generate`] / [`SigningKey::try_sign`]).
+    /// 키 / 서명은 만들어지지 않았다.
+    Rng,
 }
 
 impl fmt::Display for Error {
@@ -61,6 +64,7 @@ impl fmt::Display for Error {
             Error::InvalidLength => "SLH-DSA key, seed or randomness has the wrong length",
             Error::FaultDetected => "SLH-DSA signature failed self-verification (possible fault); discarded",
             Error::InvalidSignature => "SLH-DSA signature verification failed",
+            Error::Rng => "random number generator failed; no SLH-DSA key or signature was produced",
         })
     }
 }
@@ -98,6 +102,16 @@ impl<P: SlhParam> SigningKey<P> {
         Self::from_seeds(sk_seed, sk_prf, pk_seed).expect("seed lengths are N by construction")
     }
 
+    /// [`Self::generate`] 의 fallible 판 — RNG 실패 (`try_fill_bytes` 의 `Err`: OS entropy 고갈, HSM 오류 등)
+    /// 를 panic 대신 [`Error::Rng`] 로 돌려준다 (audit SLH-7b). RNG 가 성공하면 `generate` 와 같은 키.
+    pub fn try_generate<R: RngCore + CryptoRng>(rng: &mut R) -> Result<Self, Error> {
+        let mut seeds = Zeroizing::new(vec![0u8; 3 * P::N]);
+        rng.try_fill_bytes(&mut seeds).map_err(|_| Error::Rng)?;
+        let (sk_seed, rest) = seeds.split_at(P::N);
+        let (sk_prf, pk_seed) = rest.split_at(P::N);
+        Self::from_seeds(sk_seed, sk_prf, pk_seed)
+    }
+
     /// 직렬화된 SK (4N bytes) 로부터. 길이만 검사한다 — `PK.root` 가 시드와 일치하는지는 재계산하지
     /// 않는다 (keygen 비용). 불일치하면 서명이 verify-before-release 에서 [`Error::FaultDetected`] 가 된다.
     pub fn from_bytes(sk: &[u8]) -> Result<Self, Error> {
@@ -126,6 +140,14 @@ impl<P: SlhParam> SigningKey<P> {
     pub fn sign<R: RngCore + CryptoRng>(&self, rng: &mut R, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>, Error> {
         let mut opt_rand = Zeroizing::new(vec![0u8; P::N]);
         rng.fill_bytes(&mut opt_rand);
+        self.sign_with_randomness(msg, ctx, &opt_rand)
+    }
+
+    /// [`Self::sign`] 의 fallible 판 — RNG 실패를 panic 대신 [`Error::Rng`] 로 (audit SLH-7b).
+    /// deterministic 으로 **조용히 대체하지 않는다**: hedged 를 요청했는데 난수가 없으면 오류다.
+    pub fn try_sign<R: RngCore + CryptoRng>(&self, rng: &mut R, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut opt_rand = Zeroizing::new(vec![0u8; P::N]);
+        rng.try_fill_bytes(&mut opt_rand).map_err(|_| Error::Rng)?;
         self.sign_with_randomness(msg, ctx, &opt_rand)
     }
 
@@ -225,6 +247,10 @@ impl<P: SlhParam> VerifyingKey<P> {
     /// ```
     #[must_use = "a discarded verification result means the signature was never checked"]
     pub fn verify(&self, msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+        // 서명 길이를 먼저 — 틀린 길이에 `M'` (메시지 전체 사본) 을 만들지 않는다 (audit SLH-7a).
+        if sig.len() != P::sig_bytes() {
+            return false;
+        }
         match external_message(msg, ctx) {
             Some(m_prime) => {
                 slh_verify_internal::<P::Hash, P>(&m_prime, sig, &self.bytes[..P::N], &self.bytes[P::N..])
@@ -366,6 +392,51 @@ mod tests {
             assert_eq!(vk.verify_strict(msg, ctx, s), Err(Error::InvalidSignature));
         }
         assert_eq!(format!("{}", Error::InvalidSignature), "SLH-DSA signature verification failed");
+    }
+
+    /// `try_fill_bytes` 가 실패하는 RNG (`fill_bytes` 는 panic — rand_core 관례).
+    struct BrokenRng;
+    impl RngCore for BrokenRng {
+        fn next_u32(&mut self) -> u32 {
+            panic!("broken rng")
+        }
+        fn next_u64(&mut self) -> u64 {
+            panic!("broken rng")
+        }
+        fn fill_bytes(&mut self, _: &mut [u8]) {
+            panic!("broken rng")
+        }
+        fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), rand_core::Error> {
+            Err(core::num::NonZeroU32::new(rand_core::Error::CUSTOM_START).unwrap().into())
+        }
+    }
+    impl CryptoRng for BrokenRng {}
+
+    #[test]
+    fn try_generate_and_try_sign_report_rng_failure_and_match_infallible_versions() {
+        assert_eq!(SigningKey::<P>::try_generate(&mut BrokenRng).err(), Some(Error::Rng));
+        let sk = key();
+        assert_eq!(sk.try_sign(&mut BrokenRng, b"m", b""), Err(Error::Rng));
+        // 정상 RNG: 같은 seed 면 infallible 판과 같은 키 / 서명.
+        let (mut a, mut b) = (ChaCha20Rng::from_seed([9; 32]), ChaCha20Rng::from_seed([9; 32]));
+        let (k1, k2) = (SigningKey::<P>::generate(&mut a), SigningKey::<P>::try_generate(&mut b).unwrap());
+        assert_eq!(k1.to_bytes(), k2.to_bytes());
+        assert_eq!(k1.sign(&mut a, b"m", b"c").unwrap(), k2.try_sign(&mut b, b"m", b"c").unwrap());
+    }
+
+    #[test]
+    fn wrong_length_signature_is_rejected_before_anything_else() {
+        let sk = key();
+        let vk = sk.verifying_key();
+        let sig = sk.sign_deterministic(b"m", b"").unwrap();
+        assert!(vk.verify(b"m", b"", &sig));
+        let mut long = sig.clone();
+        long.push(0);
+        for s in [&sig[..sig.len() - 1], &long[..], &[][..]] {
+            assert!(!vk.verify(b"m", b"", s));
+            let (pk_seed, pk_root) = vk.as_bytes().split_at(16);
+            assert!(!crate::hazmat::slh_verify::<<P as SlhParam>::Hash, P>(b"m", b"", s, pk_seed, pk_root));
+        }
     }
 
     #[test]
