@@ -43,7 +43,7 @@ fn wide_params() -> RnsBfvParams {
 }
 
 fn plaintext(seed: u64) -> Vec<u64> {
-    (0..N as u64).map(|i| (i.wrapping_mul(7919) ^ seed) % T).collect()
+    common::plaintext(N, T, seed)
 }
 
 /// BFV-1 회귀: `security_level()` 은 data level 이 아니라 **eval key 가 사는 Q·P** 로 판정한다.
@@ -86,7 +86,9 @@ fn encrypt_decrypt_and_add_at_seal_scale() {
     let c1 = encrypt(&mut rng, &p, &pk, &m1);
     let c2 = encrypt(&mut rng, &p, &pk, &m2);
     assert_eq!(decrypt(&p, &sk, &c1), m1);
-    assert!(invariant_noise_budget(&p, &sk, &c1) > 60, "fresh budget at Q≈2^109");
+    let fresh = invariant_noise_budget(&p, &sk, &c1);
+    eprintln!("n=4096 109-bit data: fresh budget {fresh}");
+    assert!(fresh > 60, "fresh budget at Q≈2^109 = {fresh}");
 
     let sum: Vec<u64> = m1.iter().zip(&m2).map(|(a, b)| (a + b) % T).collect();
     assert_eq!(decrypt(&p, &sk, &hom_add(&p, &c1, &c2)), sum);
@@ -114,6 +116,7 @@ fn mod_switch_chain_at_seal_scale() {
         invariant_noise_budget(&mid, &sk_mid, &c_mid),
         invariant_noise_budget(&low, &sk_low, &c_low),
     ];
+    eprintln!("mod switch chain (3 → 2 → 1 prime) budgets: {b:?}");
     assert!(b[0] > b[1] && b[1] > b[2] && b[2] > 0, "budgets {b:?}");
     assert!((25..=40).contains(&(b[0] - b[1])), "drop per prime {b:?}");
 }
@@ -131,6 +134,7 @@ fn hps_hom_mul_at_seal_scale() {
     assert_eq!(decrypt(&p, &sk, &prod), negacyclic_mul_mod_t(&m1, &m2, T));
     // fresh ≈ 79 bit, t = 2^16 에서 곱셈 1 회 ≈ log2(t·N·‖s‖) ≈ 16 + 12 + 12 → 약 40 bit 남아야 한다.
     let budget = invariant_noise_budget(&p, &sk, &prod);
+    eprintln!("n=4096 109-bit data: budget after one HPS mul {budget}");
     assert!((25..=60).contains(&budget), "budget after one mul = {budget}");
 }
 
@@ -200,7 +204,7 @@ fn batched_slotwise_multiply_at_seal_scale() {
 fn n8192_depth_beyond_the_old_q_bound() {
     use lattice_math::primes::SEAL_N8192_Q_PRIMES;
     let n = 8192;
-    let p = RnsBfvParams::from_coeff_modulus(n, SEAL_N8192_Q_PRIMES.to_vec(), T, SecretDist::UniformTernary, 21);
+    let p = common::seal_params(n, &SEAL_N8192_Q_PRIMES, T);
     assert!(p.basis().q_total().is_none(), "Q must exceed 2^127");
     assert_eq!((p.k(), p.special_prime()), (4, SEAL_N8192_Q_PRIMES[4]));
     assert_eq!((p.total_modulus_bits(), p.security_level()), (218, Some(128)));

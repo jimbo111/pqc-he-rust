@@ -24,6 +24,8 @@ cc = { workspace = true, optional = true }
 
 [dev-dependencies]
 rand_chacha = { workspace = true }
+# 테스트 helper 전용 (Lcg64 — REF-17). 라이브러리 코드는 의존하지 않는다.
+cross-test-harness = { path = "../cross-test-harness" }
 
 [[test]]
 name = "cross_check_seal"
