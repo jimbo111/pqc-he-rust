@@ -10,12 +10,30 @@
 //!
 //! ADRS 는 22-byte compressed (`Adrs::compressed_22()`).
 //!
-//! CSP 메모: HMAC 의 `K'`/ipad/opad stack 버퍼는 zeroize 한다. 다만 `sha2` 0.10 hasher 의
-//! 내부 state (SK.seed / SK.prf 흡수 후) 는 drop 시 zeroize 를 보장하지 않는다 — 라이브러리 한계.
+//! ## 압축 함수 직접 호출 (audit SLH-1 / PERF-1)
+//!
+//! F / H / T_l / PRF 는 RustCrypto hasher 객체 (`Sha256::clone()` + `update` + `finalize`) 가 아니라
+//! `sha2::compress256` / `compress512` 를 **raw word state** 위에서 직접 부른다:
+//!
+//! - hasher 는 64-byte 블록 버퍼 (`ADRSc ‖ SK.seed`) 와 digest 임시값을 stack 에 남기고 drop 시 지우지
+//!   않는다 — SHA2-128f 서명 직후 호출자 frame 아래에서 `SK.seed` 가 그대로 발견되었다 (stack probe,
+//!   회귀 테스트 `tests/stack_residue.rs`). 여기서는 블록·state 가 우리 소유의 배열이라 secret 이
+//!   들어간 부분을 사용 직후 zeroize 한다.
+//! - F / PRF 의 입력 `ADRSc ‖ M` 은 22 + n ≤ 54 bytes — padding (0x80, 길이 8 bytes) 까지 정확히
+//!   1 block. midstate (`PK.seed ‖ 0^(64−n)` 흡수 후) 위에서 **압축 1 회**, 길이 필드는
+//!   `(64 + 22 + n)·8` bit big-endian 으로 손으로 채운다.
+//! - WOTS+ chain 은 블록을 chain 당 한 번 만들고 step 마다 hash address 4 bytes 와 M 만 덮어쓴다
+//!   ([`HashFns::chain_inplace`]).
+//!
+//! 한계: `compress256` / `compress512` 내부 (SHA-NI 는 레지스터, software fallback 은 message schedule
+//! 배열) 는 우리가 지울 수 없다 — SHA-NI / ARMv8-SHA2 가 없는 CPU 에서는 word 단위로 byte-swap 된
+//! 형태의 블록이 stack 에 남을 수 있다.
 //!
 //! Padding: SHA 압축 함수의 block size 만큼 zero-pad — SHA-256: 64 bytes, SHA-512: 128 bytes.
 
 use alloc::vec::Vec;
+use sha2::digest::generic_array::typenum::{U128, U64};
+use sha2::digest::generic_array::GenericArray;
 use sha2::{Digest, Sha256, Sha512};
 use zeroize::Zeroize;
 
@@ -24,56 +42,205 @@ use crate::adrs::Adrs;
 
 /// FIPS 205 의 SHA-2 변종 — N=16/24/32 generic.
 ///
-/// 내부 분기는 const fn 으로 컴파일 타임 결정.
+/// n = 16 은 전부 SHA-256, n ≥ 24 는 H / T_l / PRF_msg / H_msg 가 SHA-512 (컴파일 타임 분기).
 pub struct Sha2Hash<const N: usize>;
 
 const SHA256_BLOCK: usize = 64;
 const SHA512_BLOCK: usize = 128;
+/// compressed ADRS 길이.
+const ADRSC: usize = 22;
+
+/// SHA-256 / SHA-512 공통 엔진 — raw word state + 블록 버퍼를 우리가 소유해 zeroize 할 수 있게 한다.
+macro_rules! sha2_engine {
+    ($modname:ident, $word:ty, $block:expr, $lenbytes:expr, $blk_ty:ty, $compress:path, $iv:expr) => {
+        mod $modname {
+            use super::*;
+
+            pub(super) type State = [$word; 8];
+            const WORD: usize = core::mem::size_of::<$word>();
+            const BLOCK: usize = $block;
+            /// FIPS 180-4 초기값.
+            pub(super) const IV: State = $iv;
+
+            /// 블록 1 개 압축. `block.len() == BLOCK` (아니면 panic).
+            #[inline(always)]
+            pub(super) fn compress(st: &mut State, block: &[u8]) {
+                $compress(st, core::slice::from_ref(GenericArray::<u8, $blk_ty>::from_slice(block)));
+            }
+
+            /// state word 를 big-endian 으로 `out` 에 (절단 허용 — digest 전체의 임시 사본을 만들지 않는다).
+            #[inline(always)]
+            pub(super) fn write_be(st: &State, out: &mut [u8]) {
+                debug_assert!(out.len() <= 8 * WORD);
+                for (c, w) in out.chunks_mut(WORD).zip(st) {
+                    c.copy_from_slice(&w.to_be_bytes()[..c.len()]);
+                }
+            }
+
+            /// 스트리밍 해시 (FIPS 180-4 padding). drop 시 state 와 블록 버퍼를 zeroize.
+            pub(super) struct Stream {
+                st: State,
+                block: [u8; BLOCK],
+                pos: usize,
+                total: u64,
+            }
+
+            impl Stream {
+                /// `mid` = 이미 `absorbed` bytes (블록 배수) 를 흡수한 state 에서 이어서.
+                pub(super) fn resume(mid: &State, absorbed: u64) -> Self {
+                    debug_assert_eq!(absorbed % BLOCK as u64, 0);
+                    Self { st: *mid, block: [0u8; BLOCK], pos: 0, total: absorbed }
+                }
+
+                pub(super) fn update(&mut self, mut data: &[u8]) {
+                    self.total += data.len() as u64;
+                    if self.pos > 0 {
+                        let take = (BLOCK - self.pos).min(data.len());
+                        self.block[self.pos..self.pos + take].copy_from_slice(&data[..take]);
+                        self.pos += take;
+                        data = &data[take..];
+                        if self.pos < BLOCK {
+                            return;
+                        }
+                        compress(&mut self.st, &self.block);
+                        self.pos = 0;
+                    }
+                    // 온전한 블록은 버퍼로 복사하지 않고 입력에서 바로 압축.
+                    let mut chunks = data.chunks_exact(BLOCK);
+                    for c in &mut chunks {
+                        compress(&mut self.st, c);
+                    }
+                    let rem = chunks.remainder();
+                    self.block[..rem.len()].copy_from_slice(rem);
+                    self.pos = rem.len();
+                }
+
+                /// padding + 마지막 압축, digest 의 앞 `out.len()` bytes 를 기록. 호출 후 재사용 불가.
+                pub(super) fn finish(&mut self, out: &mut [u8]) {
+                    self.block[self.pos] = 0x80;
+                    self.block[self.pos + 1..].fill(0);
+                    if self.pos + 1 > BLOCK - $lenbytes {
+                        compress(&mut self.st, &self.block);
+                        self.block.fill(0);
+                    }
+                    let bits = (self.total as u128) * 8;
+                    self.block[BLOCK - $lenbytes..].copy_from_slice(&bits.to_be_bytes()[16 - $lenbytes..]);
+                    compress(&mut self.st, &self.block);
+                    write_be(&self.st, out);
+                }
+            }
+
+            impl Drop for Stream {
+                fn drop(&mut self) {
+                    self.st.zeroize();
+                    self.block.zeroize();
+                }
+            }
+
+            /// `mid` (블록 1 개 흡수 후) 에서 이어서 `parts` 를 해시, 앞 `out.len()` bytes.
+            pub(super) fn mid_into(mid: &State, parts: &[&[u8]], out: &mut [u8]) {
+                let mut s = Stream::resume(mid, BLOCK as u64);
+                for p in parts {
+                    s.update(p);
+                }
+                s.finish(out);
+            }
+        }
+    };
+}
+
+sha2_engine!(
+    s256, u32, 64, 8, U64, sha2::compress256,
+    [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+);
+sha2_engine!(
+    s512, u64, 128, 16, U128, sha2::compress512,
+    [
+        0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+    ]
+);
 
 /// `PK.seed ‖ 0^(64−n)` / `PK.seed ‖ 0^(128−n)` 를 압축해 둔 SHA-256 / SHA-512 midstate (REVIEW R-28).
+///
+/// raw word state — 공개값 (`PK.seed` 만의 함수) 이라 zeroize 대상이 아니다.
 #[derive(Clone)]
 pub struct Sha2Ctx {
-    s256: Sha256,
-    s512: Sha512,
+    s256: s256::State,
+    s512: s512::State,
 }
 
 impl Sha2Ctx {
     fn new(pk_seed: &[u8]) -> Self {
-        let mut s256 = Sha256::new();
-        s256.update(pk_seed);
-        s256.update(&[0u8; SHA256_BLOCK][..SHA256_BLOCK - pk_seed.len()]);
-        let mut s512 = Sha512::new();
-        s512.update(pk_seed);
-        s512.update(&[0u8; SHA512_BLOCK][..SHA512_BLOCK - pk_seed.len()]);
+        assert!(pk_seed.len() <= SHA256_BLOCK, "PK.seed longer than one SHA-256 block");
+        let mut block = [0u8; SHA512_BLOCK];
+        block[..pk_seed.len()].copy_from_slice(pk_seed);
+        let mut s256 = s256::IV;
+        s256::compress(&mut s256, &block[..SHA256_BLOCK]);
+        let mut s512 = s512::IV;
+        s512::compress(&mut s512, &block);
         Self { s256, s512 }
     }
 }
 
-/// midstate 에서 이어서 SHA-256, n bytes 절단.
-fn sha256_trunc(ctx: &Sha2Ctx, parts: &[&[u8]], n: usize) -> Vec<u8> {
-    let mut h = ctx.s256.clone();
-    for p in parts {
-        h.update(p);
-    }
-    h.finalize()[..n].to_vec()
+/// F / PRF 의 단일 블록 `ADRSc ‖ M ‖ 0x80 ‖ 0… ‖ bitlen` 을 `block` 에 채운다.
+#[inline(always)]
+fn fill_one_block(block: &mut [u8; SHA256_BLOCK], adrs: &Adrs, m: &[u8]) {
+    let n = m.len();
+    // 22 + n + 1 (0x80) ≤ 56 이어야 길이 필드와 겹치지 않는다. FIPS 205 는 n ≤ 32.
+    assert!(n <= 32, "F/PRF input longer than 32 bytes");
+    block[..ADRSC].copy_from_slice(&adrs.compressed_22());
+    block[ADRSC..ADRSC + n].copy_from_slice(m);
+    block[ADRSC + n] = 0x80;
+    block[56..].copy_from_slice(&(((SHA256_BLOCK + ADRSC + n) as u64) * 8).to_be_bytes());
 }
 
-/// F (모든 n 에서 SHA-256) 를 할당 없이 `out` 에.
-fn sha256_f_into(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
-    let mut h = ctx.s256.clone();
-    h.update(adrs.compressed_22());
-    h.update(m_1);
-    let n = out.len();
-    out.copy_from_slice(&h.finalize()[..n]);
+/// F 와 PRF (모든 n 에서 SHA-256): `SHA-256(PK.seed ‖ 0^(64−n) ‖ ADRSc ‖ M)` 의 앞 `out.len()` bytes 를
+/// midstate 위 **압축 1 회**로. `M` 은 secret 일 수 있어 (PRF 의 `SK.seed`, FORS leaf 의 sk) state 와
+/// 블록의 `M` 영역을 지운다 — 나머지 블록 내용 (ADRSc, padding, 길이) 은 공개값.
+#[inline]
+fn sha256_one_block_into(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8], out: &mut [u8]) {
+    let mut block = [0u8; SHA256_BLOCK];
+    fill_one_block(&mut block, adrs, m);
+    let mut st = ctx.s256;
+    s256::compress(&mut st, &block);
+    s256::write_be(&st, out);
+    st.zeroize();
+    block[ADRSC..ADRSC + m.len()].zeroize();
+}
+
+/// WOTS+ chain: `x ← F^steps(x)` (hash address = `start..start+steps`). 블록을 한 번 만들고 step 마다
+/// hash address (ADRSc[18..22]) 와 `M` 만 덮어쓴다 — step 당 압축 1 회, 복사 n bytes.
+/// 중간값은 WOTS+ secret 에서 파생된 값이라 chain 끝에서 **한 번** 지운다 (step 마다 byte 단위로 지우면
+/// 서명이 ~10 % 느려진다 — 실측).
+fn sha256_chain(ctx: &Sha2Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
+    let n = x.len();
+    let mut block = [0u8; SHA256_BLOCK];
+    fill_one_block(&mut block, adrs, x);
+    let mut st = ctx.s256;
+    for j in start..start + steps {
+        block[18..ADRSC].copy_from_slice(&j.to_be_bytes());
+        st = ctx.s256;
+        s256::compress(&mut st, &block);
+        s256::write_be(&st, &mut block[ADRSC..ADRSC + n]);
+    }
+    x.copy_from_slice(&block[ADRSC..ADRSC + n]);
+    st.zeroize();
+    block[ADRSC..ADRSC + n].zeroize();
+}
+
+/// midstate 에서 이어서 SHA-256, n bytes 절단.
+fn sha256_trunc(ctx: &Sha2Ctx, parts: &[&[u8]], n: usize) -> Vec<u8> {
+    let mut out = alloc::vec![0u8; n];
+    s256::mid_into(&ctx.s256, parts, &mut out);
+    out
 }
 
 /// midstate 에서 이어서 SHA-512, n bytes 절단.
 fn sha512_trunc(ctx: &Sha2Ctx, parts: &[&[u8]], n: usize) -> Vec<u8> {
-    let mut h = ctx.s512.clone();
-    for p in parts {
-        h.update(p);
-    }
-    h.finalize()[..n].to_vec()
+    let mut out = alloc::vec![0u8; n];
+    s512::mid_into(&ctx.s512, parts, &mut out);
+    out
 }
 
 /// HMAC-SHA-256, output n bytes 절단.
@@ -173,158 +340,107 @@ fn mgf1_sha512(seed: &[u8], out_len: usize) -> Vec<u8> {
     out
 }
 
-// ===========================================================================
-// N=16 변종 (SHA2-128): F/H/T_l/PRF 모두 SHA-256
-// ===========================================================================
+/// `H_msg` (FIPS 205 §11.2.1): `MGF1-SHA-256(R ‖ PK.seed ‖ SHA-256(R ‖ PK.seed ‖ PK.root ‖ M), m)`.
+fn h_msg_256(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
+    let mut inner = Sha256::new();
+    inner.update(r);
+    inner.update(pk_seed);
+    inner.update(pk_root);
+    inner.update(msg);
+    let inner_h = inner.finalize();
+    let mut seed = Vec::with_capacity(r.len() + pk_seed.len() + inner_h.len());
+    seed.extend_from_slice(r);
+    seed.extend_from_slice(pk_seed);
+    seed.extend_from_slice(&inner_h);
+    mgf1_sha256(&seed, out_bytes)
+}
 
-impl HashFns for Sha2Hash<16> {
-    const N: usize = 16;
-    type Ctx = Sha2Ctx;
-
-    fn ctx(pk_seed: &[u8]) -> Sha2Ctx {
-        Sha2Ctx::new(pk_seed)
-    }
-
-    fn f_into(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
-        sha256_f_into(ctx, adrs, m_1, out);
-    }
-
-    fn f(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha256_trunc(ctx, &[&c, m_1], 16)
-    }
-    fn h(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha256_trunc(ctx, &[&c, m_left, m_right], 16)
-    }
-    fn t_l(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha256_trunc(ctx, &[&c, m], 16)
-    }
-    fn prf(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha256_trunc(ctx, &[&c, sk_seed], 16)
-    }
-    fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {
-        hmac_sha256_trunc(sk_prf, &[opt_rand, msg], 16)
-    }
-    fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
-        // FIPS 205 §11.2.1: H_msg(R, PK.seed, PK.root, M) =
-        //   MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M), m)
-        let mut inner = Sha256::new();
-        inner.update(r);
-        inner.update(pk_seed);
-        inner.update(pk_root);
-        inner.update(msg);
-        let inner_h = inner.finalize();
-        let mut seed = Vec::with_capacity(r.len() + pk_seed.len() + inner_h.len());
-        seed.extend_from_slice(r);
-        seed.extend_from_slice(pk_seed);
-        seed.extend_from_slice(&inner_h);
-        mgf1_sha256(&seed, out_bytes)
-    }
+/// `H_msg` (FIPS 205 §11.2.2) — SHA-512 판.
+fn h_msg_512(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
+    let mut inner = Sha512::new();
+    inner.update(r);
+    inner.update(pk_seed);
+    inner.update(pk_root);
+    inner.update(msg);
+    let inner_h = inner.finalize();
+    let mut seed = Vec::with_capacity(r.len() + pk_seed.len() + inner_h.len());
+    seed.extend_from_slice(r);
+    seed.extend_from_slice(pk_seed);
+    seed.extend_from_slice(&inner_h);
+    mgf1_sha512(&seed, out_bytes)
 }
 
 // ===========================================================================
-// N=24 변종 (SHA2-192): F 만 SHA-256, 나머지 SHA-512
+// N = 16 (SHA2-128): 전부 SHA-256.  N = 24 / 32 (SHA2-192 / 256): F 와 PRF 만 SHA-256, 나머지 SHA-512.
 // ===========================================================================
 
-impl HashFns for Sha2Hash<24> {
-    const N: usize = 24;
+impl<const N: usize> Sha2Hash<N> {
+    /// n ≥ 24 → H / T_l / PRF_msg / H_msg 는 SHA-512 계열 (FIPS 205 §11.2.2).
+    const WIDE: bool = N > 16;
+}
+
+impl<const N: usize> HashFns for Sha2Hash<N> {
+    const N: usize = N;
     type Ctx = Sha2Ctx;
 
     fn ctx(pk_seed: &[u8]) -> Sha2Ctx {
         Sha2Ctx::new(pk_seed)
-    }
-
-    fn f_into(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
-        sha256_f_into(ctx, adrs, m_1, out);
     }
 
     fn f(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
         // F always SHA-256 — even for n≥24 (FIPS 205 §11.2.2).
-        let c = adrs.compressed_22();
-        sha256_trunc(ctx, &[&c, m_1], 24)
-    }
-    fn h(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha512_trunc(ctx, &[&c, m_left, m_right], 24)
-    }
-    fn t_l(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha512_trunc(ctx, &[&c, m], 24)
-    }
-    fn prf(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
-        // PRF always SHA-256 — same as F, regardless of n (FIPS 205 §11.2.2 + slhdsa-c).
-        let c = adrs.compressed_22();
-        sha256_trunc(ctx, &[&c, sk_seed], 24)
-    }
-    fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {
-        hmac_sha512_trunc(sk_prf, &[opt_rand, msg], 24)
-    }
-    fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
-        let mut inner = Sha512::new();
-        inner.update(r);
-        inner.update(pk_seed);
-        inner.update(pk_root);
-        inner.update(msg);
-        let inner_h = inner.finalize();
-        let mut seed = Vec::with_capacity(r.len() + pk_seed.len() + inner_h.len());
-        seed.extend_from_slice(r);
-        seed.extend_from_slice(pk_seed);
-        seed.extend_from_slice(&inner_h);
-        mgf1_sha512(&seed, out_bytes)
-    }
-}
-
-// ===========================================================================
-// N=32 변종 (SHA2-256): F 만 SHA-256, 나머지 SHA-512 — N=24 와 같은 분기
-// ===========================================================================
-
-impl HashFns for Sha2Hash<32> {
-    const N: usize = 32;
-    type Ctx = Sha2Ctx;
-
-    fn ctx(pk_seed: &[u8]) -> Sha2Ctx {
-        Sha2Ctx::new(pk_seed)
+        let mut out = alloc::vec![0u8; N];
+        sha256_one_block_into(ctx, adrs, m_1, &mut out);
+        out
     }
 
     fn f_into(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
-        sha256_f_into(ctx, adrs, m_1, out);
+        sha256_one_block_into(ctx, adrs, m_1, out);
     }
 
-    fn f(ctx: &Sha2Ctx, adrs: &Adrs, m_1: &[u8]) -> Vec<u8> {
-        let c = adrs.compressed_22();
-        sha256_trunc(ctx, &[&c, m_1], 32)
+    fn chain_inplace(ctx: &Sha2Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
+        sha256_chain(ctx, adrs, x, start, steps);
     }
+
     fn h(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
         let c = adrs.compressed_22();
-        sha512_trunc(ctx, &[&c, m_left, m_right], 32)
+        if Self::WIDE {
+            sha512_trunc(ctx, &[&c, m_left, m_right], N)
+        } else {
+            sha256_trunc(ctx, &[&c, m_left, m_right], N)
+        }
     }
+
     fn t_l(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8> {
         let c = adrs.compressed_22();
-        sha512_trunc(ctx, &[&c, m], 32)
+        if Self::WIDE {
+            sha512_trunc(ctx, &[&c, m], N)
+        } else {
+            sha256_trunc(ctx, &[&c, m], N)
+        }
     }
+
     fn prf(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
-        // PRF always SHA-256 — same as F.
-        let c = adrs.compressed_22();
-        sha256_trunc(ctx, &[&c, sk_seed], 32)
+        // PRF always SHA-256 — same as F, regardless of n (FIPS 205 §11.2.2 + slhdsa-c).
+        let mut out = alloc::vec![0u8; N];
+        sha256_one_block_into(ctx, adrs, sk_seed, &mut out);
+        out
     }
+
     fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {
-        hmac_sha512_trunc(sk_prf, &[opt_rand, msg], 32)
+        if Self::WIDE {
+            hmac_sha512_trunc(sk_prf, &[opt_rand, msg], N)
+        } else {
+            hmac_sha256_trunc(sk_prf, &[opt_rand, msg], N)
+        }
     }
+
     fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
-        let mut inner = Sha512::new();
-        inner.update(r);
-        inner.update(pk_seed);
-        inner.update(pk_root);
-        inner.update(msg);
-        let inner_h = inner.finalize();
-        let mut seed = Vec::with_capacity(r.len() + pk_seed.len() + inner_h.len());
-        seed.extend_from_slice(r);
-        seed.extend_from_slice(pk_seed);
-        seed.extend_from_slice(&inner_h);
-        mgf1_sha512(&seed, out_bytes)
+        if Self::WIDE {
+            h_msg_512(r, pk_seed, pk_root, msg, out_bytes)
+        } else {
+            h_msg_256(r, pk_seed, pk_root, msg, out_bytes)
+        }
     }
 }
 
@@ -451,4 +567,90 @@ mod tests {
         assert_eq!(out, expected);
     }
 
+    fn lcg_bytes(seed: &mut u64, len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|_| {
+                *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (*seed >> 56) as u8
+            })
+            .collect()
+    }
+
+    /// 직접 구현한 스트리밍 (padding, 길이 필드, 블록 경계) 이 RustCrypto `Sha256` / `Sha512` 와 byte 단위로
+    /// 같다 — IV 에서 시작, 길이 0..=300 (55/56/64, 111/112/128 경계 포함), 세 조각으로 분할, 절단 출력.
+    #[test]
+    fn stream_matches_rustcrypto_sha2_for_all_lengths() {
+        let mut seed = 0xDEAD_BEEF_0BAD_F00Du64;
+        let data = lcg_bytes(&mut seed, 300);
+        for len in 0..=300usize {
+            let msg = &data[..len];
+            let (a, b) = (len / 3, len - len / 4);
+            let mut s = s256::Stream::resume(&s256::IV, 0);
+            for p in [&msg[..a], &msg[a..b], &msg[b..]] {
+                s.update(p);
+            }
+            let mut out = [0u8; 32];
+            s.finish(&mut out);
+            assert_eq!(out[..], Sha256::digest(msg)[..], "sha256 len {len}");
+
+            let mut s = s512::Stream::resume(&s512::IV, 0);
+            for p in [&msg[..a], &msg[a..b], &msg[b..]] {
+                s.update(p);
+            }
+            let mut out = [0u8; 64];
+            s.finish(&mut out);
+            assert_eq!(out[..], Sha512::digest(msg)[..], "sha512 len {len}");
+            // 절단 출력은 digest 의 prefix.
+            let mut s = s512::Stream::resume(&s512::IV, 0);
+            s.update(msg);
+            let mut t = [0u8; 24];
+            s.finish(&mut t);
+            assert_eq!(t[..], Sha512::digest(msg)[..24]);
+        }
+    }
+
+    /// F / PRF (압축 1 회, 손으로 채운 padding) / H / T_l (midstate 스트리밍) 이 정의식
+    /// `SHA-X(PK.seed ‖ 0^(B−n) ‖ ADRSc ‖ M…)[..n]` 을 RustCrypto hasher 로 통째로 계산한 값과 같다.
+    #[test]
+    fn tweakable_hashes_match_definition_with_rustcrypto_oracle() {
+        fn check<const N: usize>(seed: &mut u64) {
+            let pk_seed = lcg_bytes(seed, N);
+            let ctx = Sha2Hash::<N>::ctx(&pk_seed);
+            let mut adrs = Adrs::new();
+            adrs.0.copy_from_slice(&lcg_bytes(seed, 32));
+            let c = adrs.compressed_22();
+            let (m1, m2) = (lcg_bytes(seed, N), lcg_bytes(seed, N));
+            let long = lcg_bytes(seed, 67 * N);
+            let sha256 = |parts: &[&[u8]]| {
+                let mut h = Sha256::new();
+                h.update(&pk_seed);
+                h.update(&[0u8; 64][..64 - N]);
+                h.update(c);
+                parts.iter().for_each(|p| h.update(p));
+                h.finalize()[..N].to_vec()
+            };
+            let sha512 = |parts: &[&[u8]]| {
+                let mut h = Sha512::new();
+                h.update(&pk_seed);
+                h.update(&[0u8; 128][..128 - N]);
+                h.update(c);
+                parts.iter().for_each(|p| h.update(p));
+                h.finalize()[..N].to_vec()
+            };
+            let wide = |parts: &[&[u8]]| if N > 16 { sha512(parts) } else { sha256(parts) };
+            assert_eq!(Sha2Hash::<N>::f(&ctx, &adrs, &m1), sha256(&[&m1]), "F n={N}");
+            let mut out = [0u8; 32];
+            Sha2Hash::<N>::f_into(&ctx, &adrs, &m1, &mut out[..N]);
+            assert_eq!(out[..N], sha256(&[&m1])[..], "f_into n={N}");
+            assert_eq!(Sha2Hash::<N>::prf(&ctx, &m2, &adrs), sha256(&[&m2]), "PRF n={N}");
+            assert_eq!(Sha2Hash::<N>::h(&ctx, &adrs, &m1, &m2), wide(&[&m1, &m2]), "H n={N}");
+            for l in [1usize, 14, 33, 35, 51, 67] {
+                assert_eq!(Sha2Hash::<N>::t_l(&ctx, &adrs, &long[..l * N]), wide(&[&long[..l * N]]), "T_{l} n={N}");
+            }
+        }
+        let mut seed = 0x0123_4567_89AB_CDEFu64;
+        check::<16>(&mut seed);
+        check::<24>(&mut seed);
+        check::<32>(&mut seed);
+    }
 }

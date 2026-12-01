@@ -69,21 +69,9 @@ pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
 ///
 /// 각 iteration 마다 `adrs.set_hash_address(j)` 로 chain 내 위치 명시.
 pub fn chain<H: HashFns>(x_in: &[u8], i: u32, s: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8> {
-    // 두 stack 버퍼를 번갈아 쓴다 — F 호출당 heap 할당 0 (REVIEW R-28). N ≤ 32.
-    let n = x_in.len();
-    let (mut buf_a, mut buf_b) = ([0u8; 32], [0u8; 32]);
-    buf_a[..n].copy_from_slice(x_in);
-    let (mut cur, mut nxt) = (&mut buf_a, &mut buf_b);
-    let mut work_adrs = *adrs;
-    for j in i..(i + s) {
-        work_adrs.set_hash_address(j);
-        H::f_into(pk_seed, &work_adrs, &cur[..n], &mut nxt[..n]);
-        core::mem::swap(&mut cur, &mut nxt);
-    }
-    let out = cur[..n].to_vec();
-    // 첫 값은 WOTS+ secret element 사본 — 두 버퍼 모두 zeroize.
-    buf_a.zeroize();
-    buf_b.zeroize();
+    // 제자리 chain — F 호출당 heap 할당 0, hash 계열별 fast path ([`HashFns::chain_inplace`]).
+    let mut out = x_in.to_vec();
+    H::chain_inplace(pk_seed, adrs, &mut out, i, s);
     out
 }
 

@@ -41,6 +41,24 @@ pub trait HashFns {
         out.copy_from_slice(&Self::f(ctx, adrs, m_1));
     }
 
+    /// WOTS+ chain (FIPS 205 Alg 5) 을 제자리에서: `x ← F^steps(x)`, step `k` 의 hash address 는
+    /// `start + k`. `adrs` 의 hash address 필드는 무시된다 (step 마다 덮어씀).
+    ///
+    /// 기본 구현은 [`Self::f_into`] 반복. SHA-2 / SHAKE 구현은 입력 블록을 chain 당 한 번만 만들고
+    /// hash address 와 `M` 만 갈아끼우도록 override 한다 (audit PERF-1 / PERF-7).
+    fn chain_inplace(ctx: &Self::Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
+        let n = x.len();
+        let mut tmp = [0u8; 32];
+        let mut a = *adrs;
+        for j in start..start + steps {
+            a.set_hash_address(j);
+            Self::f_into(ctx, &a, x, &mut tmp[..n]);
+            x.copy_from_slice(&tmp[..n]);
+        }
+        // chain 중간값은 WOTS+ secret 에서 파생 — 지운다.
+        zeroize::Zeroize::zeroize(&mut tmp);
+    }
+
     /// `H(PK.seed, ADRS, M_1, M_2)` — tree node (2-input).
     fn h(ctx: &Self::Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8>;
 
@@ -79,6 +97,41 @@ pub const fn h_msg_out_bytes(k: usize, a: usize, h: usize, d: usize) -> usize {
 mod tests {
     use super::*;
     use crate::params::*;
+
+    /// `chain_inplace` (hash 계열별 fast path) 는 `f` 를 hash address 를 바꿔 가며 반복한 것과 같다 —
+    /// 6 hash 인스턴스, 모든 (start, steps) 조합 (start + steps ≤ 15), `adrs` 의 hash address 는 무시.
+    #[test]
+    fn chain_inplace_equals_repeated_f() {
+        fn check<H: HashFns>() {
+            let n = H::N;
+            let pk_seed: Vec<u8> = (0..n as u8).map(|i| i.wrapping_mul(37) ^ 0x5A).collect();
+            let ctx = H::ctx(&pk_seed);
+            let mut adrs = Adrs::new();
+            for (i, b) in adrs.0.iter_mut().enumerate() {
+                *b = (i as u8).wrapping_mul(29) ^ 0xC3;
+            }
+            let x0: Vec<u8> = (0..n as u8).map(|i| i.wrapping_mul(101) ^ 0x17).collect();
+            for start in 0..=15u32 {
+                for steps in 0..=(15 - start) {
+                    let mut want = x0.clone();
+                    let mut a = adrs;
+                    for j in start..start + steps {
+                        a.set_hash_address(j);
+                        want = H::f(&ctx, &a, &want);
+                    }
+                    let mut got = x0.clone();
+                    H::chain_inplace(&ctx, &adrs, &mut got, start, steps);
+                    assert_eq!(got, want, "n={n} start={start} steps={steps}");
+                }
+            }
+        }
+        check::<shake::ShakeHash<16>>();
+        check::<shake::ShakeHash<24>>();
+        check::<shake::ShakeHash<32>>();
+        check::<sha2::Sha2Hash<16>>();
+        check::<sha2::Sha2Hash<24>>();
+        check::<sha2::Sha2Hash<32>>();
+    }
 
     #[test]
     fn h_msg_out_bytes_shake_128f() {
