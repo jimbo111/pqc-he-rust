@@ -20,12 +20,8 @@
 //! `4q < 2^64` 이 필요 → `Modulus::new` 의 q < 2^62 (R-01). 입력은 `[0, q)`, 출력도 `[0, q)` —
 //! 외부 계약은 이전 strict 판과 같다 (bit-exact, 테스트 `lazy_ntt_matches_strict_reference`).
 
-use alloc::vec;
-use alloc::vec::Vec;
 
 use crate::mod_arith::{csub, Modulus};
-
-extern crate alloc;
 
 /// 미리 계산된 NTT 테이블 (한 prime q + 한 N 에 대해).
 #[derive(Clone, Debug)]

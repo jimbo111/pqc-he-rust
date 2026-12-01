@@ -23,8 +23,6 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-extern crate alloc;
-
 pub mod params;
 pub mod adrs;
 pub mod hash;

@@ -17,8 +17,6 @@
 //! 블록에 남지 않는다 (verify-before-release 가 서명을 폐기할 때 `sig.zeroize()` 하나로 충분).
 //! `Vec` 을 반환하는 같은 이름의 함수는 테스트 / KAT 용 얇은 wrapper.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use crate::adrs::{Adrs, AdrsType};
@@ -154,7 +152,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut out = alloc::vec![0u8; P::N];
+    let mut out = vec![0u8; P::N];
     wots_pkgen_into::<H, P>(sk_seed, pk_seed, adrs, &mut out);
     out
 }
@@ -186,7 +184,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut sig = alloc::vec![0u8; P::LEN * P::N];
+    let mut sig = vec![0u8; P::LEN * P::N];
     wots_sign_into::<H, P>(msg, sk_seed, pk_seed, adrs, &mut sig);
     sig
 }
@@ -224,7 +222,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut out = alloc::vec![0u8; P::N];
+    let mut out = vec![0u8; P::N];
     wots_pk_from_sig_into::<H, P>(sig, msg, pk_seed, adrs, &mut out);
     out
 }

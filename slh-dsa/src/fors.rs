@@ -10,8 +10,6 @@
 //!
 //! `*_into` 함수가 본체 (heap 할당 없음, 결과를 호출자 버퍼에 직접) — [`crate::wots`] 모듈 doc 의 버퍼 규율 참조.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use crate::adrs::{Adrs, AdrsType};
@@ -88,7 +86,7 @@ pub fn fors_sk_gen_into<H: HashFns>(sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adr
 
 /// [`fors_sk_gen_into`] 의 `Vec` wrapper — 반환값은 secret, **caller 가 zeroize**.
 pub fn fors_sk_gen<H: HashFns>(sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, idx: u32) -> Vec<u8> {
-    let mut out = alloc::vec![0u8; H::N];
+    let mut out = vec![0u8; H::N];
     fors_sk_gen_into::<H>(sk_seed, pk_seed, adrs, idx, &mut out);
     out
 }
@@ -123,7 +121,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut out = alloc::vec![0u8; P::N];
+    let mut out = vec![0u8; P::N];
     fors_node_into::<H, P>(sk_seed, i, z, pk_seed, adrs, &mut out);
     out
 }
@@ -167,7 +165,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut sig = alloc::vec![0u8; P::K * (P::A + 1) * P::N];
+    let mut sig = vec![0u8; P::K * (P::A + 1) * P::N];
     fors_sign_into::<H, P>(md, sk_seed, pk_seed, adrs, &mut sig);
     sig
 }
@@ -229,7 +227,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut out = alloc::vec![0u8; P::N];
+    let mut out = vec![0u8; P::N];
     fors_pk_from_sig_into::<H, P>(sig_fors, md, pk_seed, adrs, &mut out);
     out
 }

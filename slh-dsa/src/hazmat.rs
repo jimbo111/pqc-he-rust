@@ -30,7 +30,6 @@
 //!   (`wots.rs`, `fors.rs`). RustCrypto hasher 내부 state 는 zeroize 대상 아님.
 //! - FIPS 205 Algorithm 21 (RBG 호출 keygen) 은 [`crate::keys::SigningKey::generate`].
 
-use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
 
 use crate::adrs::{Adrs, AdrsType};
@@ -116,7 +115,7 @@ where
     // bytes 의 사본이 heap 어디에도 남지 않는다 (audit SLH-2, 회귀 테스트 tests/fault_heap_residue.rs).
     let n = P::N;
     let fors_sig_len = P::K * (P::A + 1) * n;
-    let mut sig = alloc::vec![0u8; P::sig_bytes()];
+    let mut sig = vec![0u8; P::sig_bytes()];
     let (r, rest) = sig.split_at_mut(n);
     let (sig_fors, sig_ht) = rest.split_at_mut(fors_sig_len);
 

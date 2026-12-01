@@ -8,7 +8,6 @@
 //!
 //! [`ht_sign_into`] 가 본체 (heap 할당 없음, 최종 서명 버퍼에 직접) — [`crate::wots`] 모듈 doc 의 버퍼 규율 참조.
 
-use alloc::vec::Vec;
 
 use crate::adrs::Adrs;
 use crate::hash::HashFns;
@@ -63,7 +62,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut sig_ht = alloc::vec![0u8; P::D * (P::LEN + P::HP) * P::N];
+    let mut sig_ht = vec![0u8; P::D * (P::LEN + P::HP) * P::N];
     ht_sign_into::<H, P>(msg, sk_seed, pk_seed, idx_tree, idx_leaf, &mut sig_ht);
     sig_ht
 }

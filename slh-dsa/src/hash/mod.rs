@@ -8,7 +8,6 @@
 //! 구현: [`shake::ShakeHash`] (`keccak::f1600` 위 직접 sponge) 와 [`sha2::Sha2Hash`] (`compress256` /
 //! `compress512` 위 직접 구동). 파라미터 셋이 어느 쪽을 쓰는지는 [`crate::params::SlhParam::Hash`] 가 정한다.
 
-use alloc::vec::Vec;
 use crate::adrs::Adrs;
 
 pub mod shake;

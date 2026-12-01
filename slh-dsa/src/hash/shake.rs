@@ -13,7 +13,6 @@
 //! 또는 `x86-64-v3` 로 빌드하고, 플래그를 바꿨으면 서명 시간을 다시 잴 것. (SHA-2 변종은 Keccak 을 쓰지 않는다 —
 //! SHA-NI 는 runtime 감지라 target 플래그와 무관.) 4-way batched Keccak 은 구현하지 않았다 (CONTRIBUTING.md "알려진 gap" 6).
 
-use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use super::HashFns;
@@ -138,7 +137,7 @@ fn shake_chain<const N: usize>(ctx: &[u8; N], adrs: &Adrs, x: &mut [u8], start: 
 
 /// 내부 SHAKE256 호출 — 가변 input parts 를 합쳐 `out_bytes` squeeze.
 fn shake256(out_bytes: usize, parts: &[&[u8]]) -> Vec<u8> {
-    let mut out = alloc::vec![0u8; out_bytes];
+    let mut out = vec![0u8; out_bytes];
     shake256_into(parts, &mut out);
     out
 }
@@ -316,7 +315,7 @@ mod tests {
 
         let h_result = ShakeHash::<16>::h(&ShakeHash::<16>::ctx(&pk), &adrs, &m_left, &m_right);
 
-        let mut concat = alloc::vec::Vec::with_capacity(32);
+        let mut concat = Vec::with_capacity(32);
         concat.extend_from_slice(&m_left);
         concat.extend_from_slice(&m_right);
         let f_result = ShakeHash::<16>::f(&ShakeHash::<16>::ctx(&pk), &adrs, &concat);
@@ -381,7 +380,7 @@ mod tests {
             for p in parts {
                 h.update(p);
             }
-            let mut out = alloc::vec![0u8; out_len];
+            let mut out = vec![0u8; out_len];
             h.finalize_xof().read(&mut out);
             out
         };

@@ -9,7 +9,6 @@
 //!
 //! `*_into` 함수가 본체 (heap 할당 없음, 결과를 호출자 버퍼에 직접) — [`crate::wots`] 모듈 doc 의 버퍼 규율 참조.
 
-use alloc::vec::Vec;
 
 use crate::adrs::{Adrs, AdrsType};
 use crate::hash::HashFns;
@@ -53,7 +52,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut out = alloc::vec![0u8; P::N];
+    let mut out = vec![0u8; P::N];
     xmss_node_into::<H, P>(sk_seed, i, z, pk_seed, adrs, &mut out);
     out
 }
@@ -89,7 +88,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut sig = alloc::vec![0u8; (P::LEN + P::HP) * P::N];
+    let mut sig = vec![0u8; (P::LEN + P::HP) * P::N];
     xmss_sign_into::<H, P>(msg, sk_seed, idx, pk_seed, adrs, &mut sig);
     sig
 }
@@ -146,7 +145,7 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    let mut out = alloc::vec![0u8; P::N];
+    let mut out = vec![0u8; P::N];
     xmss_pk_from_sig_into::<H, P>(idx, sig_xmss, msg, pk_seed, adrs, &mut out);
     out
 }

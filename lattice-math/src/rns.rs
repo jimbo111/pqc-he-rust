@@ -8,13 +8,9 @@
 //! - [`BaseConverter`] — **exact centered** basis extension (HPS float 보정). basis 곱 크기 제한 없음 —
 //!   BFV HPS HomMul / RNS-native decrypt 의 primitive (REVIEW R-22, R-29).
 
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
 use crate::mod_arith::Modulus;
-
-extern crate alloc;
 
 /// RNS basis over k primes.
 ///
@@ -48,7 +44,6 @@ pub struct RnsBasis {
 
 /// 작은 다정밀도 정수 (little-endian u64 limbs) — Garner 재구성 전용.
 mod big {
-    use super::Vec;
 
     /// `a = a·m + add`.
     pub fn mul_add(a: &mut Vec<u64>, m: u64, add: u64) {
@@ -497,7 +492,7 @@ mod tests {
     /// A ≈ 2^180 (u128 재구성 불가 크기) — 알려진 작은 centered 값 (음수 포함) 이 정확히 복원되는지.
     #[test]
     fn base_converter_handles_basis_beyond_u128() {
-        let mut from = alloc::vec::Vec::new();
+        let mut from = Vec::new();
         let mut p = (1u64 << 61) - 1;
         while from.len() < 3 {
             if crate::primes::is_prime_u64(p) {

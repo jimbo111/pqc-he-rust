@@ -4,13 +4,9 @@
 //!
 //! Phase 2 — schoolbook negacyclic mul. Phase 3 의 NTT 와 cross-check.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::mod_arith::Modulus;
-
-extern crate alloc;
 
 /// 다항식 ∈ R_q. coeffs.len() = N (degree).
 #[derive(Clone, Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]

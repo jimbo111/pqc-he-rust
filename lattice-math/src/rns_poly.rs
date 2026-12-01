@@ -6,14 +6,10 @@
 //! HomAdd / pointwise mul 등 trivially RNS (per-prime).
 //! Reconstruction to lifted integer requires CRT (제공: u128 for Q < 2^127 — `RnsBasis::q_total` 이 `Some` 일 때만).
 
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use crate::ntt::{ntt_forward, ntt_inverse, NttTables};
 use crate::rns::RnsBasis;
-
-extern crate alloc;
 
 /// 다항식 in `R_Q = Z_Q[X]/(X^N+1)` represented in RNS form.
 #[derive(Clone, Debug, PartialEq, Eq)]

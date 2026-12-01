@@ -1,10 +1,6 @@
 //! Uniform sampling mod q via rejection sampling.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use rand_core::RngCore;
-
-extern crate alloc;
 
 /// `n` 개 uniform u64 in `[0, q)`. Rejection sampling.
 pub fn sample_uniform_poly<R: RngCore>(rng: &mut R, n: usize, q: u64) -> Vec<u64> {

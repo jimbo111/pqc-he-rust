@@ -7,12 +7,8 @@
 //! - [`sample_ternary_hw`]: 정확히 h 개만 ±1 인 sparse 벡터 (Fisher-Yates, index 는 rejection sampling —
 //!   bias 없음). ⚠️ 위치가 secret 의존 메모리 접근 → variable-time. HE Standard 표가 적용되지 않음. opt-in 전용.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use rand_core::RngCore;
 use zeroize::Zeroizing;
-
-extern crate alloc;
 
 /// 균등 ternary `s ∈ {−1, 0, +1}^n`, signed. Constant-time (값 의존 분기·인덱스 없음).
 pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i64> {
@@ -102,7 +98,7 @@ mod tests {
     }
 
     /// 대본대로 값을 내는 RNG — index 추출 방식을 결정적으로 구분하기 위한 것.
-    struct ScriptRng(alloc::collections::VecDeque<u64>);
+    struct ScriptRng(std::collections::VecDeque<u64>);
     impl RngCore for ScriptRng {
         fn next_u32(&mut self) -> u32 {
             self.next_u64() as u32

@@ -8,12 +8,8 @@
 //!
 //! Constant-time per-sample (η bit pairs xor + popcount).
 
-use alloc::vec;
-use alloc::vec::Vec;
 use rand_core::RngCore;
 use zeroize::{Zeroize, Zeroizing};
-
-extern crate alloc;
 
 /// CBD(η) — n signed samples in `[−η, η]`. Constant-time (popcount 차이, 분기 없음). `η ≤ 32`.
 ///

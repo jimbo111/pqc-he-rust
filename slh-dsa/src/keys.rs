@@ -25,8 +25,6 @@
 //! assert!(vk.verify(b"message", b"ctx", &sig));
 //! ```
 
-use alloc::vec;
-use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 
