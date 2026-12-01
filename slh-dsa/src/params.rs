@@ -238,6 +238,8 @@ impl SlhParam for SlhDsaSha2_256f {
 ///
 /// 서명 / 검증 경로의 고정 크기 stack 버퍼와 정수 폭이 이 범위에 기대고 있다. 하나라도 어긋나는 파라미터
 /// 셋을 추가하면 (런타임 panic 이나 조용한 절단이 아니라) 빌드가 실패한다.
+// rustc 1.85 (MSRV) 의 dead-code 분석은 `const _` 안의 호출을 "사용" 으로 세지 않는다 (평가는 한다).
+#[allow(dead_code)]
 const fn assert_supported<P: SlhParam>() {
     // hash 출력 / 노드 버퍼 `[u8; 32]`.
     assert!(P::N == 16 || P::N == 24 || P::N == 32);
