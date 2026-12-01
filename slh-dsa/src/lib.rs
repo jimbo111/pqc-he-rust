@@ -16,9 +16,10 @@
 //!
 //! ## 빌드 주의 — `-C target-cpu=native` / `x86-64-v4` (AVX-512)
 //!
-//! AVX-512 가 켜진 target 으로 빌드하면 `keccak::f1600` 이 ~2.2× 느려져 (387 → 846 ns) **SHAKE 변종의 서명 ·
-//! 검증이 2 배 이상 느려진다**. 기본 target 또는 `x86-64-v3` (308 ns) 를 쓸 것 — 자세한 수치는
-//! [`hash::shake`] 모듈 doc. SHA-2 변종은 Keccak 을 쓰지 않는다.
+//! AVX-512 가 켜진 target 으로 빌드하면 scalar `keccak::f1600` 이 ~2.2× 느려진다 (387 → 846 ns). SHAKE 변종의
+//! permutation 중 ≈ 95 % (WOTS+ chain, PRF, FORS leaf) 는 4-way batched Keccak 으로 계산하고 그 경로는
+//! AVX-512 에서 오히려 가장 빠르지만 (x86-64 한정), scalar 로 남은 호출 (`T_len`, tree node, `H_msg`) 은 여전히
+//! 느려진다 — 자세한 수치는 [`hash::shake`] 모듈 doc 과 `dir/perf-notes.md`. SHA-2 변종은 Keccak 을 쓰지 않는다.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

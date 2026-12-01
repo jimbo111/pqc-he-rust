@@ -10,6 +10,7 @@
 
 use crate::adrs::Adrs;
 
+mod keccak_x4;
 pub mod shake;
 pub mod sha2;
 
@@ -113,6 +114,33 @@ pub trait HashFns: sealed::Sealed {
         zeroize::Zeroize::zeroize(&mut v);
     }
 
+    /// 독립인 PRF 여러 개: `out` 의 `i` 번째 `N`-byte 조각 ← `PRF(PK.seed, SK.seed, adrs[i])`.
+    ///
+    /// `out.len() == adrs.len() · N`. 기본 구현은 [`Self::prf_into`] 반복; SHAKE 는 4 개씩 묶어 4-way
+    /// Keccak 으로 계산한다 (결과는 byte 단위로 같다). WOTS+ secret 원소 / FORS secret leaf 유도용.
+    fn prf_many(ctx: &Self::Ctx, sk_seed: &[u8], adrs: &[Adrs], out: &mut [u8]) {
+        prf_many_by_prf::<Self>(ctx, sk_seed, adrs, out);
+    }
+
+    /// 독립인 F 여러 개를 제자리에서: `buf` 의 `i` 번째 `N`-byte 조각 `x_i ← F(PK.seed, adrs[i], x_i)`.
+    ///
+    /// `buf.len() == adrs.len() · N`. 기본 구현은 [`Self::f_into`] 반복. FORS leaf (`F(sk)`) 용.
+    fn f_many(ctx: &Self::Ctx, adrs: &[Adrs], buf: &mut [u8]) {
+        f_many_by_f::<Self>(ctx, adrs, buf);
+    }
+
+    /// 독립인 WOTS+ chain 여러 개를 제자리에서: `buf` 의 `i` 번째 `N`-byte 조각
+    /// `x_i ← F^{steps[i]}(x_i)` (hash address `start[i] ..`, ADRS = `adrs[i]`, hash address 필드는 무시).
+    ///
+    /// `buf.len() == adrs.len() · N`, `start.len() == steps.len() == adrs.len()`. 기본 구현은
+    /// [`Self::chain_inplace`] 반복. SHAKE 는 chain 4 개를 4-way Keccak 의 way 에 하나씩 싣고, 끝난 way 에
+    /// 다음 chain 을 채운다 — chain 길이 (`steps`) 에 따라 실행 순서가 달라지지만 길이는 지금도 반복 횟수로
+    /// 드러나는 **공개값** 이다 (pkgen: 상수 `w − 1`, sign / verify: 서명 대상 digest 의 base-w digit —
+    /// 검증자가 서명에서 계산하는 값).
+    fn chains_inplace(ctx: &Self::Ctx, adrs: &[Adrs], buf: &mut [u8], start: &[u8], steps: &[u8]) {
+        chains_by_chain::<Self>(ctx, adrs, buf, start, steps);
+    }
+
     /// `PRF_msg(SK.prf, opt_rand, M)` — message randomizer `R`.
     /// SHAKE: `SHAKE256(SK.prf || opt_rand || M, 8n)`.
     /// SHA-2: `HMAC-SHA-256/512(SK.prf, opt_rand || M) [trunc n]`.
@@ -136,6 +164,42 @@ pub(crate) fn chain_by_f<H: HashFns + ?Sized>(ctx: &H::Ctx, adrs: &Adrs, x: &mut
     }
     // chain 중간값은 WOTS+ secret 에서 파생 — 지운다.
     zeroize::Zeroize::zeroize(&mut tmp);
+}
+
+/// [`HashFns::prf_many`] 의 기준 구현 — `prf_into` 반복.
+pub(crate) fn prf_many_by_prf<H: HashFns + ?Sized>(ctx: &H::Ctx, sk_seed: &[u8], adrs: &[Adrs], out: &mut [u8]) {
+    assert_eq!(out.len(), adrs.len() * H::N);
+    for (a, slot) in adrs.iter().zip(out.chunks_exact_mut(H::N)) {
+        H::prf_into(ctx, sk_seed, a, slot);
+    }
+}
+
+/// [`HashFns::f_many`] 의 기준 구현 — `f_into` 반복 (입력 사본은 stack 에 두고 지운다).
+pub(crate) fn f_many_by_f<H: HashFns + ?Sized>(ctx: &H::Ctx, adrs: &[Adrs], buf: &mut [u8]) {
+    let n = H::N;
+    assert_eq!(buf.len(), adrs.len() * n);
+    let mut tmp = [0u8; 32];
+    for (a, slot) in adrs.iter().zip(buf.chunks_exact_mut(n)) {
+        tmp[..n].copy_from_slice(slot);
+        H::f_into(ctx, a, &tmp[..n], slot);
+    }
+    // FORS 에서 입력은 secret leaf — 지운다.
+    zeroize::Zeroize::zeroize(&mut tmp);
+}
+
+/// [`HashFns::chains_inplace`] 의 기준 구현 — `chain_inplace` 반복.
+pub(crate) fn chains_by_chain<H: HashFns + ?Sized>(
+    ctx: &H::Ctx,
+    adrs: &[Adrs],
+    buf: &mut [u8],
+    start: &[u8],
+    steps: &[u8],
+) {
+    assert_eq!(buf.len(), adrs.len() * H::N);
+    assert!(start.len() == adrs.len() && steps.len() == adrs.len());
+    for (((a, slot), &s), &t) in adrs.iter().zip(buf.chunks_exact_mut(H::N)).zip(start).zip(steps) {
+        H::chain_inplace(ctx, a, slot, s as u32, t as u32);
+    }
 }
 
 /// 현재 frame **아래** stack `8·W` bytes 를 0 으로 덮는다 (volatile write).
@@ -193,6 +257,73 @@ mod tests {
                     let mut got = x0.clone();
                     H::chain_inplace(&ctx, &adrs, &mut got, start, steps);
                     assert_eq!(got, want, "n={n} start={start} steps={steps}");
+                }
+            }
+        }
+        check::<shake::ShakeHash<16>>();
+        check::<shake::ShakeHash<24>>();
+        check::<shake::ShakeHash<32>>();
+        check::<sha2::Sha2Hash<16>>();
+        check::<sha2::Sha2Hash<24>>();
+        check::<sha2::Sha2Hash<32>>();
+    }
+
+    /// `prf_many` / `f_many` / `chains_inplace` (SHAKE 는 4-way Keccak) 는 scalar 메서드를 원소마다 부른 것과
+    /// byte 단위로 같다 — 6 hash 인스턴스, 원소 수 0..=9 와 WOTS+ 의 35 / 51 / 67, chain 길이는 뒤섞인 값
+    /// (0 포함 — 끝난 way 에 다음 chain 을 채우는 경로) 과 전부 같은 값 (pkgen 모양) 둘 다.
+    #[test]
+    fn batched_methods_equal_scalar_methods() {
+        fn check<H: HashFns>() {
+            let n = H::N;
+            let pk_seed: Vec<u8> = (0..n as u8).map(|i| i.wrapping_mul(41) ^ 0x6B).collect();
+            let sk_seed: Vec<u8> = (0..n as u8).map(|i| i.wrapping_mul(59) ^ 0x2D).collect();
+            let ctx = H::ctx(&pk_seed);
+            for count in (0..=9usize).chain([35, 51, 67]) {
+                let adrs: Vec<Adrs> = (0..count)
+                    .map(|i| {
+                        let mut a = Adrs::new();
+                        for (j, b) in a.0.iter_mut().enumerate() {
+                            *b = (j as u8).wrapping_mul(29).wrapping_add(i as u8 * 3) ^ 0xC3;
+                        }
+                        a
+                    })
+                    .collect();
+                let x0: Vec<u8> = (0..count * n).map(|i| (i as u8).wrapping_mul(101) ^ (i >> 8) as u8 ^ 0x17).collect();
+
+                // PRF
+                let mut got = vec![0xEEu8; count * n];
+                H::prf_many(&ctx, &sk_seed, &adrs, &mut got);
+                let want: Vec<u8> = adrs.iter().flat_map(|a| H::prf(&ctx, &sk_seed, a)).collect();
+                assert_eq!(got, want, "prf_many n={n} count={count}");
+
+                // F
+                let mut got = x0.clone();
+                H::f_many(&ctx, &adrs, &mut got);
+                let want: Vec<u8> = adrs.iter().zip(x0.chunks(n)).flat_map(|(a, x)| H::f(&ctx, a, x)).collect();
+                assert_eq!(got, want, "f_many n={n} count={count}");
+
+                // chain — (start, steps) 세 가지 모양.
+                let shapes: [Vec<(u8, u8)>; 3] = [
+                    (0..count).map(|i| ((i * 7 % 16) as u8, (15 - i * 7 % 16) as u8)).collect(),
+                    (0..count).map(|i| (0u8, (i * 5 % 16) as u8)).collect(),
+                    (0..count).map(|_| (0u8, 15u8)).collect(),
+                ];
+                for shape in &shapes {
+                    let start: Vec<u8> = shape.iter().map(|s| s.0).collect();
+                    let steps: Vec<u8> = shape.iter().map(|s| s.1).collect();
+                    let mut got = x0.clone();
+                    H::chains_inplace(&ctx, &adrs, &mut got, &start, &steps);
+                    let mut want = x0.clone();
+                    for ((a, x), s) in adrs.iter().zip(want.chunks_mut(n)).zip(shape) {
+                        let mut cur = x.to_vec();
+                        let mut a = *a;
+                        for j in s.0 as u32..s.0 as u32 + s.1 as u32 {
+                            a.set_hash_address(j);
+                            cur = H::f(&ctx, &a, &cur);
+                        }
+                        x.copy_from_slice(&cur);
+                    }
+                    assert_eq!(got, want, "chains_inplace n={n} count={count} steps={steps:?}");
                 }
             }
         }

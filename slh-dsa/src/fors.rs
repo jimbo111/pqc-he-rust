@@ -62,6 +62,9 @@ pub fn fors_msg_to_indices<P: SlhParam>(md: &[u8]) -> Vec<u32> {
 /// FORS root 전체 (`K · N` bytes) 의 최대 크기 — FIPS 205 Table 2 에서 K ≤ 35, N ≤ 32.
 const MAX_FORS_ROOTS_BYTES: usize = MAX_FORS_K * 32;
 
+/// [`fors_node_into`] 가 leaf 를 묶어 계산하는 subtree 높이 — 2^2 = 4 leaf (4-way Keccak 의 way 수).
+const LEAF_BATCH_HEIGHT: u32 = 2;
+
 /// FORS tree ADRS (type = FORS_TREE, keypair 유지) — height / index 는 호출자가 설정.
 #[inline]
 fn tree_address(adrs: &Adrs, height: u32, index: u32) -> Adrs {
@@ -107,6 +110,28 @@ where
         fors_sk_gen_into::<H>(sk_seed, pk_seed, adrs, i, &mut sk[..n]);
         H::f_into(pk_seed, &tree_address(adrs, 0, i), &sk[..n], out);
         sk.zeroize();
+    } else if z == LEAF_BATCH_HEIGHT {
+        // 높이 2 의 subtree = leaf 4 개 (4i .. 4i+3). leaf 들은 서로 독립 — PRF 4 개, F 4 개를 hash 구현이
+        // 묶어서 계산한다 (SHAKE: 4-way Keccak). 결과는 재귀 (아래 else) 와 byte 단위로 같다.
+        let mut leaves = [0u8; 4 * 32];
+        let leaves = &mut leaves[..4 * n];
+        let mut leaf_adrs = [Adrs::new(); 4];
+        for (k, a) in leaf_adrs.iter_mut().enumerate() {
+            *a = *adrs;
+            a.set_type_and_clear(AdrsType::ForsPrf);
+            a.set_keypair_address(adrs.keypair_address());
+            a.set_tree_index(4 * i + k as u32);
+        }
+        H::prf_many(pk_seed, sk_seed, &leaf_adrs, leaves);
+        for (k, a) in leaf_adrs.iter_mut().enumerate() {
+            *a = tree_address(adrs, 0, 4 * i + k as u32);
+        }
+        H::f_many(pk_seed, &leaf_adrs, leaves);
+        // 이제 leaves 는 공개 노드 (F(sk)) — secret leaf 는 제자리에서 덮였다.
+        let (mut lnode, mut rnode) = ([0u8; 32], [0u8; 32]);
+        H::h_into(pk_seed, &tree_address(adrs, 1, 2 * i), &leaves[..n], &leaves[n..2 * n], &mut lnode[..n]);
+        H::h_into(pk_seed, &tree_address(adrs, 1, 2 * i + 1), &leaves[2 * n..3 * n], &leaves[3 * n..], &mut rnode[..n]);
+        H::h_into(pk_seed, &tree_address(adrs, 2, i), &lnode[..n], &rnode[..n], out);
     } else {
         let (mut lnode, mut rnode) = ([0u8; 32], [0u8; 32]);
         fors_node_into::<H, P>(sk_seed, 2 * i, z - 1, pk_seed, adrs, &mut lnode[..n]);

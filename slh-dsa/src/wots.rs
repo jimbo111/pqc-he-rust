@@ -98,20 +98,17 @@ pub fn chain<H: HashFns>(x_in: &[u8], i: u32, s: u32, pk_seed: &H::Ctx, adrs: &A
     out
 }
 
-/// keypair context `kp` 에서 chain `i` 의 (WotsPrf ADRS, WotsHash ADRS).
+/// keypair context `kp` 의 chain `0..LEN` 각각의 ADRS — `ty` = `WotsPrf` (secret 원소 유도, FIPS 205 신규) 또는
+/// `WotsHash` (chain). keypair_address 는 유지, chain address = `i`.
 #[inline]
-fn chain_addresses(kp: &Adrs, i: usize) -> (Adrs, Adrs) {
-    // 1) WOTS+ secret element — FIPS 205 신규 WotsPrf ADRS. keypair_address 는 유지.
-    let mut sk_adrs = *kp;
-    sk_adrs.set_type_and_clear(AdrsType::WotsPrf);
-    copy_keypair_address(kp, &mut sk_adrs);
-    sk_adrs.set_chain_address(i as u32);
-    // 2) chain 은 WotsHash type.
-    let mut chain_adrs = *kp;
-    chain_adrs.set_type_and_clear(AdrsType::WotsHash);
-    copy_keypair_address(kp, &mut chain_adrs);
-    chain_adrs.set_chain_address(i as u32);
-    (sk_adrs, chain_adrs)
+fn chain_addresses(kp: &Adrs, ty: AdrsType, out: &mut [Adrs]) {
+    let mut base = *kp;
+    base.set_type_and_clear(ty);
+    copy_keypair_address(kp, &mut base);
+    for (i, a) in out.iter_mut().enumerate() {
+        *a = base;
+        a.set_chain_address(i as u32);
+    }
 }
 
 /// WotsPk type ADRS (T_len 압축용).
@@ -135,12 +132,14 @@ where
     assert_eq!(out.len(), n);
     let mut buf = [0u8; MAX_WOTS_BYTES];
     let tmp = &mut buf[..P::LEN * n];
-    for (i, slot) in tmp.chunks_exact_mut(n).enumerate() {
-        let (sk_adrs, chain_adrs) = chain_addresses(adrs, i);
-        // secret element 를 slot 에 직접 받고 그 자리에서 w−1 회 chain — 별도 사본 없음.
-        H::prf_into(pk_seed, sk_seed, &sk_adrs, slot);
-        H::chain_inplace(pk_seed, &chain_adrs, slot, 0, (P::W - 1) as u32);
-    }
+    let mut adrs_buf = [Adrs::new(); MAX_WOTS_LEN];
+    let chain_adrs = &mut adrs_buf[..P::LEN];
+    // 1) secret element LEN 개를 tmp 에 직접 (WotsPrf ADRS) — 서로 독립이라 hash 구현이 묶어서 계산한다.
+    chain_addresses(adrs, AdrsType::WotsPrf, chain_adrs);
+    H::prf_many(pk_seed, sk_seed, chain_adrs, tmp);
+    // 2) 그 자리에서 각각 w−1 회 chain (WotsHash ADRS) — 별도 사본 없음.
+    chain_addresses(adrs, AdrsType::WotsHash, chain_adrs);
+    H::chains_inplace(pk_seed, chain_adrs, tmp, &[0u8; MAX_WOTS_LEN][..P::LEN], &[(P::W - 1) as u8; MAX_WOTS_LEN][..P::LEN]);
     // 3) WotsPk type 으로 T_len 압축.
     H::t_l_into(pk_seed, &pk_address(adrs), tmp, out);
     tmp.zeroize();
@@ -170,12 +169,13 @@ where
     let mut digit_buf = [0u8; MAX_WOTS_LEN];
     let digits = &mut digit_buf[..P::LEN];
     msg_to_chain_digits_into::<P>(msg, digits);
-    for ((i, &d), slot) in digits.iter().enumerate().zip(out.chunks_exact_mut(n)) {
-        let (sk_adrs, chain_adrs) = chain_addresses(adrs, i);
-        // sk_i = PRF(WotsPrf ADRS) 를 서명 slot 에 받고 그 자리에서 d 회 chain (d = 0 이면 sk_i 가 곧 서명 원소).
-        H::prf_into(pk_seed, sk_seed, &sk_adrs, slot);
-        H::chain_inplace(pk_seed, &chain_adrs, slot, 0, d as u32);
-    }
+    let mut adrs_buf = [Adrs::new(); MAX_WOTS_LEN];
+    let chain_adrs = &mut adrs_buf[..P::LEN];
+    // sk_i = PRF(WotsPrf ADRS) 를 서명 slot 에 받고 그 자리에서 d_i 회 chain (d_i = 0 이면 sk_i 가 곧 서명 원소).
+    chain_addresses(adrs, AdrsType::WotsPrf, chain_adrs);
+    H::prf_many(pk_seed, sk_seed, chain_adrs, out);
+    chain_addresses(adrs, AdrsType::WotsHash, chain_adrs);
+    H::chains_inplace(pk_seed, chain_adrs, out, &[0u8; MAX_WOTS_LEN][..P::LEN], digits);
 }
 
 /// [`wots_sign_into`] 의 `Vec` wrapper.
@@ -206,11 +206,16 @@ where
     let mut buf = [0u8; MAX_WOTS_BYTES];
     let tmp = &mut buf[..P::LEN * n];
     tmp.copy_from_slice(sig);
-    for ((i, &d), slot) in digits.iter().enumerate().zip(tmp.chunks_exact_mut(n)) {
-        let (_, chain_adrs) = chain_addresses(adrs, i);
-        // Start at hash index d, apply (w-1 - d) more F.
-        H::chain_inplace(pk_seed, &chain_adrs, slot, d as u32, (P::W as u32 - 1) - d as u32);
+    let mut adrs_buf = [Adrs::new(); MAX_WOTS_LEN];
+    let chain_adrs = &mut adrs_buf[..P::LEN];
+    chain_addresses(adrs, AdrsType::WotsHash, chain_adrs);
+    // chain i: hash index d_i 에서 시작해 (w−1 − d_i) 회 더.
+    let mut steps_buf = [0u8; MAX_WOTS_LEN];
+    let steps = &mut steps_buf[..P::LEN];
+    for (s, &d) in steps.iter_mut().zip(digits.iter()) {
+        *s = (P::W - 1) as u8 - d;
     }
+    H::chains_inplace(pk_seed, chain_adrs, tmp, digits, steps);
     H::t_l_into(pk_seed, &pk_address(adrs), tmp, out);
     // d = w−1 인 원소는 서명 bytes 그대로다 — 자체 검증이 폐기할 서명의 사본을 stack 에 남기지 않는다.
     tmp.zeroize();

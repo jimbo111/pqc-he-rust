@@ -23,7 +23,7 @@ use slh_dsa::hash::sha2::Sha2Hash;
 use slh_dsa::hash::shake::ShakeHash;
 use slh_dsa::hash::HashFns;
 use slh_dsa::keys::SigningKey;
-use slh_dsa::params::{SlhDsaSha2_128f, SlhDsaSha2_192f, SlhDsaShake128f, SlhParam};
+use slh_dsa::params::{SlhDsaSha2_128f, SlhDsaSha2_192f, SlhDsaShake128f, SlhDsaShake256f, SlhParam};
 
 const DEPTH: usize = 512 * 1024;
 /// poison 영역의 바닥 쪽 여유 — scan frame 이 poison frame 보다 약간 깊을 수 있어 끝까지 읽지 않는다.
@@ -122,6 +122,50 @@ fn prf_alone_leaves_no_sk_seed() {
     });
 }
 
+/// 4-way Keccak 의 lane 우선 state (`[[u64; 4]; 25]`) 에 들어간 모양: 8-byte lane 마다 4 번 반복.
+/// (`PRF` 는 모든 way 가 같은 `SK.seed` 를 흡수한다 — byte 그대로의 needle 로는 이 사본을 찾지 못한다.)
+fn broadcast_x4(secret: &[u8]) -> Vec<u8> {
+    secret.chunks(8).flat_map(|lane| lane.repeat(4)).collect()
+}
+
+/// gap 5 (4-way Keccak): 묶음 PRF ([`HashFns::prf_many`] — WOTS+ secret 원소 35 / 67 개, FORS leaf 4 개) 뒤에
+/// `SK.seed` 가 byte 그대로도, 4-way lane state 의 모양으로도 stack 에 남지 않는다.
+///
+/// 현재 구현에서 이 테스트는 **가드** 다 (zeroize 를 빼도 실패하지 않는 것을 확인했다): 입력 lane 은
+/// permutation 이 제자리에서 덮어쓰므로 `SK.seed` 가 원래 모양으로 남는 곳이 없다. `SK.seed` 를 template 에
+/// 미리 넣어 두는 식으로 구조를 바꾸면 (그 template 을 지우지 않는 한) 여기서 잡힌다.
+#[test]
+fn prf_many_leaves_no_sk_seed() {
+    fn check<H: HashFns>(name: &str, count: usize) {
+        let sk_seed = pattern(H::N, 0x51, 3, 0xA7);
+        let ctx = H::ctx(&pattern(H::N, 0x77, 7, 0x42));
+        let adrs: Vec<Adrs> = (0..count as u32)
+            .map(|i| {
+                let mut a = Adrs::new();
+                a.set_chain_address(i);
+                a
+            })
+            .collect();
+        let mut out = vec![0u8; count * H::N];
+        poison();
+        deeper(|| H::prf_many(&ctx, black_box(&sk_seed), &adrs, &mut out));
+        let wide = broadcast_x4(&sk_seed);
+        let (hits, untouched) = scan(&[&sk_seed, &wide]);
+        black_box(out);
+        assert!(untouched > DEPTH / 2);
+        assert_eq!(hits, [0, 0], "{name} ×{count}: [SK.seed, 4-way broadcast SK.seed] left on the stack by prf_many");
+    }
+    on_big_stack(|| {
+        for count in [4, 35, 67] {
+            check::<ShakeHash<16>>("SHAKE n=16", count);
+            check::<ShakeHash<24>>("SHAKE n=24", count);
+            check::<ShakeHash<32>>("SHAKE n=32", count);
+            check::<Sha2Hash<16>>("SHA2 n=16", count);
+            check::<Sha2Hash<32>>("SHA2 n=32", count);
+        }
+    });
+}
+
 /// `K' ⊕ pad` 한 블록을 흡수한 SHA-256 / SHA-512 state 를 메모리 표현 (native-endian word) 그대로.
 fn hmac_midstates(key: &[u8], wide: bool) -> (Vec<u8>, Vec<u8>) {
     let mid = |pad: u8| -> Vec<u8> {
@@ -178,24 +222,27 @@ fn keygen_and_sign_leave_no_seed_on_stack() {
         let sk_prf = pattern(n, 0x3D, 5, 0x1B);
         let pk_seed = pattern(n, 0x77, 7, 0x42);
         let opt = pattern(n, 0x2F, 11, 0x99);
-        let needles: [&[u8]; 3] = [&sk_seed, &sk_prf, &opt];
+        // 넷째 needle: 4-way Keccak lane state 에 들어간 모양의 SK.seed (SHAKE 의 묶음 PRF, gap 5).
+        let wide = broadcast_x4(&sk_seed);
+        let needles: [&[u8]; 4] = [&sk_seed, &sk_prf, &opt, &wide];
 
         poison();
         let sk = deeper(|| SigningKey::<P>::from_seeds(&sk_seed, &sk_prf, &pk_seed).unwrap());
         let (hits, untouched) = scan(&needles);
         assert!(untouched > DEPTH / 2);
-        assert_eq!(hits, [0, 0, 0], "{name}: keygen left [SK.seed, SK.prf, opt_rand] on the stack");
+        assert_eq!(hits, [0, 0, 0, 0], "{name}: keygen left [SK.seed, SK.prf, opt_rand, SK.seed ×4-way] on the stack");
 
         poison();
         let sig = deeper(|| sk.sign_with_randomness(b"probe message", b"ctx", &opt).unwrap());
         let (hits, untouched) = scan(&needles);
         black_box(sig);
         assert!(untouched > DEPTH / 4);
-        assert_eq!(hits, [0, 0, 0], "{name}: sign left [SK.seed, SK.prf, opt_rand] on the stack");
+        assert_eq!(hits, [0, 0, 0, 0], "{name}: sign left [SK.seed, SK.prf, opt_rand, SK.seed ×4-way] on the stack");
     }
     on_big_stack(|| {
         check::<SlhDsaSha2_128f>("SHA2-128f");
         check::<SlhDsaSha2_192f>("SHA2-192f");
         check::<SlhDsaShake128f>("SHAKE-128f");
+        check::<SlhDsaShake256f>("SHAKE-256f");
     });
 }
