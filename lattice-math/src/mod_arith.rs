@@ -28,10 +28,13 @@ pub fn ct_mask(cond: bool) -> u64 {
     core::hint::black_box((cond as u64).wrapping_neg())
 }
 
-/// `[0, 2q)` → `[0, q)` 보정 1 회 (branchless, [`ct_mask`]).
+/// 조건부 감산 1 회: `x ≥ bound` 이면 `x − bound`, 아니면 `x` (branchless, [`ct_mask`]).
+///
+/// `[0, 2·bound)` → `[0, bound)`. `bound` 는 `q` (최종 보정) 또는 `2q` (NTT lazy butterfly) —
+/// crate 안의 유일한 정의다 (이전엔 `ntt.rs` 에 같은 함수가 하나 더 있었다, REF-19).
 #[inline(always)]
-fn csub(x: u64, q: u64) -> u64 {
-    x.wrapping_sub(q & ct_mask(x >= q))
+pub(crate) fn csub(x: u64, bound: u64) -> u64 {
+    x.wrapping_sub(bound & ct_mask(x >= bound))
 }
 
 /// 단일 소수 q 에 대한 modular arithmetic context. 모든 메서드는 결과 ∈ [0, q) (lazy 변종 제외).

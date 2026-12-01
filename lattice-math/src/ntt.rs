@@ -23,7 +23,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::mod_arith::Modulus;
+use crate::mod_arith::{csub, Modulus};
 
 extern crate alloc;
 
@@ -145,12 +145,6 @@ impl NttTables {
     pub fn n_inv(&self) -> u64 {
         self.n_inv
     }
-}
-
-/// `[0, 2q)` 에서 `2q` 이상이면 빼기 (branchless).
-#[inline(always)]
-fn csub(x: u64, bound: u64) -> u64 {
-    x.wrapping_sub(bound & crate::mod_arith::ct_mask(x >= bound))
 }
 
 /// Forward NTT (Cooley-Tukey, in-place, output in bit-reversed order). 입력·출력 ∈ [0, q).
