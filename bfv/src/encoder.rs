@@ -14,7 +14,11 @@
 //! 두 encoding 모두 같은 CRT 분해라 slot 별 덧셈·곱셈은 어느 배치든 성립한다.
 
 use alloc::vec::Vec;
+use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
+use lattice_math::primes::is_prime_u64;
+
+use crate::error::ParamError;
 
 extern crate alloc;
 
@@ -53,11 +57,35 @@ fn matrix_index_map(n: usize) -> Vec<usize> {
 }
 
 impl BatchEncoder {
-    /// Build encoder. Requires `t` prime + `t ≡ 1 (mod 2n)` + `psi_t` primitive 2n-th root mod t.
+    /// Build encoder. Requires `t` prime + `t ≡ 1 (mod 2n)` + `psi_t` primitive 2n-th root mod t —
+    /// [`Self::try_new`] 가 `Err` 면 그 메시지로 panic.
     pub fn new(n: usize, t: u64, psi_t: u64) -> Self {
-        assert_eq!((t - 1) % (2 * n as u64), 0, "t-1 must be divisible by 2n for batching");
+        Self::try_new(n, t, psi_t).unwrap_or_else(|e| panic!("BatchEncoder: {e}"))
+    }
+
+    /// 검증 후 생성 (BFV-2 — 이전 `new(n, 0, _)` 는 `t − 1` underflow, 합성수 t 는 `NttTables` assert).
+    /// - N 이 2 의 거듭제곱이 아님 → [`ParamError::DegreeNotPowerOfTwo`], N > 2^17 → [`ParamError::DegreeTooLarge`]
+    /// - t 가 소수가 아니거나 `[3, 2^62)` 밖 → [`ParamError::BadPlaintextModulus`]
+    /// - `2N ∤ t − 1` → [`ParamError::NotNttFriendly`] (batching 불가)
+    /// - `psi_t^N ≢ −1 (mod t)` → [`ParamError::NotPrimitiveRoot`]
+    pub fn try_new(n: usize, t: u64, psi_t: u64) -> Result<Self, ParamError> {
+        if n < 2 || !n.is_power_of_two() {
+            return Err(ParamError::DegreeNotPowerOfTwo(n));
+        }
+        if n > crate::error::MAX_DEGREE {
+            return Err(ParamError::DegreeTooLarge(n));
+        }
+        if !(3..Modulus::MAX_Q).contains(&t) || !is_prime_u64(t) {
+            return Err(ParamError::BadPlaintextModulus(t));
+        }
+        if (t - 1) % (2 * n as u64) != 0 {
+            return Err(ParamError::NotNttFriendly { q: t, n });
+        }
+        if Modulus::new(t).pow(psi_t, n as u64) != t - 1 {
+            return Err(ParamError::NotPrimitiveRoot { q: t, psi: psi_t });
+        }
         let tables = NttTables::build(n, t, psi_t);
-        Self { n, t, tables, matrix_index: matrix_index_map(n) }
+        Ok(Self { n, t, tables, matrix_index: matrix_index_map(n) })
     }
 
     /// SEAL 배치 encode (2 × N/2 행렬, 행 0 = slot 0..N/2, 행 1 = N/2..N). ψ_t 는 최소 primitive root
@@ -109,9 +137,27 @@ mod tests {
     use crate::ops::hom_mul;
     use crate::params::BfvParams;
     use crate::relin::{keygen_relin, relinearize};
-    use lattice_math::mod_arith::Modulus;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
+
+    /// BFV-2 회귀: 잘못된 (n, t, ψ) 는 underflow / 하위 assert 대신 `Err`.
+    #[test]
+    fn try_new_validates_instead_of_panicking() {
+        use crate::error::ParamError as E;
+        let err = |n, t, psi| BatchEncoder::try_new(n, t, psi).err();
+        assert_eq!(err(4, 0, 1), Some(E::BadPlaintextModulus(0)), "t − 1 underflowed before");
+        assert_eq!(err(4, 1, 1), Some(E::BadPlaintextModulus(1)));
+        assert_eq!(err(4, 25, 2), Some(E::BadPlaintextModulus(25)), "composite t ≡ 1 mod 8");
+        assert_eq!(err(4, u64::MAX, 2), Some(E::BadPlaintextModulus(u64::MAX)));
+        assert_eq!(err(4, 13, 2), Some(E::NotNttFriendly { q: 13, n: 4 }));
+        assert_eq!(err(4, 17, 1), Some(E::NotPrimitiveRoot { q: 17, psi: 1 }));
+        assert_eq!(err(4, 17, 4), Some(E::NotPrimitiveRoot { q: 17, psi: 4 }), "4 has order 4, not 8");
+        assert_eq!(err(6, 13, 2), Some(E::DegreeNotPowerOfTwo(6)));
+        assert_eq!(err(0, 17, 9), Some(E::DegreeNotPowerOfTwo(0)));
+        assert_eq!(err(1usize << 63, 17, 9), Some(E::DegreeTooLarge(1usize << 63)));
+        assert!(BatchEncoder::try_new(4, 17, 9).is_ok());
+        assert!(std::panic::catch_unwind(|| BatchEncoder::new(4, 0, 1)).is_err());
+    }
 
     fn n4_t17_encoder() -> BatchEncoder {
         // n=4, t=17 (17 ≡ 1 mod 8). ψ_t = 9 (primitive 8-th root mod 17).

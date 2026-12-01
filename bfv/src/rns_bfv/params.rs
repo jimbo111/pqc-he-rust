@@ -266,6 +266,62 @@ mod tests {
         assert!(RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, u, 1).is_ok());
     }
 
+    /// BFV-2 회귀: `try_new*` 가 `Ok` 면 하위 계층 assert 가 걸리지 않고, 걸릴 입력은 `Err` 다.
+    #[test]
+    fn try_new_contract_holds_at_the_extremes() {
+        use crate::error::{ParamError as E, MAX_DEGREE};
+        let u = crate::SecretDist::UniformTernary;
+        // (1) n = 2^63: `2·n` 이 0 으로 wrap → `% 0` panic 이었다.
+        for n in [1usize << 63, 1usize << 18, MAX_DEGREE << 1] {
+            assert_eq!(RnsBfvParams::try_new_auto_psi(n, vec![12289], 2, u, 21).err(), Some(E::DegreeTooLarge(n)));
+            assert_eq!(RnsBfvParams::try_new(n, vec![12289], vec![3], 2, u, 21).err(), Some(E::DegreeTooLarge(n)));
+            assert_eq!(crate::BfvParams::try_new(n, 12289, 2, 3, u, 21).err(), Some(E::DegreeTooLarge(n)));
+            assert_eq!(crate::BfvParams::try_new_auto_psi(n, 12289, 2, u, 21).err(), Some(E::DegreeTooLarge(n)));
+            assert_eq!(
+                RnsBfvParams::try_with_special_prime(n, vec![12289], 40961, 2, u, 21).err(),
+                Some(E::DegreeTooLarge(n))
+            );
+        }
+        // (2) 62-bit 소수 62 개 이상: HPS 보조 basis 가 64 개를 넘어 `BaseConverter::new` 가 assert 였다.
+        let mut primes = Vec::new();
+        let mut c = ((1u64 << 62) - 1) / 4 * 4 + 1;
+        while primes.len() < 64 {
+            if lattice_math::primes::is_prime_u64(c) {
+                primes.push(c);
+            }
+            c -= 4;
+        }
+        for k in [62usize, 63, 64] {
+            let r = RnsBfvParams::try_new_auto_psi(2, primes[..k].to_vec(), 3, u, 1);
+            assert_eq!(r.err(), Some(E::PrimeCount(k)), "k = {k}");
+        }
+        // 61 개는 보조 소수 정확히 64 개 → 생성되고 실제로 동작.
+        let p = RnsBfvParams::try_new_auto_psi(2, primes[..61].to_vec(), 3, u, 1).expect("k = 61 fits");
+        assert_eq!(p.hps.p_primes.len(), 64);
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x62; 32]);
+        let (sk, pk) = crate::rns_bfv::keygen(&mut rng, &p);
+        let rk = crate::rns_bfv::relin::keygen_relin(&mut rng, &p, &sk);
+        let ct = crate::rns_bfv::encrypt::encrypt(&mut rng, &p, &pk, &[2, 1]);
+        let sq = crate::rns_bfv::relin::relinearize(&p, &crate::rns_bfv::ops::hom_mul(&p, &ct, &ct), &rk);
+        // (2 + X)² = 4 + 4X + X² ≡ 1 + X − 1 = X (mod X² + 1, 3)
+        assert_eq!(crate::rns_bfv::decrypt::decrypt(&p, &sk, &sq), vec![0, 1]);
+        // 65 개는 여전히 개수 자체로 거부.
+        let mut too_many = primes.clone();
+        too_many.push(5);
+        assert_eq!(RnsBfvParams::try_new_auto_psi(2, too_many, 3, u, 1).err(), Some(E::PrimeCount(65)));
+        // (3) 가장 큰 차수도 생성 가능 (작은 소수 1 개로 — table 만 만든다).
+        let q = {
+            let step = 2 * MAX_DEGREE as u64;
+            let mut c = (1u64 << 30) / step * step + 1;
+            while !lattice_math::primes::is_prime_u64(c) {
+                c += step;
+            }
+            c
+        };
+        assert!(RnsBfvParams::try_new_auto_psi(MAX_DEGREE, vec![q], 2, u, 21).is_ok());
+    }
+
     /// BFV-1: special prime 은 params 의 일부이고 검증된다.
     #[test]
     fn special_prime_constructors_and_validation() {

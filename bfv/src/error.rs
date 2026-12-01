@@ -1,7 +1,9 @@
 //! 파라미터 검증 오류 (결정 A3).
 //!
 //! HPS (B1) 이후 lifted 경로의 크기 bound 가 사라졌으므로, 남은 검증은 전부 "파라미터가 수학적으로
-//! 성립하는가" 이다. Q = ∏ q_i 의 크기 제한은 없다 (소수 ≤ 16 개, 각 < 2^62). [`crate::params::BfvParams::try_new`] / [`crate::rns_bfv::RnsBfvParams::try_new`] 는
+//! 성립하는가" 이다. Q = ∏ q_i 의 크기 제한은 소수 개수뿐이다 (data 소수 ≤ 64 개, 각 < 2^62, HPS 보조 소수 ≤ 64 개 —
+//! `Σ bits(q_i) + bits(t) + log₂N + 3 ≤ 3840`), 차수는 N ≤ 2^17 ([`MAX_DEGREE`]).
+//! [`crate::params::BfvParams::try_new`] / [`crate::rns_bfv::RnsBfvParams::try_new`] 는
 //! 하위 계층 (`NttTables`, `Modulus`, `RnsBasis`, `BaseConverter`) 이 assert 로 막을 조건까지 **미리** 검사해
 //! `Err` 로 돌려준다. `new` 는 같은 검사를 하고 메시지와 함께 panic 하는 얇은 wrapper (기존 호출부 호환).
 //!
@@ -14,16 +16,25 @@ use lattice_math::mod_arith::Modulus;
 use lattice_math::primes::{find_primitive_2n_root, is_prime_u64};
 use lattice_math::rns::BaseConverter;
 
+use crate::rns_bfv::hps::HpsContext;
 use crate::secret::SecretDist;
 
 extern crate alloc;
+
+/// 지원하는 최대 차수 N = 2^17 (SEAL 의 최대 32768 의 4 배). 이 상한이 `2N` 등 모든 차수 산술의 overflow 를
+/// 막는다 — `usize` 로는 2^63 도 "2 의 거듭제곱" 이라 상한이 없으면 `2·N` 이 0 으로 wrap 한다 (BFV-2).
+pub const MAX_DEGREE: usize = 1 << 17;
 
 /// BFV 파라미터 오류.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParamError {
     /// N 이 2 의 거듭제곱 (≥ 2) 이 아님.
     DegreeNotPowerOfTwo(usize),
-    /// 소수 목록이 비었거나 `BaseConverter::MAX_FROM` 개 초과.
+    /// N > [`MAX_DEGREE`].
+    DegreeTooLarge(usize),
+    /// 소수 목록이 비었거나 `BaseConverter::MAX_FROM` 개 초과, 또는 Q 가 너무 커서 HPS 보조 basis 가
+    /// `BaseConverter::MAX_FROM` 개를 넘음 (`Σ bits(q_i) + bits(t) + log₂N + 3 > 3840`). 값 = data 소수 개수.
+    /// (`try_from_coeff_modulus` 는 소수 < 2 개일 때, `try_next_level_params` 는 더 뗄 소수가 없을 때도.)
     PrimeCount(usize),
     /// `primes` 와 `psis` 길이 불일치.
     LengthMismatch,
@@ -70,9 +81,14 @@ impl fmt::Display for ParamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParamError::DegreeNotPowerOfTwo(n) => write!(f, "N = {n} must be a power of 2 (≥ 2)"),
-            ParamError::PrimeCount(k) => {
-                write!(f, "need 1..={} primes, got {k}", BaseConverter::MAX_FROM)
-            }
+            ParamError::DegreeTooLarge(n) => write!(f, "N = {n} exceeds the supported maximum {MAX_DEGREE}"),
+            ParamError::PrimeCount(k) => write!(
+                f,
+                "unsupported prime count {k}: need 1..={max} data primes and Σ bits(q_i) + bits(t) + log2(N) + 3 ≤ {bits} \
+                 (≤ {max} HPS auxiliary primes)",
+                max = BaseConverter::MAX_FROM,
+                bits = 60 * BaseConverter::MAX_FROM
+            ),
             ParamError::LengthMismatch => f.write_str("primes and psis must have the same length"),
             ParamError::BadModulus(q) => write!(f, "modulus {q} is not prime or not in [3, 2^62)"),
             ParamError::DuplicatePrime(q) => write!(f, "duplicate RNS prime {q}"),
@@ -118,6 +134,10 @@ pub(crate) fn validate(
     if n < 2 || !n.is_power_of_two() {
         return Err(ParamError::DegreeNotPowerOfTwo(n));
     }
+    // 어떤 산술보다 먼저: 아래 `2 * n as u64` 는 n = 2^63 에서 0 으로 wrap → `% 0` panic 이었다 (BFV-2).
+    if n > MAX_DEGREE {
+        return Err(ParamError::DegreeTooLarge(n));
+    }
     if primes.is_empty() || primes.len() > BaseConverter::MAX_FROM {
         return Err(ParamError::PrimeCount(primes.len()));
     }
@@ -143,6 +163,11 @@ pub(crate) fn validate(
     }
     if product.is_some_and(|p| p / (t as u128) < 2) {
         return Err(ParamError::DeltaTooSmall { t });
+    }
+    // HPS 보조 basis P (> 2·t·N·Q) 도 `BaseConverter` 의 source 가 된다 (P → Q). 큰 소수 62 개 이상이면
+    // 보조 소수가 64 개를 넘어 `BaseConverter::new` 가 assert 로 멈췄다 (BFV-2).
+    if HpsContext::aux_prime_count(n, primes, t) > BaseConverter::MAX_FROM {
+        return Err(ParamError::PrimeCount(primes.len()));
     }
     let min_q = *primes.iter().min().expect("non-empty");
     if !(1..=32).contains(&eta) || 2 * (eta as u64) >= min_q {

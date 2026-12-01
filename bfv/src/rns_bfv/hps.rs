@@ -64,13 +64,18 @@ impl HpsContext {
     /// P 소수 크기 상한 (bit). 각 P 소수 ≥ 2^60.
     const P_PRIME_BITS: u32 = 61;
 
+    /// 보조 basis P 에 필요한 소수 개수 — `P > 2·t·N·Q` 이면 충분 (모듈 doc 4 단계), bit 수는 넉넉히 상한으로.
+    /// 파라미터 검증 ([`crate::error`]) 이 `BaseConverter::MAX_FROM` 초과를 미리 `Err` 로 돌려주는 데 쓴다.
+    pub(crate) fn aux_prime_count(n: usize, q_primes: &[u64], t: u64) -> usize {
+        let q_bits: u32 = q_primes.iter().map(|&q| 64 - q.leading_zeros()).sum();
+        let need_bits = q_bits + (64 - t.leading_zeros()) + n.trailing_zeros() + 3;
+        need_bits.div_ceil(Self::P_PRIME_BITS - 1) as usize
+    }
+
     /// `n`, Q 소수들, 평문 modulus t 로부터 생성.
     pub fn new(n: usize, q_primes: &[u64], t: u64) -> Self {
         let two_n = 2 * n as u64;
-        // P > 2·t·N·Q 이면 충분 (모듈 doc 4 단계). bit 수는 넉넉히 상한으로.
-        let q_bits: u32 = q_primes.iter().map(|&q| 64 - q.leading_zeros()).sum();
-        let need_bits = q_bits + (64 - t.leading_zeros()) + n.trailing_zeros() + 3;
-        let k_p = need_bits.div_ceil(Self::P_PRIME_BITS - 1) as usize;
+        let k_p = Self::aux_prime_count(n, q_primes, t);
 
         let mut p_primes = Vec::with_capacity(k_p);
         let mut cand = ((1u64 << Self::P_PRIME_BITS) - 1) / two_n * two_n + 1;
