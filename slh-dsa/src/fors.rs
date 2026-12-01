@@ -10,6 +10,7 @@
 //!
 //! `*_into` 함수가 본체 (heap 할당 없음, 결과를 호출자 버퍼에 직접) — [`crate::wots`] 모듈 doc 의 버퍼 규율 참조.
 
+use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::Zeroize;
 
@@ -17,18 +18,18 @@ use crate::adrs::{Adrs, AdrsType};
 use crate::hash::HashFns;
 use crate::params::SlhParam;
 
-/// FORS root 전체 (`K · N` bytes) 의 최대 크기 — FIPS 205 Table 2 에서 K ≤ 35, N ≤ 32.
-const MAX_FORS_ROOTS_BYTES: usize = 35 * 32;
+/// FORS tree 개수 `K` 의 최대값 (FIPS 205 Table 2: SLH-DSA-*-256f).
+const MAX_FORS_K: usize = 35;
 
-/// FIPS 205 Algorithm 4 — `base_2^b`. **Big-endian** bit accumulation.
+/// FIPS 205 Algorithm 4 — `base_2^b`. **Big-endian** bit accumulation, 호출자 버퍼에 (heap 할당 없음).
 ///
 /// `x[0]` 의 MSB 가 첫 출력의 MSB. 즉 bit position `0` = `(x[0] >> 7) & 1`.
 ///
-/// `out_len * b ≤ 8 * x.len()` 필요.
-pub fn base_2_b(x: &[u8], b: u32, out_len: usize) -> Vec<u32> {
+/// `out.len() * b ≤ 8 * x.len()` 과 `b ≤ 32` 필요 (위반 시 panic — 조용히 틀린 값을 내지 않는다).
+pub fn base_2_b_into(x: &[u8], b: u32, out: &mut [u32]) {
+    assert!(b <= 32, "base_2^b digit must fit in u32");
     let mut in_bit: usize = 0;
-    let mut out = Vec::with_capacity(out_len);
-    for _ in 0..out_len {
+    for o in out.iter_mut() {
         let mut total: u32 = 0;
         for _ in 0..b {
             let byte = x[in_bit / 8];
@@ -36,15 +37,32 @@ pub fn base_2_b(x: &[u8], b: u32, out_len: usize) -> Vec<u32> {
             total = (total << 1) | (bit as u32);
             in_bit += 1;
         }
-        out.push(total);
+        *o = total;
     }
+}
+
+/// [`base_2_b_into`] 의 `Vec` wrapper (테스트 / KAT 용).
+pub fn base_2_b(x: &[u8], b: u32, out_len: usize) -> Vec<u32> {
+    let mut out = vec![0u32; out_len];
+    base_2_b_into(x, b, &mut out);
     out
 }
 
-/// FORS digest → k indices (각 A bits, big-endian).
-pub fn fors_msg_to_indices<P: SlhParam>(md: &[u8]) -> Vec<u32> {
-    base_2_b(md, P::A as u32, P::K)
+/// FORS digest → k indices (각 A bits, big-endian) 를 `out` (`K` 원소) 에 — heap 할당 없음.
+pub fn fors_msg_to_indices_into<P: SlhParam>(md: &[u8], out: &mut [u32]) {
+    assert_eq!(out.len(), P::K, "FORS index buffer must hold K indices");
+    base_2_b_into(md, P::A as u32, out);
 }
+
+/// [`fors_msg_to_indices_into`] 의 `Vec` wrapper (테스트 / KAT 용 — 서명 / 검증 경로는 stack 버퍼를 쓴다).
+pub fn fors_msg_to_indices<P: SlhParam>(md: &[u8]) -> Vec<u32> {
+    let mut out = vec![0u32; P::K];
+    fors_msg_to_indices_into::<P>(md, &mut out);
+    out
+}
+
+/// FORS root 전체 (`K · N` bytes) 의 최대 크기 — FIPS 205 Table 2 에서 K ≤ 35, N ≤ 32.
+const MAX_FORS_ROOTS_BYTES: usize = MAX_FORS_K * 32;
 
 /// FORS tree ADRS (type = FORS_TREE, keypair 유지) — height / index 는 호출자가 설정.
 #[inline]
@@ -120,7 +138,9 @@ where
 {
     let n = P::N;
     assert_eq!(out.len(), P::K * (P::A + 1) * n);
-    let indices = fors_msg_to_indices::<P>(md);
+    let mut index_buf = [0u32; MAX_FORS_K];
+    let indices = &mut index_buf[..P::K];
+    fors_msg_to_indices_into::<P>(md, indices);
     let tree_size = 1u32 << P::A;
 
     for ((i, &idx_i), tree_sig) in indices.iter().enumerate().zip(out.chunks_exact_mut((P::A + 1) * n)) {
@@ -164,7 +184,9 @@ where
     assert_eq!(sig_fors.len(), P::K * (P::A + 1) * n);
     assert_eq!(out.len(), n);
 
-    let indices = fors_msg_to_indices::<P>(md);
+    let mut index_buf = [0u32; MAX_FORS_K];
+    let indices = &mut index_buf[..P::K];
+    fors_msg_to_indices_into::<P>(md, indices);
     let tree_size = 1u32 << P::A;
     let mut roots_buf = [0u8; MAX_FORS_ROOTS_BYTES];
     let roots = &mut roots_buf[..P::K * n];
