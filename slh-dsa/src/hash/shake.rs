@@ -22,36 +22,47 @@ const RATE: usize = 136;
 /// `sha3::Shake256` (hasher + XOF reader) 대비 F/H/PRF (입력 < 136 B, permutation 1 회) 에서 **2.1× 빠르다**
 /// (실측 700 → 335 ns, 거의 bare `f1600` 341 ns) — SHAKE 변종 서명은 이 호출이 지배적 (REVIEW R-28 후속).
 /// 같은 permutation 구현 (RustCrypto `keccak`) 을 쓰고, 결과는 `sha3` 와 byte 단위로 같다
-/// (테스트 `direct_sponge_matches_sha3_for_all_lengths` + ACVP). 상태·버퍼는 사용 후 zeroize — `PRF` 는
-/// `SK.seed` 를 흡수하므로 (이전 `sha3` hasher 는 drop 시 지우지 않았다, REVIEW R-14).
+/// (테스트 `direct_sponge_matches_sha3_for_all_lengths` + ACVP).
+///
+/// 입력은 136-byte 블록 버퍼를 거치지 않고 `[u64; 25]` lane 에 **직접 XOR** 한다 (audit PERF-7): 버퍼 복사와
+/// 그 버퍼의 byte 단위 zeroize 가 없어지고, secret (`PRF` 의 `SK.seed`) 이 머무는 곳은 state 하나뿐 —
+/// 사용 후 zeroize (이전 `sha3` hasher 는 drop 시 지우지 않았다, REVIEW R-14).
 fn shake256_into(parts: &[&[u8]], out: &mut [u8]) {
     let mut st = [0u64; 25];
-    let mut block = [0u8; RATE];
+    // rate 안의 byte 위치 (0..RATE). lane = pos / 8, lane 안 byte = pos % 8 (little-endian).
     let mut pos = 0usize;
-    let absorb = |st: &mut [u64; 25], block: &[u8; RATE]| {
-        for (lane, chunk) in st.iter_mut().zip(block.chunks_exact(8)) {
-            *lane ^= u64::from_le_bytes(chunk.try_into().expect("8-byte chunk"));
-        }
-        keccak::f1600(st);
-    };
     for part in parts {
         let mut data: &[u8] = part;
-        while !data.is_empty() {
-            let take = (RATE - pos).min(data.len());
-            block[pos..pos + take].copy_from_slice(&data[..take]);
-            pos += take;
-            data = &data[take..];
+        // ① lane 경계까지 (또는 남은 입력이 8 bytes 미만이면 끝까지) byte 단위.
+        while !data.is_empty() && (pos % 8 != 0 || data.len() < 8) {
+            st[pos / 8] ^= (data[0] as u64) << (8 * (pos % 8));
+            pos += 1;
+            data = &data[1..];
             if pos == RATE {
-                absorb(&mut st, &block);
-                block = [0u8; RATE];
+                keccak::f1600(&mut st);
                 pos = 0;
             }
         }
+        // ② lane 단위 (RATE 는 8 의 배수라 permutation 뒤에도 정렬 유지).
+        while data.len() >= 8 {
+            st[pos / 8] ^= u64::from_le_bytes(data[..8].try_into().expect("8 bytes"));
+            pos += 8;
+            data = &data[8..];
+            if pos == RATE {
+                keccak::f1600(&mut st);
+                pos = 0;
+            }
+        }
+        // ③ 꼬리 (< 8 bytes, lane 경계에서 시작 → RATE 에 닿지 않는다).
+        for &b in data {
+            st[pos / 8] ^= (b as u64) << (8 * (pos % 8));
+            pos += 1;
+        }
     }
     // SHAKE 도메인 분리 0x1F + pad10*1.
-    block[pos] ^= 0x1F;
-    block[RATE - 1] ^= 0x80;
-    absorb(&mut st, &block);
+    st[pos / 8] ^= 0x1Fu64 << (8 * (pos % 8));
+    st[RATE / 8 - 1] ^= 0x80u64 << 56;
+    keccak::f1600(&mut st);
     let mut written = 0;
     loop {
         for (i, byte) in out[written..].iter_mut().take(RATE).enumerate() {
@@ -64,7 +75,55 @@ fn shake256_into(parts: &[&[u8]], out: &mut [u8]) {
         keccak::f1600(&mut st);
     }
     st.zeroize();
-    block.zeroize();
+}
+
+/// WOTS+ chain (audit PERF-7): `x ← F^steps(x)`, `F = SHAKE256(PK.seed ‖ ADRS ‖ M)[..N]`.
+///
+/// 입력 `PK.seed ‖ ADRS ‖ M` 은 2N + 32 ≤ 96 bytes < rate — 항상 permutation 1 회. N 이 8 의 배수이면
+/// 모든 필드가 lane 에 정렬되므로, padding 까지 넣은 **lane template** 을 chain 당 한 번 만들고 step 마다
+///
+/// - hash address (ADRS[28..32] = 절대 byte N+28..N+32 → lane `(N+24)/8` 의 상위 32 bit, big-endian 값) 와
+/// - `M` (lane `(N+32)/8` 부터 `N/8` 개)
+///
+/// 만 채워 permutation 한다. 출력의 앞 N bytes = lane `0..N/8` 이 다음 step 의 `M`. byte ↔ lane 변환은
+/// chain 의 처음과 끝에만 있다. 중간값 (WOTS+ secret 파생) 은 chain 끝에서 한 번 zeroize.
+fn shake_chain<const N: usize>(ctx: &[u8; N], adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
+    if N % 8 != 0 || N > 32 || x.len() != N {
+        // FIPS 205 의 N (16 / 24 / 32) 밖 — lane 정렬 가정이 깨지므로 기준 구현으로.
+        return super::chain_by_f::<ShakeHash<N>>(ctx, adrs, x, start, steps);
+    }
+    let lanes = N / 8;
+    let le = |b: &[u8]| u64::from_le_bytes(b.try_into().expect("8 bytes"));
+    let mut tmpl = [0u64; 25];
+    for (lane, c) in tmpl.iter_mut().zip(ctx.chunks_exact(8)) {
+        *lane = le(c);
+    }
+    for (lane, c) in tmpl[lanes..].iter_mut().zip(adrs.as_bytes().chunks_exact(8)) {
+        *lane = le(c);
+    }
+    let ha = (N + 24) / 8; // hash address 가 든 lane
+    let m0 = (N + 32) / 8; // M 의 첫 lane
+    tmpl[ha] &= 0xFFFF_FFFF; // hash address 자리 비움 (step 마다 채움)
+    tmpl[m0 + lanes] = 0x1F; // 절대 byte 2N+32 — SHAKE 도메인 분리
+    tmpl[RATE / 8 - 1] ^= 0x80u64 << 56; // pad10*1 의 마지막 bit
+
+    let mut cur = [0u64; 4];
+    for (lane, c) in cur.iter_mut().zip(x.chunks_exact(8)) {
+        *lane = le(c);
+    }
+    let mut st = [0u64; 25];
+    for j in start..start + steps {
+        st = tmpl;
+        st[ha] |= (j.swap_bytes() as u64) << 32;
+        st[m0..m0 + lanes].copy_from_slice(&cur[..lanes]);
+        keccak::f1600(&mut st);
+        cur[..lanes].copy_from_slice(&st[..lanes]);
+    }
+    for (c, lane) in x.chunks_exact_mut(8).zip(&cur) {
+        c.copy_from_slice(&lane.to_le_bytes());
+    }
+    st.zeroize();
+    cur.zeroize();
 }
 
 /// 내부 SHAKE256 호출 — 가변 input parts 를 합쳐 `out_bytes` squeeze.
@@ -90,6 +149,10 @@ impl<const N: usize> HashFns for ShakeHash<N> {
 
     fn f_into(ctx: &[u8; N], adrs: &Adrs, m_1: &[u8], out: &mut [u8]) {
         shake256_into(&[ctx, adrs.as_bytes(), m_1], out);
+    }
+
+    fn chain_inplace(ctx: &[u8; N], adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
+        shake_chain::<N>(ctx, adrs, x, start, steps);
     }
 
     fn h(ctx: &[u8; N], adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
@@ -318,6 +381,27 @@ mod tests {
             for out_len in [1usize, 16, 32, 135, 136, 137, 300] {
                 let got = shake256(out_len, &[&msg[..split], &msg[split..]]);
                 assert_eq!(got, reference(&[msg], out_len), "len {len} out {out_len}");
+            }
+        }
+    }
+
+    /// lane 직접 흡수의 세 경로 (byte 단위 선두 / lane 단위 / 꼬리) 가 조각 경계 위치와 무관하게 맞다 —
+    /// 모든 (첫 조각 길이 0..=17, 둘째 조각 길이 0..=17) 조합 + 나머지, rate 경계를 넘는 총 길이 포함.
+    #[test]
+    fn direct_sponge_matches_sha3_for_all_part_alignments() {
+        use sha3::digest::{ExtendableOutput, Update, XofReader};
+        let data: Vec<u8> = (0..300u32).map(|i| (i.wrapping_mul(40503) >> 7) as u8).collect();
+        for total in [0usize, 5, 31, 64, 127, 135, 136, 137, 150, 271, 272, 273, 300] {
+            let msg = &data[..total];
+            let mut h = sha3::Shake256::default();
+            h.update(msg);
+            let mut want = [0u8; 48];
+            h.finalize_xof().read(&mut want);
+            for a in 0..=17usize.min(total) {
+                for b in 0..=17usize.min(total - a) {
+                    let got = shake256(48, &[&msg[..a], &msg[a..a + b], &[], &msg[a + b..]]);
+                    assert_eq!(got, want, "total {total} parts {a}/{b}");
+                }
             }
         }
     }

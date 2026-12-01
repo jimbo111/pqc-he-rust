@@ -47,16 +47,7 @@ pub trait HashFns {
     /// 기본 구현은 [`Self::f_into`] 반복. SHA-2 / SHAKE 구현은 입력 블록을 chain 당 한 번만 만들고
     /// hash address 와 `M` 만 갈아끼우도록 override 한다 (audit PERF-1 / PERF-7).
     fn chain_inplace(ctx: &Self::Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
-        let n = x.len();
-        let mut tmp = [0u8; 32];
-        let mut a = *adrs;
-        for j in start..start + steps {
-            a.set_hash_address(j);
-            Self::f_into(ctx, &a, x, &mut tmp[..n]);
-            x.copy_from_slice(&tmp[..n]);
-        }
-        // chain 중간값은 WOTS+ secret 에서 파생 — 지운다.
-        zeroize::Zeroize::zeroize(&mut tmp);
+        chain_by_f::<Self>(ctx, adrs, x, start, steps);
     }
 
     /// `H(PK.seed, ADRS, M_1, M_2)` — tree node (2-input).
@@ -97,6 +88,20 @@ pub trait HashFns {
     /// SHAKE: `SHAKE256(R || PK.seed || PK.root || M, 8m)`.
     /// SHA-2: `MGF1-SHA-256/512(R || PK.seed || SHA(R || PK.seed || PK.root || M), m)`.
     fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8>;
+}
+
+/// [`HashFns::chain_inplace`] 의 기준 구현 — `f_into` 를 hash address 를 바꿔 가며 반복.
+pub(crate) fn chain_by_f<H: HashFns + ?Sized>(ctx: &H::Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
+    let n = x.len();
+    let mut tmp = [0u8; 32];
+    let mut a = *adrs;
+    for j in start..start + steps {
+        a.set_hash_address(j);
+        H::f_into(ctx, &a, x, &mut tmp[..n]);
+        x.copy_from_slice(&tmp[..n]);
+    }
+    // chain 중간값은 WOTS+ secret 에서 파생 — 지운다.
+    zeroize::Zeroize::zeroize(&mut tmp);
 }
 
 /// 현재 frame **아래** stack `8·W` bytes 를 0 으로 덮는다 (volatile write).
