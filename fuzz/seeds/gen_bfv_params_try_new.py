@@ -18,8 +18,10 @@ def m3(q, n):         # 2N·m + 1, m < 2^52
     assert r == 0 and m < 1 << 52
     return m << 8 | 3
 
-def seed(name, log_n, k_primes, t, eta, ctor=0, wide_t=False, sparse=None, special=0, b20=0, step=0):
-    flags = ctor | (4 if wide_t else 0) | (8 if sparse is not None else 0)
+# dist (flags bit 4–5): 0 = CBD(eta), 1 = Gaussian σ = 3.19, 2 = Gaussian σ = eta/4,
+#                       3 = Gaussian σ = eta/4 + tail bound = step byte
+def seed(name, log_n, k_primes, t, eta, ctor=0, wide_t=False, sparse=None, special=0, b20=0, step=0, dist=0):
+    flags = ctor | (4 if wide_t else 0) | (8 if sparse is not None else 0) | dist << 4
     d = bytes([log_n, flags, len(k_primes) - 1, eta]) + struct.pack('<Q', t) + struct.pack('<Q', special)
     d += bytes([sparse if sparse is not None else b20, step & 0xFF])
     for p in k_primes:
@@ -42,4 +44,13 @@ seed('n64_sparse64', 6, [m2(59), m2(59)], 2, 21, sparse=64)
 seed('n8_wide_t_61bit', 3, [m2(61), m2(61), m2(61)], (1 << 61) - 1, 21, wide_t=True, step=1)
 seed('n8_q_above_special', 3, [m2(62), m2(61)], 65537, 21)
 seed('n2pow17_one_prime', 17, [m2(59)], 2, 21)
+# 오차 분포 (flags bit 4–5) — 위 seed 들은 dist = 0 (CBD) 이라 이전과 byte 단위로 같다.
+seed('n64_gauss_he_std', 6, [m2(59), m2(59)], 65537, 0, b20=15, step=5, dist=1)
+seed('n64_gauss_sigma8_special', 6, [m2(59), m2(59), m2(59)], 257, 32, ctor=1, special=m2(61), step=-7, dist=2)
+seed('n16_gauss_tail_bound', 4, [m2(60), m2(60), m2(60), m2(61)], 65537, 13, ctor=2, step=24, dist=3)  # σ = 3.25, B = 24
+seed('n16_gauss_sigma64', 4, [m2(60), m2(60)], 257, 255, dist=2)             # σ = 63.75, B = 861
+seed('n4_gauss_bound_rejected', 2, [m1(17), m1(41)], 2, 0, b20=3, dist=1)    # 2·44 ≥ 17
+seed('n64_gauss_small_special', 6, [m2(60), m2(60)], 257, 0, ctor=1, special=m3(257, 64), dist=1)  # 2·44 < P = 257
+seed('n8_gauss_sigma_out_of_range', 3, [m2(61), m2(61)], 257, 1, dist=2)     # σ = 1/4
+seed('n256_gauss_single', 8, [m3(0x3FFFFFFFFC001, 256)], 2, 0, dist=1)
 print(sorted(os.listdir(out)))
