@@ -39,7 +39,8 @@ pub struct BfvParams {
 impl BfvParams {
     /// 검증 후 생성 — 실패하면 [`ParamError`] (결정 A3). 하위 계층 (NTT, `Modulus`, HPS) 의 assert 조건을
     /// 모두 미리 검사한다: N 2 의 거듭제곱, q 소수 ∈ [3, 2^62), `2N | q − 1`, ψ primitive, gcd(t, q) = 1,
-    /// Δ = ⌊q/t⌋ ≥ 2, 2η < q, sparse weight.
+    /// Δ = ⌊q/t⌋ ≥ 2, 2η < q, sparse weight, fresh 복호 조건 `2·(t·B + (t − 1)²) < q`
+    /// ([`crate::error::fresh_noise_bound`]).
     pub fn try_new(
         n: usize,
         q: u64,

@@ -160,11 +160,11 @@ fn galois_pt(a: &[u64], g: u64, t: u64) -> Vec<u64> {
     o
 }
 
-/// fresh 암호문이 반드시 맞아야 하는 크기 조건 (잡음 ≤ t·η·(2N+1) 의 넉넉한 상한) — budget 과 무관한 해석적 기준.
-fn fresh_must_decrypt(q_bits: u32, t: u64, n: usize) -> bool {
-    // t·v (≈ t·η·(2N+1)) 와 (Q mod t)·m (< t²) 둘 다 Q/2 아래여야 한다 → t 비트를 두 번 센다.
-    q_bits > 2 * (64 - t.leading_zeros()) + 2 * n.trailing_zeros() + 16
-}
+/// fresh 암호문은 **생성된 모든 파라미터에서** 맞아야 한다 — 검증이 `2·(t·B + (t − 1)²) < Q`
+/// (`bfv::error::fresh_noise_bound`, `ParamError::PlaintextModulusTooLarge`) 를 보장한다. 이전엔 하니스가 따로
+/// 크기 조건 (`bits(Q) > 2·bits(t) + 2·log₂N + 16`) 을 두고 그 밖의 파라미터는 budget 으로만 걸렀다.
+/// B 가 확률적 상한 (8σ) 인 큰 N 에서의 실패 확률은 계수당 < 2^−49.
+const FRESH_MUST_DECRYPT: bool = true;
 
 /// budget ≥ `MIN_BUDGET` (또는 `force`) 이면 복호가 기대값과 같아야 한다.
 fn check(what: &str, p: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext, want: &[u64]) {
@@ -205,8 +205,10 @@ fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
     let m1: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
     let m2: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
     let (c1, c2) = (encrypt(&mut rng, p, &pk, &m1), encrypt(&mut rng, p, &pk, &m2));
-    let q_bits: u32 = p.basis.primes.iter().map(|q| 64 - q.leading_zeros()).sum();
-    check_if("fresh", p, &sk, &c1, &m1, fresh_must_decrypt(q_bits, t, n));
+    check_if("fresh", p, &sk, &c1, &m1, FRESH_MUST_DECRYPT);
+    // 최대 평문 (모든 계수 t − 1) — `(Q mod t)·m` 항의 최악.
+    let m_max = vec![t - 1; n];
+    check_if("fresh (max plaintext)", p, &sk, &encrypt(&mut rng, p, &pk, &m_max), &m_max, FRESH_MUST_DECRYPT);
     let prod = negacyclic(&m1, &m2, t);
     let c3 = hom_mul(p, &c1, &c2);
     check("mul", p, &sk, &c3, &prod);
@@ -245,7 +247,7 @@ fn single_pipeline(p: &BfvParams, data: &[u8]) {
     let m1: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
     let m2: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
     let (c1, c2) = (encrypt(&mut rng, p, &pk, &m1), encrypt(&mut rng, p, &pk, &m2));
-    if fresh_must_decrypt(64 - p.q.leading_zeros(), t, n) || invariant_noise_budget(p, &sk, &c1) >= MIN_BUDGET {
+    if FRESH_MUST_DECRYPT {
         assert_eq!(decrypt(p, &sk, &c1), m1, "single fresh n={n} q={} t={t}", p.q);
     }
     let prod = negacyclic(&m1, &m2, t);
@@ -347,7 +349,6 @@ fuzz_target!(|data: &[u8]| {
         let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 0));
         let (sk, pk) = keygen(&mut rng, &p);
         let m: Vec<u64> = (0..n as u64).map(|i| i % 2 % p.t).collect();
-        let q_bits: u32 = p.basis.primes.iter().map(|&q| bits(q)).sum();
-        check_if("fresh (mid n)", &p, &sk, &encrypt(&mut rng, &p, &pk, &m), &m, fresh_must_decrypt(q_bits, p.t, n));
+        check_if("fresh (mid n)", &p, &sk, &encrypt(&mut rng, &p, &pk, &m), &m, FRESH_MUST_DECRYPT);
     }
 });

@@ -193,8 +193,11 @@ relin 은 0 bit.
 
 1. 필요한 곱셈 depth d 와 평문 modulus t 를 정한다 (batching 이면 t 소수, t ≡ 1 mod 2N).
    **t² 은 Q 보다 충분히 작아야 한다**: 복호 조건은 `|t·v − (Q mod t)·m| < Q/2` 이고 둘째 항이 t² 까지 커진다.
-   파라미터 검증은 `Δ = ⌊Q/t⌋ ≥ 2` 만 보므로 `t ≈ 2^61, Q ≈ 2^89` 같은 조합은 생성은 되지만 fresh 암호문도 복호가
-   틀린다 (2026-12-01 fuzz 로 확인 — budget 0).
+   파라미터 검증이 이 조건을 본다 (2026-12-01, `ParamError::PlaintextModulusTooLarge`):
+   **`2·(t·B + (t − 1)²) < Q`**, `B = min(η·(2N + 1), 8·(⌊√(η·(4N + 3)/6)⌋ + 1))` = fresh 잡음 `v = e·u + e1 + e2·s`
+   의 상한 (`bfv::error::fresh_noise_bound` — 최악값 또는 8σ, 계수당 초과 확률 < 2^−49). 이전엔 `Δ = ⌊Q/t⌋ ≥ 2` 만
+   봐서 `t ≈ 2^61.5, Q ≈ 2^89` 같은 조합이 생성되고 fresh 암호문부터 복호가 틀렸다 (fuzz 로 확인 — budget 0).
+   하위 level (`try_next_level_params`) 도 같은 조건으로 거부된다. fresh 기준의 **하한**일 뿐 — depth 는 2 번 이하로.
 2. §2 식으로 필요한 log q 를 어림 → 보안 표 (HE Standard, 결정 B11 이후 `security_level()`) 로 최소 N 결정.
    RNS 변종은 **special prime 까지 합친 비트 수**가 표 안이어야 한다 (§3.5) — data level 에 쓸 수 있는 건
    `상한 − bits(P)`.

@@ -175,9 +175,24 @@ mod tests {
             (q62, (1u64 << 60) + 1),
         ];
         let mut rng = ChaCha20Rng::from_seed([0xD9; 32]);
+        let mut through_params = 0;
         for (q, t) in cases {
-            let p = BfvParams::new_auto_psi(n, q, t, u, 1);
-            let (sk, _) = keygen(&mut rng, &p);
+            // 반올림 산술 자체는 t 가 q 에 가까워도 정의된다 → `HpsContext` 를 직접 쓴다. 그런 (q, t) 는 이제
+            // `BfvParams` 로는 만들 수 없다 (`PlaintextModulusTooLarge` — fresh 암호문도 복호 불가). 만들 수 있는
+            // 조합에서는 `decrypt` (phase 계산 + 같은 반올림) 가 같은 값을 내는지도 본다.
+            let hps = crate::rns_bfv::hps::HpsContext::new(n, &[q], t);
+            let with_params = BfvParams::try_new_auto_psi(n, q, t, u, 1).ok().map(|p| {
+                let (sk, _) = keygen(&mut rng, &p);
+                (p, sk)
+            });
+            through_params += with_params.is_some() as usize;
+            let decrypt = |phase: &[u64]| -> Vec<u64> {
+                let got = hps.decrypt_scale(&RnsPoly::from_residues(vec![phase.to_vec()]));
+                if let Some((p, sk)) = &with_params {
+                    assert_eq!(super::decrypt(p, sk, &ct_with_phase(p, phase)), got, "q={q} t={t}");
+                }
+                got
+            };
             let m = lattice_math::mod_arith::Modulus::new(q);
             let t_inv = m.inv(t % q);
             // (1) 임의 phase + 양 끝.
@@ -187,7 +202,7 @@ mod tests {
                     phase[..4].copy_from_slice(&[0, 1, q - 1, q / 2]);
                 }
                 // 경계 근처 (거리 < 2^12) 는 (2) 에서 따로 — 임의 phase 가 우연히 들어갈 확률은 62-bit q 에서 ≈ 2^-49.
-                assert_eq!(decrypt(&p, &sk, &ct_with_phase(&p, &phase)), round_u128_reference(q, t, &phase), "q={q} t={t}");
+                assert_eq!(decrypt(&phase), round_u128_reference(q, t, &phase), "q={q} t={t}");
             }
             // (2) 반올림 경계: t·c ≡ ⌊q/2⌋ + δ (mod q).
             let deltas: Vec<i64> = (-32..=32).chain([-(1 << 12), 1 << 12, -(1 << 20), 1 << 20]).collect();
@@ -197,7 +212,7 @@ mod tests {
                     let target = (q / 2).wrapping_add_signed(d) % q;
                     *c = m.mul(target, t_inv);
                 }
-                let got = decrypt(&p, &sk, &ct_with_phase(&p, &phase));
+                let got = decrypt(&phase);
                 let want = round_u128_reference(q, t, &phase);
                 for (j, &d) in chunk.iter().enumerate() {
                     if q < 1 << 50 || d.unsigned_abs() >= 1 << 12 {
@@ -209,6 +224,7 @@ mod tests {
                 }
             }
         }
+        assert_eq!(through_params, 5, "the five decryptable (q, t) pairs must also go through decrypt()");
     }
 
     /// n=1024, t=2 용 NTT prime (q ≡ 1 mod 2048) 중 2^bits 미만 최대값.

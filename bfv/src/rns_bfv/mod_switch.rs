@@ -30,6 +30,7 @@ pub fn next_level_params(params: &RnsBfvParams) -> RnsBfvParams {
 /// [`next_level_params`] 의 `Result` 판 (BFV-2). 실패하는 경우:
 /// - 소수가 1 개뿐 → [`ParamError::PrimeCount`]`(0)` (뗄 소수가 없음);
 /// - 남는 `Q' = Q / q_last` 가 `2t` 미만 → [`ParamError::DeltaTooSmall`] (t 가 큰 파라미터의 최하위 level);
+/// - 남는 `Q'` 가 fresh 복호 조건 `2·(t·B + (t − 1)²) < Q'` 을 못 채움 → [`ParamError::PlaintextModulusTooLarge`];
 /// - 남는 소수 중 가장 작은 것이 `2η` 이하 → [`ParamError::EtaOutOfRange`] (불가능 — 상위 level 이 이미 검사).
 pub fn try_next_level_params(params: &RnsBfvParams) -> Result<RnsBfvParams, ParamError> {
     let k = params.k();
@@ -180,10 +181,13 @@ mod tests {
     #[test]
     fn try_next_level_params_reports_instead_of_panicking() {
         let u = crate::SecretDist::UniformTernary;
-        // Q = 17·7681, t = 1000: 최상위는 Δ = 130, 하위 (Q' = 17) 는 Δ = 0.
-        let top = RnsBfvParams::try_new_auto_psi(4, vec![17, 7681], 1000, u, 1).unwrap();
+        // Q = 17·786433 ≈ 1.3·10^7, t = 1000: 최상위는 성립 (2·(t·B + (t − 1)²) ≈ 2.0·10^6 < Q), 하위 (Q' = 17) 는 Δ = 0.
+        let top = RnsBfvParams::try_new_auto_psi(4, vec![17, 786433], 1000, u, 1).unwrap();
         assert_eq!(try_next_level_params(&top).err(), Some(ParamError::DeltaTooSmall { t: 1000 }));
         assert!(std::panic::catch_unwind(|| next_level_params(&top)).is_err());
+        // Δ ≥ 2 여도 fresh 복호 조건이 깨지는 하위 level: Q' = 17, t = 8 (Δ = 2, 2·(t·B + 49) = 242 ≥ 17).
+        let top = RnsBfvParams::try_new_auto_psi(4, vec![17, 7681], 8, u, 1).unwrap();
+        assert_eq!(try_next_level_params(&top).err(), Some(ParamError::PlaintextModulusTooLarge { t: 8 }));
         let one = RnsBfvParams::try_new_auto_psi(4, vec![7681], 8, u, 1).unwrap();
         assert_eq!(try_next_level_params(&one).err(), Some(ParamError::PrimeCount(0)));
         let ok = RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, u, 1).unwrap();

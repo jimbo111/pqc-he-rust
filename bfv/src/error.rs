@@ -63,6 +63,13 @@ pub enum ParamError {
         /// 평문 modulus.
         t: u64,
     },
+    /// t 가 Q 에 비해 너무 커서 **fresh 암호문조차 복호를 보장할 수 없음**:
+    /// `2·(t·B + (t − 1)²) ≥ Q`, `B` = [`fresh_noise_bound`]`(N, η)`. 근거는 그 함수의 doc.
+    /// (대략 `bits(Q) < 2·bits(t)` — 예: t ≈ 2^61.5, Q ≈ 2^89 는 Δ ≥ 2 여도 복호 불가.)
+    PlaintextModulusTooLarge {
+        /// 평문 modulus.
+        t: u64,
+    },
     /// 2η ≥ min q_i (signed 오차의 mod q 표현이 겹침) 또는 η ∉ [1, 32].
     EtaOutOfRange {
         /// CBD η.
@@ -100,6 +107,10 @@ impl fmt::Display for ParamError {
                 write!(f, "plaintext modulus t = {t} must be in (1, 2^62) and coprime to every q_i")
             }
             ParamError::DeltaTooSmall { t } => write!(f, "t = {t} too large: Δ = ⌊q/t⌋ must be ≥ 2"),
+            ParamError::PlaintextModulusTooLarge { t } => write!(
+                f,
+                "t = {t} too large for Q: fresh ciphertexts need 2·(t·B + (t − 1)²) < Q (B = fresh noise bound)"
+            ),
             ParamError::EtaOutOfRange { eta, min_q } => {
                 write!(f, "CBD η = {eta} out of [1, 32] or too large for smallest prime {min_q}")
             }
@@ -123,6 +134,29 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
         (a, b) = (b, a % b);
     }
     a
+}
+
+/// fresh 암호문의 잡음 `v = e·u + e1 + e2·s` 의 계수 크기 상한 `B` (정수).
+///
+/// `e, e1, e2 ← CBD(η)` (`|·| ≤ η`, 분산 η/2), `u` uniform ternary (분산 2/3), `s` ternary (`|·| ≤ 1`):
+/// - 최악: `|v| ≤ η·N + η + η·N = η·(2N + 1)`.
+/// - 확률적: 계수마다 독립 항 2N + 1 개의 합, `σ² ≤ 2N·(η/2)·(2/3) + η/2 = η·(4N + 3)/6`
+///   (sparse secret 은 더 작다). `8·(⌊σ⌋ + 1) > 8σ` 를 넘을 확률은 계수당 < 2^−49.
+///
+/// `B = min(η·(2N + 1), 8·(⌊√(η·(4N + 3)/6)⌋ + 1))`.
+///
+/// # 복호 조건 ([`ParamError::PlaintextModulusTooLarge`])
+///
+/// `Q = Δ·t + r` (`r = Q mod t < t`) 이므로 fresh phase `Δ·m + v` 에 대해
+/// `t·(Δ·m + v) = Q·m + (t·v − r·m)` — 복호 `round(t·phase / Q)` 가 `m` 이려면 `|t·v − r·m| < Q/2`.
+/// `r, m ≤ t − 1` 이므로 **`2·(t·B + (t − 1)²) < Q`** 이면 충분하다. `r·m` 항은 잡음과 달리 결정적 (평문이
+/// 고른다) 이라, `t² > Q/2` 이면 잡음이 0 이어도 틀린다 — `Δ ≥ 2` 검사만으로는 못 막던 경우 (fuzz: t ≈ 2^61.5,
+/// Q ≈ 2^89). 이 조건은 fresh 암호문 기준의 **하한**이다: 곱셈 depth 는 `invariant_noise_budget` 로 따로 잴 것.
+pub fn fresh_noise_bound(n: usize, eta: usize) -> u64 {
+    let (n, eta) = (n as u64, eta as u64);
+    let worst = eta * (2 * n + 1);
+    let tail = 8 * ((eta * (4 * n + 3) / 6).isqrt() + 1);
+    worst.min(tail)
 }
 
 /// 공통 검증. `psis = None` 이면 각 소수의 최소 primitive root 를 찾아 돌려준다.
@@ -182,6 +216,13 @@ pub(crate) fn validate(
         if h < crate::secret::MIN_SPARSE_WEIGHT.min(n) || h > n {
             return Err(ParamError::SparseWeight(h));
         }
+    }
+    // fresh 암호문 복호 조건 `2·(t·B + (t − 1)²) < Q` ([`fresh_noise_bound`]). 좌변 < 2^127 (t < 2^62, B < 2^24)
+    // 이므로 Q 가 u128 을 넘으면 자명. η 검사 뒤에 둔다 (B 가 η 에 의존 — η 오류가 먼저 보고되도록).
+    let b = fresh_noise_bound(n, eta) as u128;
+    let need = 2 * (t as u128 * b + (t as u128 - 1) * (t as u128 - 1));
+    if product.is_some_and(|q| need >= q) {
+        return Err(ParamError::PlaintextModulusTooLarge { t });
     }
     match psis {
         Some(psis) => {
