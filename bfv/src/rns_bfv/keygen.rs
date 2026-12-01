@@ -9,7 +9,7 @@ use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::params::RnsBfvParams;
-use crate::error::{check_rows, Error};
+use crate::error::Error;
 
 extern crate alloc;
 
@@ -40,6 +40,16 @@ impl core::fmt::Debug for RnsSecretKey {
 
 /// Multi-prime BFV 공개키 `(b, a)` — 둘 다 RNS NTT 도메인. 필드는 공개 (공개 데이터, 직렬화는 호출자 몫) —
 /// 외부에서 온 키는 [`RnsPublicKey::validate`] 로 확인된다 (`encrypt` / `try_encrypt` 가 진입부에서 부른다).
+///
+/// # 행 구성 — key level (`Q·P`)
+///
+/// [`keygen`] 이 만드는 키는 **`k + 1` 행**: data prime `q_0 … q_{k−1}` 의 행 뒤에 special prime `P` 의 행이 하나
+/// 더 있다 (SEAL 의 공개키가 전체 `coeff_modulus` 위에 있는 것과 같다). 암호화가 `Q·P` 에서 한 뒤 P 를 나눠 떼어
+/// fresh 잡음을 `1/P` 로 줄이는 데 쓴다 ([`super::encrypt::encrypt`]). 공개키는 `R_{Q·P}` 위의 RLWE 표본이 되지만
+/// [`RnsBfvParams::security_level`] 은 원래 `Q·P` 기준이다 (relin / Galois key 와 같은 modulus).
+///
+/// `k` 행짜리 키 (data level — 앞 `k` 행만 남긴 것, 이전 형식) 도 유효하다: 암호화가 `Q` 에서 바로 하고 잡음만 크다.
+/// 하위 level params 로 암호화하려면 그 level 의 data 행 (+ 원하면 마지막 P 행) 만 남긴 키를 쓴다.
 #[derive(Clone, Debug)]
 pub struct RnsPublicKey {
     /// b = -(a·s) + e.
@@ -49,10 +59,10 @@ pub struct RnsPublicKey {
 }
 
 impl RnsPublicKey {
-    /// 모양·범위 검증 (BFV-3): `b`, `a` 둘 다 `params.k()` 행 × N, residue `< q_i`.
+    /// 모양·범위 검증 (BFV-3): `b`, `a` 둘 다 `params.k() + 1` 행 (key level — 마지막 행은 special prime) 또는
+    /// 둘 다 `params.k()` 행 (data level) × N, residue `<` 그 행의 소수.
     pub fn validate(&self, params: &RnsBfvParams) -> Result<(), Error> {
-        check_rows("public key b", &self.b_ntt.residues, params.basis.primes(), params.n)?;
-        check_rows("public key a", &self.a_ntt.residues, params.basis.primes(), params.n)
+        super::encrypt::check_public_key_rows(params, &self.b_ntt.residues, &self.a_ntt.residues).map(|_| ())
     }
 }
 
@@ -172,7 +182,7 @@ pub(crate) fn signed_to_rns(x: &[i64], basis: &RnsBasis) -> RnsPoly {
     }
 }
 
-/// BFV keygen (multi-prime).
+/// BFV keygen (multi-prime). 공개키는 key level (`k + 1` 행 — [`RnsPublicKey`] doc).
 pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, RnsPublicKey) {
     let n = params.n;
     let k = params.k();
@@ -195,6 +205,16 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (Rn
     let mut a_rows = Vec::with_capacity(k);
     for ((a, s), tab) in a_coeff.into_iter().zip(&s_ntt.residues).zip(params.ntt_tables().iter()) {
         let (b, a) = crate::kernel::public_key_row(a, s, &e_signed, tab);
+        b_rows.push(b);
+        a_rows.push(a);
+    }
+    // 5. special prime 행 (key level 공개키 — 타입 doc): 같은 `s`, `e` 로 `b_P = −a_P·s + e mod P`. `a_P` 는 **맨 뒤에**
+    //    뽑는다 — data 행은 이 행이 없던 때와 같은 seed 에서 bit 단위로 같다. key-switching modulus 가 없는
+    //    single-prime view 에는 이 행이 없다.
+    if let Some(tab) = params.key_level_table(k + 1) {
+        let a = sample_uniform_poly(rng, n, tab.modulus().q());
+        let s_p = Zeroizing::new(crate::kernel::signed_to_ntt(&s_signed, tab));
+        let (b, a) = crate::kernel::public_key_row(a, &s_p, &e_signed, tab);
         b_rows.push(b);
         a_rows.push(a);
     }
@@ -228,7 +248,11 @@ mod tests {
         assert_eq!(sk.s_coeff.n(), 4);
         assert_eq!(sk.s_coeff.k(), 2);
         assert_eq!(pk.b_ntt.n(), 4);
-        assert_eq!(pk.a_ntt.k(), 2);
+        // key level 공개키: data prime 2 행 + special prime 1 행.
+        assert_eq!((pk.b_ntt.k(), pk.a_ntt.k()), (3, 3));
+        assert_eq!(pk.validate(&params), Ok(()));
+        let p = params.special_prime();
+        assert!(pk.b_ntt.residues[2].iter().chain(&pk.a_ntt.residues[2]).all(|&x| x < p));
     }
 
     #[test]
@@ -237,9 +261,19 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([0xAA; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
 
-        // Compute (b + a*s) in NTT, then INTT, then check small.
-        let mut t = pk.b_ntt.clone();
-        let mut as_term = pk.a_ntt.clone();
+        // special prime 행도 같은 `s`, 같은 `e` 의 RLWE 표본: (b_P + a_P·s) 의 계수가 data 행의 오차와 같다.
+        let tab = params.special_ntt();
+        let (mp, q0) = (tab.modulus(), params.basis.primes()[0]);
+        let s_p: Vec<i64> = sk.s_coeff.residues[0].iter().map(|&c| if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 }).collect();
+        let s_p = crate::kernel::signed_to_ntt(&s_p, tab);
+        let mut e_p: Vec<u64> =
+            pk.b_ntt.residues[2].iter().zip(&pk.a_ntt.residues[2]).zip(&s_p).map(|((&b, &a), &s)| mp.add(b, mp.mul(a, s))).collect();
+        lattice_math::ntt::ntt_inverse(&mut e_p, tab);
+
+        // Compute (b + a*s) in NTT, then INTT, then check small. (data 행)
+        let data = |p: &RnsPoly| RnsPoly::from_residues(p.residues[..2].to_vec());
+        let mut t = data(&pk.b_ntt);
+        let mut as_term = data(&pk.a_ntt);
         as_term.pointwise_mul_assign(&sk.s_ntt, &params.basis);
         t.add_assign(&as_term, &params.basis);
         t.ntt_inverse_assign(params.ntt_tables());
@@ -252,5 +286,8 @@ mod tests {
             let abs = if v > q0 / 2 { q0 - v } else { v };
             assert!(abs <= params.error_dist.max_abs(), "noise too big: {}", abs);
         }
+        // special prime 행은 같은 오차의 mod P 표현이다.
+        let want: Vec<u64> = t.residues[0].iter().map(|&v| if v > q0 / 2 { mp.q() - (q0 - v) } else { v }).collect();
+        assert_eq!(e_p, want, "special-prime row carries the same error");
     }
 }

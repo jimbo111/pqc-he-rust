@@ -245,11 +245,28 @@ fn plaintexts_and_public_keys_are_checked_on_encrypt() {
     assert_eq!(try_encrypt(&mut f.rng, &p, &f.pk, &over), Err(Error::PlaintextRange));
     assert!(panics(|| encrypt(&mut f.rng, &p, &f.pk, &over)));
 
+    // keygen 의 공개키는 key level: data prime 3 행 + special prime 1 행. `b` 의 행 수가 모양을 정하고 `a` 는 같아야 한다.
+    assert_eq!((f.pk.b_ntt.residues.len(), f.pk.a_ntt.residues.len()), (4, 4));
     let mut pk = f.pk.clone();
     pk.a_ntt.residues.pop();
-    let want = Error::Level { what: "public key a", expected: 3, got: 2 };
+    let want = Error::Level { what: "public key a", expected: 4, got: 3 };
     assert_eq!(pk.validate(&p), Err(want.clone()));
     assert_eq!(try_encrypt(&mut f.rng, &p, &pk, &f.m), Err(want));
+    // special prime 행까지 둘 다 떼면 data level 공개키 — 유효하고, 같은 평문으로 복호된다.
+    pk.b_ntt.residues.pop();
+    assert_eq!(pk.validate(&p), Ok(()));
+    let ct = try_encrypt(&mut f.rng, &p, &pk, &f.m).unwrap();
+    assert_eq!(try_decrypt(&p, &f.sk, &ct), Ok(f.m.clone()));
+    // 그보다 적거나 (2 행) 많으면 (5 행) data level 기준으로 거부.
+    pk.b_ntt.residues.pop();
+    assert_eq!(pk.validate(&p), Err(Error::Level { what: "public key b", expected: 3, got: 2 }));
+    let mut pk = f.pk.clone();
+    pk.b_ntt.residues.push(vec![0; N]);
+    assert_eq!(pk.validate(&p), Err(Error::Level { what: "public key b", expected: 3, got: 5 }));
+    // special prime 행의 residue 는 P 미만이어야 한다.
+    let mut pk = f.pk.clone();
+    pk.a_ntt.residues[3][0] = p.special_prime();
+    assert_eq!(try_encrypt(&mut f.rng, &p, &pk, &f.m), Err(Error::ResidueOutOfRange { what: "public key a" }));
     let mut pk = f.pk.clone();
     pk.b_ntt.residues[0][3] = PRIMES[0];
     assert_eq!(try_encrypt(&mut f.rng, &p, &pk, &f.m), Err(Error::ResidueOutOfRange { what: "public key b" }));

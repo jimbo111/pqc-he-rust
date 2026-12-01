@@ -23,7 +23,8 @@
 //!
 //! 1. **키·암호문 호환** — SEAL keygen → SEAL encrypt → 우리 decrypt; 우리 keygen → SEAL 에 sk 주입 →
 //!    우리 encrypt → SEAL decrypt. 같은 암호문의 **noise budget 을 SEAL 과 우리가 각각 계산해 비교**
-//!    (같은 정의 — R-20).
+//!    (같은 정의 — R-20). 그리고 **우리 fresh 암호문과 SEAL 자신의 fresh 암호문의 budget 이 1 bit 안** (같은 키 ·
+//!    같은 평문; n = 4096 … 32768, Gaussian params 포함).
 //! 2. **우리 연산 → SEAL 복호** — 우리 HomAdd, HPS HomMul (3 성분), HomMul + special-prime relin.
 //! 3. **SEAL 연산 → 우리 복호** — SEAL multiply (3 성분, relin 없이) 와 multiply + relinearize.
 //!
@@ -303,7 +304,15 @@ mod live {
             assert_eq!(seal.decrypt(&raw, 2), m, "our ct → SEAL decrypt (seed {seed})");
             let (theirs, ours) = (seal.noise_budget(&raw, 2), try_invariant_noise_budget(&p, &sk, &ct).unwrap());
             assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
-            assert_eq!(try_decrypt(&p, &sk, &from_raw(&p, &seal.encrypt(&m))).unwrap(), m);
+            // **fresh budget 이 SEAL 자신의 암호문과 같다** (같은 키 · 같은 평문): 우리 암호화도 key level (Q·P) 에서
+            // 한 뒤 P 로 나누고 `round(Q·m/t)` 로 scale 한다. 이전 (data level, `Δ·m`) 엔 39 vs 49 였다
+            // (`dir/noise-notes.md` §3.7).
+            let seal_raw = seal.encrypt(&m);
+            let seal_fresh = seal.noise_budget(&seal_raw, 2);
+            eprintln!("fresh budget, same key and plaintext: our ct {theirs} / SEAL's own ct {seal_fresh}");
+            assert!(theirs >= 48, "fresh budget of our ciphertext (SEAL's count) {theirs} < 48");
+            assert!(theirs.abs_diff(seal_fresh) <= 1, "fresh budget: our ct {theirs} vs SEAL's own ct {seal_fresh}");
+            assert_eq!(try_decrypt(&p, &sk, &from_raw(&p, &seal_raw)).unwrap(), m);
         }
     }
 
@@ -471,7 +480,13 @@ mod live {
         let mut seal2 = Seal::new(n, &primes);
         seal2.set_secret_key(&sk_to_raw(&sk2));
         let ct = try_encrypt(&mut rng, &p, &pk2, &m1).unwrap();
-        assert_eq!(seal2.decrypt(&to_raw(&p, &ct), 2), m1, "our n={n} encrypt → SEAL decrypt");
+        let raw_ours = to_raw(&p, &ct);
+        assert_eq!(seal2.decrypt(&raw_ours, 2), m1, "our n={n} encrypt → SEAL decrypt");
+        // fresh budget: 우리 암호문 = SEAL 자신의 암호문 (같은 키 · 같은 평문, SEAL 이 계산).
+        let seal_own = seal2.encrypt(&m1);
+        let (b_ours, b_seal) = (seal2.noise_budget(&raw_ours, 2), seal2.noise_budget(&seal_own, 2));
+        eprintln!("n={n} fresh, same key and plaintext: our ct {b_ours} / SEAL's own ct {b_seal}");
+        assert!(b_ours.abs_diff(b_seal) <= 1, "n={n} fresh budget: our ct {b_ours} vs SEAL's own ct {b_seal}");
     }
 
     /// 시나리오 7 — Galois 회전. 같은 SEAL 행렬 배치 암호문을 SEAL `rotate_rows` / `rotate_columns` 와 우리
@@ -682,10 +697,11 @@ mod live {
         let (theirs, ours) = (seal.noise_budget(&raw1, 2), try_invariant_noise_budget(&p, &sk, &c1).unwrap());
         eprintln!("fresh budget of our Gaussian ct: SEAL says {theirs}, we say {ours}");
         assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
-        // (SEAL 자신의 fresh 암호문은 같은 평문에서 budget 이 ≈ 10 bit 더 크다 (49). 오차 분포와는 무관하다 —
-        // CBD params 로 만든 우리 암호문도 39: 임의 평문에서는 우리 `Δ·m` scaling 의 `(Q mod t)·m` 항이 지배하고,
-        // SEAL 은 key level 에서 암호화한 뒤 mod switch 하며 `round(Q·m/t)` 로 scale 한다. `dir/noise-notes.md` §3.6.)
+        // SEAL 자신의 fresh 암호문 (CBD 오차) 과도 같은 budget: key level 암호화는 P 로 나눈 뒤 반올림 항만 남아
+        // 오차 분포가 fresh budget 에 보이지 않는다 (`dir/noise-notes.md` §3.7; 이전엔 39 vs 49).
         let seal_fresh = seal.encrypt(&m1);
+        let seal_fresh_budget = seal.noise_budget(&seal_fresh, 2);
+        assert!(theirs.abs_diff(seal_fresh_budget) <= 1, "fresh budget: our Gaussian ct {theirs} vs SEAL's own ct {seal_fresh_budget}");
 
         // 우리 HomMul + relin (Gaussian relin key) → SEAL 복호.
         let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);

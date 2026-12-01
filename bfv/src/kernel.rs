@@ -11,6 +11,7 @@
 //! 한 번만 한다 (`a·b + c < 2^124 + 2^62`) — 항마다 `mul` + `add` 를 하던 이전 코드와 값은 같다 (정확한 mod 연산).
 
 use alloc::vec::Vec;
+use lattice_math::mod_arith::ct_mask;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::sampler::signed_to_mod;
 use zeroize::Zeroizing;
@@ -40,37 +41,165 @@ pub(crate) fn public_key_row(mut a: Vec<u64>, s_ntt: &[u64], e_signed: &[i64], t
     (b, a)
 }
 
-/// 암호화의 한 prime 행: `(c0, c1) = (b·u + e1 + Δ·m, a·u + e2)` (NTT 도메인).
+/// 평문 scaling 의 반올림 항 (prime 과 무관, 암호화당 한 번): `fix_j = ⌊((Q mod t)·m_j + ⌊(t+1)/2⌋) / t⌋`.
 ///
+/// `round(Q·m/t) = Δ·m + fix` (`Δ = ⌊Q/t⌋`, 동률은 올림) — SEAL `multiply_add_plain_with_scaling_variant` 와 같은
+/// 식. `Δ·m` 만 더하면 `t·phase ≡ t·v − (Q mod t)·m` 의 둘째 항 (≈ t²) 이 invariant noise 에 남는다; `fix` 를 더하면
+/// 그 항이 `|t·fix − (Q mod t)·m| ≤ t/2` 로 줄어든다 (`dir/noise-notes.md` §3.7: t = 65537 에서 fresh budget +6 bit).
+///
+/// 평문은 secret 이다 → 나눗셈 명령을 쓰지 않는다. Shoup 상수 `w = ⌊r·2^64/t⌋` (`r = Q mod t < t`),
+/// `w_h = ⌊h·2^64/t⌋` (`h = ⌊(t+1)/2⌋ < t`) 로 `q̂ = ⌊(m·w + w_h)/2^64⌋`: 두 floor 의 오차 합이 `(m + 1)/2^64 < 1`
+/// (`m < 2^62`) 이라 `q̂ ∈ {fix − 1, fix}` (Harvey 2014, Lemma 2 와 같은 논법). 나머지 `r·m + h − q̂·t ∈ [0, 2t)`
+/// (`< 2^63`, wrapping 산술로 정확) 가 `t` 이상이면 1 을 더한다 — 계수당 [`ct_mask`] 한 번. 결과 `< t`
+/// (`r ≤ t − 1`, `m ≤ t − 1` → `r·m + h < t²`).
+pub(crate) fn plain_rounding_fix(m_coeff: &[u64], t: u64, q_mod_t: u64) -> Zeroizing<Vec<u64>> {
+    debug_assert!(q_mod_t < t && t < 1 << 62);
+    let half_up = t.div_ceil(2); // ⌊(t+1)/2⌋
+    // 공개 상수 (params 당 고정).
+    let w = (((q_mod_t as u128) << 64) / t as u128) as u64;
+    let w_h = (((half_up as u128) << 64) / t as u128) as u64;
+    Zeroizing::new(
+        m_coeff
+            .iter()
+            .map(|&mj| {
+                let q_hat = ((mj as u128 * w as u128 + w_h as u128) >> 64) as u64;
+                let rem = q_mod_t.wrapping_mul(mj).wrapping_add(half_up).wrapping_sub(q_hat.wrapping_mul(t));
+                q_hat.wrapping_add(1 & ct_mask(rem >= t))
+            })
+            .collect(),
+    )
+}
+
+/// key level 암호화의 **special prime 행** — [`special_prime_row`] 의 출력, [`encrypt_row`] 가 data prime 마다 쓴다.
+///
+/// key level 암호문 `c' = (b·u + e1, a·u + e2) mod Q·P` 의 성분마다 `d = e − r + P` (`r = [c']_P` 를 `(−P/2, P/2]`
+/// 로 centered) 를 **양의 정수 그대로** 갖고 있다 (prime 과 무관, `0 < d ≤ 2P < 2^63`).
+/// data prime `q` 에서 `round(c'/P) = (c' − r)·P⁻¹ = (b·u)·P⁻¹ + (d·P⁻¹ − 1)` 이므로 prime 당 Shoup 곱 한 번이면 된다
+/// (Shoup 곱은 임의의 u64 `d` 에 정확). ephemeral secret 에서 나온 값이고 암호문으로 나가지 않는다 → drop 시 zeroize.
+pub(crate) struct SpecialRow {
+    /// special prime P.
+    p: u64,
+    d0: Zeroizing<Vec<u64>>,
+    d1: Zeroizing<Vec<u64>>,
+}
+
+/// key level (`Q·P`) 암호문의 mod P 행으로부터 [`SpecialRow`] 를 만든다. `pk_b` / `pk_a` = 공개키의 P 행 (NTT),
+/// `tab` = P 의 table. NTT 1 회 (`u`) + INTT 2 회.
+///
+/// `x = (pk·u) mod P ∈ [0, P)` (계수 도메인) 이면 `c' ≡ z = x + e (mod P)`, `z ∈ (−P/2, 3P/2)` (`|e| < P/2` 는 params
+/// 가 보장). centered 나머지는 `r = z − P·[z > P/2]` (z 를 `[0, P)` 로 줄이지 않아도 같은 값: `z < 0` 이면 `r = z`,
+/// `z ≥ P` 이면 `r = z − P`) 이므로 `d = e − r + P = (P − x) + P·[z > P/2]` — 계수당 [`ct_mask`] 한 번, 분기 없음.
+pub(crate) fn special_prime_row(
+    u_signed: &[i64],
+    e1_signed: &[i64],
+    e2_signed: &[i64],
+    pk_b: &[u64],
+    pk_a: &[u64],
+    tab: &NttTables,
+) -> SpecialRow {
+    let m = tab.modulus();
+    let p = m.q();
+    let half = (p / 2) as i64;
+    let u_ntt = Zeroizing::new(signed_to_ntt(u_signed, tab));
+    let row = |pk: &[u64], e_signed: &[i64]| -> Zeroizing<Vec<u64>> {
+        let mut x: Zeroizing<Vec<u64>> = Zeroizing::new(pk.iter().zip(u_ntt.iter()).map(|(&k, &u)| m.mul(k, u)).collect());
+        ntt_inverse(&mut x, tab);
+        for (x, &e) in x.iter_mut().zip(e_signed) {
+            debug_assert!(e.unsigned_abs() < p / 2);
+            let z = *x as i64 + e; // P < 2^62 → i64 에 들어간다
+            *x = (p - *x) + (p & ct_mask(z > half));
+        }
+        x
+    };
+    SpecialRow { p, d0: row(pk_b, e1_signed), d1: row(pk_a, e2_signed) }
+}
+
+/// 암호화의 한 prime 행 (NTT 도메인).
+///
+/// - `special = None` (data level 공개키, single-prime): `(c0, c1) = (b·u + e1 + round(Q·m/t), a·u + e2)`.
+/// - `special = Some` (key level 공개키 — SEAL 방식): key level 암호문 `c' = (b·u + e1, a·u + e2) mod Q·P` 를
+///   **P 로 나눠 반올림한 뒤** 평문 항을 더한다: `(c0, c1) = (round(c0'/P) + round(Q·m/t), round(c1'/P))`.
+///   fresh 잡음 `v = e·u + e1 + e2·s` 가 `v/P + (반올림 ≤ ½)·(1 + ‖s‖₁)` 로 줄어든다 (`dir/noise-notes.md` §3.7:
+///   SEAL `BFVDefault(4096)` 에서 +4 bit). `round(x/P) mod q = (x − r)·P⁻¹`, `r = [x]_P` centered `(−P/2, P/2]`
+///   — `rns_bfv::mod_switch` 의 `divide_round_by_prime` 과 같은 식 · 같은 반올림 (bit-exact, 테스트로 고정).
+///   따로 mod switch 하지 않고 계수 도메인 항 `(e − r)·P⁻¹` 과 `u·P⁻¹` 로 접어 넣는다 → data prime 당 NTT 는 그대로
+///   3 회 (나중에 나누면 5 회), 추가 비용은 계수당 Shoup 곱 2 회 ([`SpecialRow`]) 와 P 행의 NTT 3 회.
+///
+/// 입력:
 /// - `u`, `e1`, `e2`: signed 표본 (ephemeral secret — `u` 를 알면 이 암호문이 복호된다).
-/// - `m_coeff`: 평문 계수 (`< t`; `t ≥ q` 여도 된다 — Shoup 곱은 임의의 u64 에 정확), `delta` = `Δ mod q`.
+/// - `m_coeff`: 평문 계수 (`< t`; `t ≥ q` 여도 된다 — Shoup 곱은 임의의 u64 에 정확), `delta` = `Δ mod q`,
+///   `fix` = [`plain_rounding_fix`] (`< t`; `round(Q·m/t) = Δ·m + fix`).
+/// - `pk_b`, `pk_a`: 공개키의 이 prime 행.
 ///
-/// `e1 + Δ·m` 은 **계수 도메인에서 더한 뒤 NTT 한 번** (PERF-8: NTT 는 선형이라 따로 변환해 더한 것과 같은 값 —
+/// `e1 + Δ·m + fix` 는 **계수 도메인에서 더한 뒤 NTT 한 번** (PERF-8: NTT 는 선형이라 따로 변환해 더한 것과 같은 값 —
 /// prime 당 NTT 4 → 3 회). 평문에 `% q` 를 쓰지 않는다 (이전 RNS 판은 `m % q` — 평문에 대한 가변 시간 나눗셈).
+/// 모든 계수 연산은 Shoup 곱 + mask 보정 (secret 의존 분기 없음); 분기는 공개값 (`t ≤ q`, `special` 유무) 뿐.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encrypt_row(
     u_signed: &[i64],
     e1_signed: &[i64],
     e2_signed: &[i64],
     m_coeff: &[u64],
+    fix: &[u64],
+    t: u64,
     delta: u64,
     pk_b: &[u64],
     pk_a: &[u64],
     tab: &NttTables,
+    special: Option<&SpecialRow>,
 ) -> (Vec<u64>, Vec<u64>) {
     let m = tab.modulus();
     let q = m.q();
-    let u_ntt = Zeroizing::new(signed_to_ntt(u_signed, tab));
     let delta_shoup = m.shoup(delta);
-    let mut e1_dm: Zeroizing<Vec<u64>> = Zeroizing::new(
-        e1_signed
-            .iter()
-            .zip(m_coeff)
-            .map(|(&e, &mj)| m.add(signed_to_mod(e, q), m.mul_shoup(mj, delta, delta_shoup)))
-            .collect(),
-    );
+    // `fix < t`: t ≤ q 이면 이미 mod q 표현, 아니면 Shoup 곱 (w = 1) 으로 줄인다. 분기 조건은 공개값 (t, q).
+    let fix_is_reduced = t <= q;
+    let one_shoup = m.shoup(1);
+    // `[0, 4q)` → `[0, q)` (mask 2 회). 여러 항 (각 `< q` 또는 `< 2q`) 을 먼저 더하고 한 번에 줄인다 — `4q < 2^64`.
+    let reduce_4q = |x: u64| -> u64 {
+        let x = x.wrapping_sub((2 * q) & ct_mask(x >= 2 * q));
+        x.wrapping_sub(q & ct_mask(x >= q))
+    };
+    // 평문 항 round(Q·m/t) 의 두 조각 (각 `< q`): Δ·m, fix.
+    let plain = |mj: u64, f: u64| -> u64 {
+        let f = if fix_is_reduced { f } else { m.mul_shoup(f, 1, one_shoup) };
+        m.mul_shoup(mj, delta, delta_shoup) + f
+    };
+    type Secret = Zeroizing<Vec<u64>>;
+    let (u_ntt, mut e1_dm, mut e2_c): (Secret, Secret, Secret) = match special {
+        None => (
+            Zeroizing::new(signed_to_ntt(u_signed, tab)),
+            // e + q ∈ (0, 2q) (|e| < q), Δ·m + fix < 2q.
+            Zeroizing::new(
+                e1_signed
+                    .iter()
+                    .zip(m_coeff)
+                    .zip(fix)
+                    .map(|((&e, &mj), &f)| reduce_4q((e as u64).wrapping_add(q) + plain(mj, f)))
+                    .collect(),
+            ),
+            Zeroizing::new(e2_signed.iter().map(|&e| signed_to_mod(e, q)).collect()),
+        ),
+        Some(sp) => {
+            // P⁻¹ mod q (공개 상수; P ≠ q 인 소수). (e − r)·P⁻¹ = d·P⁻¹ − 1 (d = e − r + P — `SpecialRow`).
+            let p_inv = m.inv(sp.p % q);
+            let p_inv_shoup = m.shoup(p_inv);
+            // d·P⁻¹ − 1 을 `[0, 2q)` 로: Shoup 곱 (`< q`, 임의의 u64 `d` 에 정확) + (q − 1).
+            let div_p = |d: u64| -> u64 { m.mul_shoup(d, p_inv, p_inv_shoup) + (q - 1) };
+            // u·P⁻¹: `u + q` (`|u| < q` → `(0, 2q)`) 에 Shoup 곱 — ternary 가정을 kernel 에 넣지 않는다.
+            let mut u: Secret =
+                Zeroizing::new(u_signed.iter().map(|&v| m.mul_shoup((v as u64).wrapping_add(q), p_inv, p_inv_shoup)).collect());
+            ntt_forward(&mut u, tab);
+            (
+                u,
+                Zeroizing::new(
+                    sp.d0.iter().zip(m_coeff.iter().zip(fix)).map(|(&d, (&mj, &f))| reduce_4q(div_p(d) + plain(mj, f))).collect(),
+                ),
+                Zeroizing::new(sp.d1.iter().map(|&d| reduce_4q(div_p(d))).collect()),
+            )
+        }
+    };
     ntt_forward(&mut e1_dm, tab);
-    let e2_ntt = Zeroizing::new(signed_to_ntt(e2_signed, tab));
+    ntt_forward(&mut e2_c, tab);
     let mul_add = |pk: &[u64], add: &[u64]| -> Vec<u64> {
         pk.iter()
             .zip(u_ntt.iter())
@@ -78,7 +207,7 @@ pub(crate) fn encrypt_row(
             .map(|((&p, &u), &x)| m.reduce_u128(p as u128 * u as u128 + x as u128))
             .collect()
     };
-    (mul_add(pk_b, &e1_dm), mul_add(pk_a, &e2_ntt))
+    (mul_add(pk_b, &e1_dm), mul_add(pk_a, &e2_c))
 }
 
 /// 복호의 한 prime 행: phase `Σ_i c_i·s^i` (Horner: `(…(c_d·s + c_{d−1})·s + …)·s + c_0`) → INTT.
@@ -111,8 +240,8 @@ mod tests {
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
-    /// REF-13: single-prime 경로와 k = 1 RNS 경로는 같은 seed 에서 bit 단위로 같은 키 · 암호문 · 곱 · 복호 결과를
-    /// 낸다 (같은 kernel, 같은 RNG 순서). uniform / sparse secret, 작은 q 와 50-bit q.
+    /// REF-13: single-prime 경로와 k = 1 RNS 경로 (data level 공개키) 는 같은 seed 에서 bit 단위로 같은 키 · 암호문 ·
+    /// 곱 · 복호 결과를 낸다 (같은 kernel, 같은 RNG 순서). uniform / sparse secret, 작은 q 와 50-bit q.
     #[test]
     fn single_prime_is_bit_identical_to_k1_rns() {
         let q50 = lattice_math::primes::N1024_Q50;
@@ -127,9 +256,15 @@ mod tests {
             assert_eq!(sp.delta(), rp.delta_rns()[0]);
             let (mut r1, mut r2) = (ChaCha20Rng::from_seed([0x51; 32]), ChaCha20Rng::from_seed([0x51; 32]));
             let (ssk, spk) = crate::keygen(&mut r1, &sp);
-            let (rsk, rpk) = rns_bfv::keygen(&mut r2, &rp);
+            let (rsk, mut rpk) = rns_bfv::keygen(&mut r2, &rp);
             assert_eq!(*ssk.coeffs(), rsk.coeff_residues()[0]);
             assert_eq!((&spk.b_ntt, &spk.a_ntt), (&rpk.b_ntt.residues[0], &rpk.a_ntt.residues[0]));
+            // RNS keygen 은 special prime 행을 하나 더 만든다 (key level 공개키 — 그 행의 `a` 를 맨 뒤에 뽑는다).
+            // single-prime 과 같은 것은 **data level 공개키** (앞 k 행) 로 한 암호화다: P 행을 떼고, RNG 를 다시 맞춘다.
+            assert_eq!((rpk.b_ntt.k(), rpk.a_ntt.k()), (2, 2));
+            rpk.b_ntt.residues.truncate(1);
+            rpk.a_ntt.residues.truncate(1);
+            (r1, r2) = (ChaCha20Rng::from_seed([0x52; 32]), ChaCha20Rng::from_seed([0x52; 32]));
 
             let m: Vec<u64> = (0..n as u64).map(|i| (i * 7 + 3) % t).collect();
             let sct = crate::encrypt::try_encrypt(&mut r1, &sp, &spk, &m).unwrap();
@@ -150,6 +285,82 @@ mod tests {
             );
         }
     }
+    /// `plain_rounding_fix` = `⌊((Q mod t)·m + ⌊(t+1)/2⌋) / t⌋` (u128 나눗셈 참조) — 경계 t (2, 3, 2^62 − 1), 경계 r, 경계 m
+    /// (0, 1, t − 1, 동률 근처) + 난수. `m ≥ t` (검증을 통과하지 못하는 입력) 는 대상이 아니다.
+    #[test]
+    fn plain_rounding_fix_matches_u128_division() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let ts = [2u64, 3, 4, 5, 257, 65537, (1 << 20) + 7, (1 << 32) - 5, (1 << 61) + 1, (1 << 62) - 1, (1 << 62) - 2];
+        for t in ts {
+            let mut rs = vec![0, 1 % t, t / 2, t.div_ceil(2) % t, t - 1];
+            rs.extend((0..6).map(|_| next() % t));
+            for r in rs {
+                let mut ms = vec![0, 1 % t, t / 2, (t / 2 + 1) % t, t - 1, t.saturating_sub(2)];
+                ms.extend((0..64).map(|_| next() % t));
+                // 동률 (r·m ≡ ⌊t/2⌋ 근처) 을 일부러 만든다: m ≈ (k·t + t/2) / r.
+                if r > 0 {
+                    ms.extend((0..16).map(|k| (((k as u128 * t as u128 + t as u128 / 2) / r as u128) as u64) % t));
+                }
+                let got = super::plain_rounding_fix(&ms, t, r);
+                for (&m, &g) in ms.iter().zip(got.iter()) {
+                    let want = ((r as u128 * m as u128 + (t as u128).div_ceil(2)) / t as u128) as u64;
+                    assert_eq!(g, want, "t={t} r={r} m={m}");
+                    assert!(g < t);
+                }
+            }
+        }
+    }
+
+    /// 암호화의 평문 항은 정확히 `round(Q·m/t) mod q_i` 다 (동률은 올림 — SEAL 과 같은 식). 공개키 `(0, 0)` 이면
+    /// `c0 = e1 + scale(m)`, `c1 = e2` 이고 표본은 평문과 무관하므로, 같은 seed 의 0 평문 암호문과의 차가 평문 항이다.
+    /// single-prime (t = 2, 큰 t, `Q mod t` 가 큰 경우) 과 RNS (`t > q_i` 인 소수 포함) 모두.
+    #[test]
+    fn encryption_scales_the_plaintext_by_round_q_m_over_t() {
+        use crate::rns_bfv::encrypt::encrypt_rows;
+        let q50 = lattice_math::primes::N1024_Q50;
+        let q62 = lattice_math::primes::ntt_primes_below(62, 64).next().unwrap();
+        let small: Vec<u64> = lattice_math::primes::ntt_primes_below(20, 64).take(4).collect();
+        let u = SecretDist::UniformTernary;
+        let cases = [
+            RnsBfvParams::try_single_prime(4, 7681, None, 8, u, 1).unwrap(),
+            RnsBfvParams::try_single_prime(1024, 12289, None, 2, u, 21).unwrap(),
+            RnsBfvParams::try_single_prime(1024, q50, None, 257, u, 21).unwrap(),
+            RnsBfvParams::try_single_prime(64, q62, None, 65537, u, 21).unwrap(),
+            RnsBfvParams::try_single_prime(64, q62, None, (1 << 24) - 3, u, 21).unwrap(),
+            RnsBfvParams::try_new_auto_psi(64, small, (1 << 22) + 15, u, 3).unwrap(), // t > q_i (20-bit 소수 4 개)
+            RnsBfvParams::try_new_auto_psi(16, vec![97, 193, 257], 5, u, 3).unwrap(),
+        ];
+        for p in cases {
+            let (n, k, t) = (p.n(), p.k(), p.t());
+            let zero_pk = vec![vec![0u64; n]; k];
+            let mut m: Vec<u64> = (0..n as u64).map(|i| (i * i * 7919 + 3 * i + 1) % t).collect();
+            (m[0], m[1], m[2]) = (t - 1, t / 2, 0);
+            let enc = |m: &[u64]| {
+                let mut rng = ChaCha20Rng::from_seed([0x5C; 32]);
+                encrypt_rows(&mut rng, &p, &zero_pk, &zero_pk, m).unwrap()
+            };
+            let ([c0, c1], [z0, z1]) = (enc(&m), enc(&vec![0u64; n]));
+            assert_eq!(c1, z1, "c1 does not depend on the plaintext");
+            let big_q: u128 = p.primes().iter().map(|&q| q as u128).product(); // 이 테스트의 Q < 2^84
+            for (i, tab) in p.ntt_tables().iter().enumerate() {
+                let md = tab.modulus();
+                let mut diff: Vec<u64> = c0[i].iter().zip(&z0[i]).map(|(&a, &b)| md.sub(a, b)).collect();
+                lattice_math::ntt::ntt_inverse(&mut diff, tab);
+                for (j, (&d, &mj)) in diff.iter().zip(&m).enumerate() {
+                    // round(Q·m/t) = ⌊(Q·m + ⌊(t+1)/2⌋)/t⌋ — Q·m < 2^84·2^25 이라 u128 에 들어간다.
+                    let want = (big_q * mj as u128 + (t as u128).div_ceil(2)) / t as u128;
+                    assert_eq!(d as u128, want % md.q() as u128, "t={t} prime {i} coeff {j}");
+                }
+            }
+        }
+    }
+
     /// FNV-1a 64 — 고정 seed pipeline 의 출력을 한 값으로 묶는 용도 (암호학적 hash 가 아니다; 회귀 pin 전용).
     struct Fnv(u64);
     impl Fnv {
@@ -165,8 +376,14 @@ mod tests {
     }
 
     /// REF-13 pin: single-prime **공개 API** 만으로 돌린 고정 seed pipeline (키 · 암호문 · 합 · 곱 · relin · 복호 ·
-    /// noise budget · RNG 소비량) 의 hash. 상수는 single-prime 경로를 k = 1 RNS 위임으로 바꾸기 **전** (3626a34)
-    /// 에 기록했다 — 리팩터가 한 bit 라도 바꾸면 (RNG 를 쓰는 순서 포함) 여기서 걸린다.
+    /// noise budget · RNG 소비량) 의 hash — 리팩터가 한 bit 라도 바꾸면 (RNG 를 쓰는 순서 포함) 여기서 걸린다.
+    ///
+    /// 상수의 이력: `0xEBE9_48E3_218C_7BB5` 는 single-prime 경로를 k = 1 RNS 위임으로 바꾸기 **전** (3626a34) 에
+    /// 기록한 값. 지금 값은 암호화의 평문 scaling 을 `Δ·m` → `round(Q·m/t)` 로 바꾼 뒤 다시 기록했다. 그때 확인한 것:
+    /// 키 · relin key · RNG 소비량의 부분 hash 는 그대로, budget > 0 인 모든 암호문 (45 개 중 37 개) 의 복호 결과도
+    /// 그대로, budget 은 같거나 커짐 (t = 65537 case: fresh 33–36 → 38), 달라진 것은 암호문 (과 budget 0 인 — 이미
+    /// 잡음이 넘친 — 곱의 복호 쓰레기값) 뿐. 암호문 차이가 정확히 반올림 항이라는 것은
+    /// `encryption_scales_the_plaintext_by_round_q_m_over_t` 가 고정한다.
     #[test]
     fn single_prime_fixed_seed_pipeline_hash_is_pinned() {
         use crate::decrypt::{try_decrypt, try_invariant_noise_budget};
@@ -221,6 +438,6 @@ mod tests {
             assert_eq!(try_decrypt(&p, &sk, &c1).unwrap(), m1);
             h.words(5, &[rng.next_u64()]); // RNG 를 같은 양만큼 썼는가
         }
-        assert_eq!(h.0, 0xEBE9_48E3_218C_7BB5, "fixed-seed single-prime pipeline changed");
+        assert_eq!(h.0, 0xDD9A_15E7_84F7_FC67, "fixed-seed single-prime pipeline changed");
     }
 }
