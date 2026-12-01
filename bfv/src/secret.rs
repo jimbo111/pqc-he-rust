@@ -8,7 +8,7 @@
 
 use alloc::vec::Vec;
 use lattice_math::sampler::{sample_ternary_hw, sample_ternary_uniform_signed};
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 extern crate alloc;
@@ -25,7 +25,7 @@ pub enum SecretDist {
 
 impl SecretDist {
     /// `n` 개 signed 계수 ∈ {−1, 0, 1}. 결과는 secret → `Zeroizing`.
-    pub fn sample_signed<R: RngCore>(&self, rng: &mut R, n: usize) -> Zeroizing<Vec<i64>> {
+    pub fn sample_signed<R: RngCore + CryptoRng>(&self, rng: &mut R, n: usize) -> Zeroizing<Vec<i64>> {
         match *self {
             SecretDist::UniformTernary => Zeroizing::new(sample_ternary_uniform_signed(rng, n)),
             SecretDist::SparseTernary(h) => {

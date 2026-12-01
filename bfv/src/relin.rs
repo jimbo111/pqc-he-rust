@@ -11,7 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use lattice_math::ntt::{ntt_forward, ntt_inverse};
 use lattice_math::sampler::{sample_cbd_poly, sample_uniform_poly};
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
@@ -32,7 +32,7 @@ pub struct RelinKey {
 }
 
 /// Generate a relin key from `sk`.
-pub fn keygen_relin<R: RngCore>(
+pub fn keygen_relin<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &BfvParams,
     sk: &SecretKey,

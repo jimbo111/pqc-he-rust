@@ -3,7 +3,7 @@
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::rns::RnsBasis;
 use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::params::RnsBfvParams;
@@ -43,7 +43,7 @@ pub(crate) fn signed_to_rns(x: &[i64], basis: &RnsBasis) -> RnsPoly {
 }
 
 /// BFV keygen (multi-prime).
-pub fn keygen<R: RngCore>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, RnsPublicKey) {
+pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (RnsSecretKey, RnsPublicKey) {
     let n = params.n;
     let k = params.k();
     let basis = &params.basis;

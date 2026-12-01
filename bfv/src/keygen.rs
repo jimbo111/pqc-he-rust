@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use lattice_math::ntt::ntt_forward;
 use lattice_math::sampler::{sample_cbd_poly, sample_uniform_poly, signed_to_mod};
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::params::BfvParams;
@@ -39,7 +39,7 @@ pub struct PublicKey {
 }
 
 /// BFV keygen. Returns `(sk, pk)`.
-pub fn keygen<R: RngCore>(rng: &mut R, params: &BfvParams) -> (SecretKey, PublicKey) {
+pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &BfvParams) -> (SecretKey, PublicKey) {
     let n = params.n;
     let m = &params.modulus;
 

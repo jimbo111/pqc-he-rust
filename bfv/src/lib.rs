@@ -22,6 +22,36 @@
 //!   RNS 변종은 **key-switching special prime 까지 포함한 `Q·P`** 로 판정한다 (relin / Galois key 가 그 modulus
 //!   위의 RLWE 표본) — SEAL 과 같은 구조는 [`rns_bfv::RnsBfvParams::from_coeff_modulus`].
 //!
+//! - **난수원** (BFV-4): 비밀을 만드는 모든 진입점 (keygen, encrypt, relin / Galois keygen,
+//!   [`SecretDist::sample_signed`]) 은 `R: RngCore + CryptoRng` 를 요구한다 — 통계용 PRNG (`SmallRng`, 카운터 등)
+//!   를 실수로 넘기면 컴파일되지 않는다. 테스트의 고정 seed 는 `ChaCha20Rng` (CSPRNG) 로.
+//!
+//! ```compile_fail,E0277
+//! // `CryptoRng` 가 아닌 RNG 로는 키를 만들 수 없다.
+//! struct Counter(u64);
+//! impl rand_core::RngCore for Counter {
+//!     fn next_u32(&mut self) -> u32 { self.next_u64() as u32 }
+//!     fn next_u64(&mut self) -> u64 { self.0 += 1; self.0 }
+//!     fn fill_bytes(&mut self, d: &mut [u8]) { d.fill(0) }
+//!     fn try_fill_bytes(&mut self, d: &mut [u8]) -> Result<(), rand_core::Error> { d.fill(0); Ok(()) }
+//! }
+//! let _ = bfv::keygen(&mut Counter(0), &bfv::BfvParams::toy_n4());
+//! ```
+//!
+//! ```
+//! // 대조: 같은 코드에 `CryptoRng` 표시만 더하면 컴파일된다 (위 실패가 다른 이유가 아님을 고정).
+//! struct Counter(u64);
+//! impl rand_core::RngCore for Counter {
+//!     fn next_u32(&mut self) -> u32 { self.next_u64() as u32 }
+//!     fn next_u64(&mut self) -> u64 { self.0 += 1; self.0 }
+//!     fn fill_bytes(&mut self, d: &mut [u8]) { d.fill(0) }
+//!     fn try_fill_bytes(&mut self, d: &mut [u8]) -> Result<(), rand_core::Error> { d.fill(0); Ok(()) }
+//! }
+//! impl rand_core::CryptoRng for Counter {}
+//! fn accepts<R: rand_core::RngCore + rand_core::CryptoRng>(_: fn(&mut R, &bfv::BfvParams) -> (bfv::SecretKey, bfv::PublicKey)) {}
+//! accepts::<Counter>(bfv::keygen);
+//! ```
+//!
 //! Phase 진행 상태는 [`../../dir/README.md`](../../dir/README.md) 참조.
 
 #![forbid(unsafe_code)]

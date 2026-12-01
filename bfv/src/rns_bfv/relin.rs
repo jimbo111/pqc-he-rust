@@ -32,7 +32,7 @@ use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
@@ -66,7 +66,7 @@ pub(crate) fn secret_signed(params: &RnsBfvParams, sk: &RnsSecretKey) -> Zeroizi
 
 /// Key-switching key 생성. `from_qp` = 바꿀 대상 비밀 `s_from` 의 QP 위 NTT residue (`[q_0..q_{k−1}, P]`)
 /// 를 만드는 함수 — `s` 의 QP NTT residue 를 받는다.
-pub(crate) fn keyswitch_keygen<R: RngCore>(
+pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &RnsBfvParams,
     sk: &RnsSecretKey,
@@ -124,7 +124,7 @@ pub(crate) fn keyswitch_keygen<R: RngCore>(
 }
 
 /// Relin key 생성 (top-level `params`) — `s² → s`.
-pub fn keygen_relin<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey) -> RnsRelinKey {
+pub fn keygen_relin<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey) -> RnsRelinKey {
     keyswitch_keygen(rng, params, sk, |moduli, _, s_qp| {
         Zeroizing::new(s_qp.iter().zip(moduli).map(|(r, m)| r.iter().map(|&x| m.mul(x, x)).collect()).collect())
     })

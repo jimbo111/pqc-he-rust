@@ -14,7 +14,7 @@
 
 use alloc::vec::Vec;
 use lattice_math::rns_poly::RnsPoly;
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
@@ -105,7 +105,7 @@ impl GaloisKeys {
 }
 
 /// 주어진 회전 step 들 (0 = 열 교환) 에 대한 Galois key 생성.
-pub fn keygen_galois<R: RngCore>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey, steps: &[i64]) -> GaloisKeys {
+pub fn keygen_galois<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey, steps: &[i64]) -> GaloisKeys {
     let keys = steps
         .iter()
         .map(|&step| {

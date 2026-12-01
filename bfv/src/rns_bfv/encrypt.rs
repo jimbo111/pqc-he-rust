@@ -2,7 +2,7 @@
 
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::sampler::sample_cbd_signed;
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
@@ -12,7 +12,7 @@ use super::params::RnsBfvParams;
 extern crate alloc;
 
 /// Encrypt a plaintext polynomial `m ∈ R_t` (coefficient domain, each ∈ [0, t)).
-pub fn encrypt<R: RngCore>(
+pub fn encrypt<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &RnsBfvParams,
     pk: &RnsPublicKey,

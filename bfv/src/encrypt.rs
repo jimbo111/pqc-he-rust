@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use lattice_math::ntt::ntt_forward;
 use lattice_math::sampler::{sample_cbd_poly, signed_to_mod};
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
@@ -13,7 +13,7 @@ use crate::params::BfvParams;
 extern crate alloc;
 
 /// Encrypt a plaintext polynomial `m ∈ R_t` (coefficient domain, each coefficient ∈ [0, t)).
-pub fn encrypt<R: RngCore>(
+pub fn encrypt<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &BfvParams,
     pk: &PublicKey,
