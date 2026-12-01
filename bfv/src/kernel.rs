@@ -47,21 +47,24 @@ pub(crate) fn public_key_row(mut a: Vec<u64>, s_ntt: &[u64], e_signed: &[i64], t
 /// 식. `Δ·m` 만 더하면 `t·phase ≡ t·v − (Q mod t)·m` 의 둘째 항 (≈ t²) 이 invariant noise 에 남는다; `fix` 를 더하면
 /// 그 항이 `|t·fix − (Q mod t)·m| ≤ t/2` 로 줄어든다 (`dir/noise-notes.md` §3.6: t = 65537 에서 fresh budget +6 bit).
 ///
-/// 평문은 secret 이다 → 나눗셈 명령을 쓰지 않는다. `r = Q mod t < t` 의 Shoup 상수 `w = ⌊r·2^64/t⌋` 로
-/// `q̂ = ⌊m·w/2^64⌋ ∈ {⌊r·m/t⌋ − 1, ⌊r·m/t⌋}` (Harvey 2014, Lemma 2 — `m` 은 임의의 u64), 나머지
-/// `r·m − q̂·t ∈ [0, 2t)` 에 반올림 상수를 더한 값 (`< 2.5t + 1 < 2^64`, `t < 2^62`) 이 `t`, `2t` 를 넘는지를
-/// [`ct_mask`] 로 더한다. 결과 `< t` (`r ≤ t − 1`, `m ≤ t − 1` → `r·m + (t+1)/2 < t²`).
+/// 평문은 secret 이다 → 나눗셈 명령을 쓰지 않는다. Shoup 상수 `w = ⌊r·2^64/t⌋` (`r = Q mod t < t`),
+/// `w_h = ⌊h·2^64/t⌋` (`h = ⌊(t+1)/2⌋ < t`) 로 `q̂ = ⌊(m·w + w_h)/2^64⌋`: 두 floor 의 오차 합이 `(m + 1)/2^64 < 1`
+/// (`m < 2^62`) 이라 `q̂ ∈ {fix − 1, fix}` (Harvey 2014, Lemma 2 와 같은 논법). 나머지 `r·m + h − q̂·t ∈ [0, 2t)`
+/// (`< 2^63`, wrapping 산술로 정확) 가 `t` 이상이면 1 을 더한다 — 계수당 [`ct_mask`] 한 번. 결과 `< t`
+/// (`r ≤ t − 1`, `m ≤ t − 1` → `r·m + h < t²`).
 pub(crate) fn plain_rounding_fix(m_coeff: &[u64], t: u64, q_mod_t: u64) -> Zeroizing<Vec<u64>> {
     debug_assert!(q_mod_t < t && t < 1 << 62);
-    let w = (((q_mod_t as u128) << 64) / t as u128) as u64; // 공개 상수 (params 당 고정)
     let half_up = t.div_ceil(2); // ⌊(t+1)/2⌋
+    // 공개 상수 (params 당 고정).
+    let w = (((q_mod_t as u128) << 64) / t as u128) as u64;
+    let w_h = (((half_up as u128) << 64) / t as u128) as u64;
     Zeroizing::new(
         m_coeff
             .iter()
             .map(|&mj| {
-                let q_hat = ((mj as u128 * w as u128) >> 64) as u64;
-                let rem = q_mod_t.wrapping_mul(mj).wrapping_sub(q_hat.wrapping_mul(t)).wrapping_add(half_up);
-                q_hat.wrapping_add(1 & ct_mask(rem >= t)).wrapping_add(1 & ct_mask(rem >= 2 * t))
+                let q_hat = ((mj as u128 * w as u128 + w_h as u128) >> 64) as u64;
+                let rem = q_mod_t.wrapping_mul(mj).wrapping_add(half_up).wrapping_sub(q_hat.wrapping_mul(t));
+                q_hat.wrapping_add(1 & ct_mask(rem >= t))
             })
             .collect(),
     )
