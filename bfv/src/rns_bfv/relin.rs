@@ -37,6 +37,7 @@ use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsSecretKey;
+use super::mod_switch::divide_round_by_prime;
 use super::params::RnsBfvParams;
 use crate::error::{check_rows, Error};
 
@@ -247,52 +248,67 @@ pub(crate) fn key_switch(
     let special_ntt: &NttTables = params.special_ntt();
     let p_mod = Modulus::new(p);
     let k_key = key.keys.len();
-
-    // 대상 modulus: q_0..q_{l−1}, P. 키 residue index: j (<l) 그대로, P 는 k_key.
-    let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([p_mod]).collect();
-    let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([special_ntt]).collect();
-    let key_index = |j: usize| if j < l { j } else { k_key };
+    let q_moduli: &[Modulus] = &params.basis.moduli;
+    let q_tables: &[NttTables] = &params.ntt_tables;
 
     // d_i = [c]_{q_i} (계수 도메인).
     let mut c = c_ntt.clone();
-    c.ntt_inverse_assign(&params.ntt_tables);
+    c.ntt_inverse_assign(q_tables);
 
-    let mut acc_b = vec![vec![0u64; n]; l + 1];
-    let mut acc_a = vec![vec![0u64; n]; l + 1];
-    for (i, d_i) in c.residues.iter().enumerate() {
-        let (key_b, key_a) = &key.keys[i];
-        for (j, (m, tab)) in moduli.iter().zip(&tables).enumerate() {
-            // d_i < q_i: 작은 정수 → modulus j 로 reduce 후 NTT.
-            let mut d = Vec::with_capacity(n);
-            d.extend(d_i.iter().map(|&x| if x >= m.q { x % m.q } else { x }));
-            ntt_forward(&mut d, tab);
-            let (kb, ka) = (&key_b.residues[key_index(j)], &key_a.residues[key_index(j)]);
-            for c in 0..n {
-                acc_b[j][c] = m.add(acc_b[j][c], m.mul(d[c], kb[c]));
-                acc_a[j][c] = m.add(acc_a[j][c], m.mul(d[c], ka[c]));
+    // 대상 modulus j (q_0..q_{l−1}, P) 를 바깥 loop 로 (PERF-3):
+    // - `Σ_i d_i·key_i` 를 u128 에 지연 누적하고 계수당 Barrett 1 회 (이전: 항마다 Barrett 곱 + add);
+    // - i == j 인 digit 의 NTT 는 입력 `c_ntt.residues[j]` 그 자체 → NTT l 회 생략.
+    let mut acc_b: Vec<Vec<u64>> = Vec::with_capacity(l + 1);
+    let mut acc_a: Vec<Vec<u64>> = Vec::with_capacity(l + 1);
+    let mut sum_b = vec![0u128; n];
+    let mut sum_a = vec![0u128; n];
+    let mut d = vec![0u64; n];
+    for j in 0..=l {
+        // 키 residue index: j (< l) 그대로, P 는 k_key.
+        let (m, tab, key_row) = if j < l { (&q_moduli[j], &q_tables[j], j) } else { (&p_mod, special_ntt, k_key) };
+        let one_shoup = m.shoup(1);
+        sum_b.fill(0);
+        sum_a.fill(0);
+        for (i, d_i) in c.residues.iter().enumerate() {
+            let (key_b, key_a) = &key.keys[i];
+            let (kb, ka) = (&key_b.residues[key_row], &key_a.residues[key_row]);
+            let d_ntt: &[u64] = if i == j {
+                &c_ntt.residues[j]
+            } else {
+                // d_i < q_i: 작은 정수 → modulus j 로 reduce (Shoup w = 1 — 임의의 u64 에 정확) 후 NTT.
+                for (o, &x) in d.iter_mut().zip(d_i) {
+                    *o = m.mul_shoup(x, 1, one_shoup);
+                }
+                ntt_forward(&mut d, tab);
+                &d
+            };
+            for ((((sb, sa), &dv), &kbv), &kav) in sum_b.iter_mut().zip(sum_a.iter_mut()).zip(d_ntt).zip(kb).zip(ka) {
+                *sb += dv as u128 * kbv as u128;
+                *sa += dv as u128 * kav as u128;
+            }
+            // 항 < 2^124 → LAZY_TERMS 항 + 직전 나머지 (< 2^62) < 2^128. 그 전에 한 번 접는다 (l > 15 일 때만 실행).
+            if i % LAZY_TERMS == LAZY_TERMS - 1 && i + 1 < l {
+                for s in sum_b.iter_mut().chain(sum_a.iter_mut()) {
+                    *s = m.reduce_u128(*s) as u128;
+                }
             }
         }
+        acc_b.push(sum_b.iter().map(|&x| m.reduce_u128(x)).collect());
+        acc_a.push(sum_a.iter().map(|&x| m.reduce_u128(x)).collect());
     }
 
-    // ModDown: round(x / P) mod q_j = (x_j − [x]_P) · P⁻¹  (NTT 도메인에서 선형).
-    let p_inv: Vec<u64> = params.basis.moduli.iter().map(|m| m.inv(p % m.q)).collect();
+    // ModDown: round(x / P) mod q_j = (x_j − [x]_P) · P⁻¹  (NTT 도메인에서 선형) — mod switch 와 같은 helper.
     let mod_down = |mut acc: Vec<Vec<u64>>| -> Vec<Vec<u64>> {
         let mut x_p = acc.pop().expect("P residue");
         ntt_inverse(&mut x_p, special_ntt);
-        acc.iter_mut()
-            .enumerate()
-            .map(|(j, x_j)| {
-                let m = &params.basis.moduli[j];
-                let p_mod_q = p % m.q;
-                let mut r: Vec<u64> =
-                    x_p.iter().map(|&c| if c > p / 2 { m.sub(c % m.q, p_mod_q) } else { c % m.q }).collect();
-                ntt_forward(&mut r, &params.ntt_tables[j]);
-                x_j.iter().zip(&r).map(|(&x, &ri)| m.mul(m.sub(x, ri), p_inv[j])).collect()
-            })
-            .collect()
+        divide_round_by_prime(&x_p, p, &acc, q_moduli, q_tables)
     };
     Ok((RnsPoly { residues: mod_down(acc_b) }, RnsPoly { residues: mod_down(acc_a) }))
 }
+
+/// [`key_switch`] 의 지연 누적에서 중간 reduce 없이 더할 수 있는 항 수: 각 항 `d·key < 2^124`
+/// (둘 다 `< 2^62`) 이므로 15 항 + 직전 나머지 (`< 2^62`) 가 u128 에 들어간다.
+const LAZY_TERMS: usize = 15;
 
 /// 3 성분 → 2 성분. `params` 는 키 생성 level 또는 그 하위 level (`next_level_params` 로 만든 것).
 ///
@@ -440,6 +456,76 @@ mod tests {
                 assert!(got.iter().all(|x| (-1..=1).contains(x)));
             }
         }
+    }
+
+    /// 이전 (PERF-3 전) key switching — 항마다 Barrett 곱 + add, 모든 digit 을 NTT, ModDown 은 `%` 와 분기.
+    /// 지연 누적 · NTT 생략 · [`divide_round_by_prime`] 판과의 bit-exact 대조용 reference.
+    fn key_switch_strict_reference(params: &RnsBfvParams, c_ntt: &RnsPoly, key: &KeySwitchKey) -> (RnsPoly, RnsPoly) {
+        let (n, l, p) = (params.n, params.k(), params.special_prime());
+        let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([Modulus::new(p)]).collect();
+        let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([params.special_ntt()]).collect();
+        let key_index = |j: usize| if j < l { j } else { key.keys.len() };
+        let mut c = c_ntt.clone();
+        c.ntt_inverse_assign(&params.ntt_tables);
+        let mut acc_b = vec![vec![0u64; n]; l + 1];
+        let mut acc_a = vec![vec![0u64; n]; l + 1];
+        for (i, d_i) in c.residues.iter().enumerate() {
+            for (j, (m, tab)) in moduli.iter().zip(&tables).enumerate() {
+                let mut d: Vec<u64> = d_i.iter().map(|&x| x % m.q).collect();
+                ntt_forward(&mut d, tab);
+                let (kb, ka) = (&key.keys[i].0.residues[key_index(j)], &key.keys[i].1.residues[key_index(j)]);
+                for c in 0..n {
+                    acc_b[j][c] = m.add(acc_b[j][c], m.mul(d[c], kb[c]));
+                    acc_a[j][c] = m.add(acc_a[j][c], m.mul(d[c], ka[c]));
+                }
+            }
+        }
+        let mod_down = |mut acc: Vec<Vec<u64>>| -> Vec<Vec<u64>> {
+            let mut x_p = acc.pop().unwrap();
+            ntt_inverse(&mut x_p, params.special_ntt());
+            acc.iter()
+                .enumerate()
+                .map(|(j, x_j)| {
+                    let m = &params.basis.moduli[j];
+                    let mut r: Vec<u64> =
+                        x_p.iter().map(|&c| if c > p / 2 { m.sub(c % m.q, p % m.q) } else { c % m.q }).collect();
+                    ntt_forward(&mut r, &params.ntt_tables[j]);
+                    x_j.iter().zip(&r).map(|(&x, &ri)| m.mul(m.sub(x, ri), m.inv(p % m.q))).collect()
+                })
+                .collect()
+        };
+        (RnsPoly { residues: mod_down(acc_b) }, RnsPoly { residues: mod_down(acc_a) })
+    }
+
+    /// PERF-3: 새 key switching 이 이전 구현과 bit-exact. 62-bit 소수 17 개 (항 `d·key` 가 2^124 에 가깝고
+    /// 지연 누적의 중간 reduce 가 실제로 도는 l > 15) 와 special prime 이 data prime 보다 작은 경우 포함.
+    #[test]
+    fn key_switch_matches_the_strict_reference() {
+        let u = crate::SecretDist::UniformTernary;
+        let big = ntt_primes_below(8, (1u64 << 62) - 1, 33);
+        let cases = [
+            params(),
+            RnsBfvParams::new_auto_psi(8, big[..17].to_vec(), 2, u, 1),
+            RnsBfvParams::new_auto_psi(8, big[..16].to_vec(), 2, u, 1),
+            RnsBfvParams::new_auto_psi(8, big.clone(), 2, u, 1),
+            RnsBfvParams::new_with_special_prime(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], ntt_primes_below(1024, (1u64 << 30) - 1, 1)[0], 2, u, 21),
+        ];
+        let mut rng = ChaCha20Rng::from_seed([0x36; 32]);
+        for p in &cases {
+            let (sk, _) = keygen(&mut rng, p);
+            let rk = keygen_relin(&mut rng, p, &sk);
+            // 임의의 (범위 안) NTT 도메인 다항식 — key switching 은 입력 분포와 무관한 산술.
+            let c = RnsPoly {
+                residues: p.basis.primes.iter().map(|&q| sample_uniform_poly(&mut rng, p.n, q)).collect(),
+            };
+            assert_eq!(key_switch(p, &c, &rk).unwrap(), key_switch_strict_reference(p, &c, &rk), "k = {}", p.k());
+        }
+        // 하위 level (키 level 보다 낮은 l) 도 같은 식.
+        let low = crate::rns_bfv::mod_switch::next_level_params(&cases[0]);
+        let (sk, _) = keygen(&mut rng, &cases[0]);
+        let rk = keygen_relin(&mut rng, &cases[0], &sk);
+        let c = RnsPoly { residues: vec![sample_uniform_poly(&mut rng, low.n, low.basis.primes[0])] };
+        assert_eq!(key_switch(&low, &c, &rk).unwrap(), key_switch_strict_reference(&low, &c, &rk));
     }
 
     #[test]

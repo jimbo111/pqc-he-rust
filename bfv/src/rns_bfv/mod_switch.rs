@@ -4,7 +4,8 @@
 //! `ct'_i ≈ round(ct_i · Q'/Q)` per polynomial coefficient.
 
 use alloc::vec::Vec;
-use lattice_math::ntt::{ntt_forward, ntt_inverse};
+use lattice_math::mod_arith::{ct_mask, Modulus};
+use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::rns_poly::RnsPoly;
 
 use super::ciphertext::RnsCiphertext;
@@ -92,36 +93,60 @@ pub fn try_mod_switch(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext
     ct.validate(from)?;
 
     let q_l = from.basis.primes[k - 1];
-    let half = q_l / 2;
-    let q_l_inv: Vec<u64> = to.basis.moduli.iter().map(|m| m.inv(q_l % m.q)).collect();
-
     let components = ct
         .components
         .iter()
         .map(|comp| {
             let mut last = comp.residues[k - 1].clone();
             ntt_inverse(&mut last, &from.ntt_tables[k - 1]);
-            let residues = (0..k - 1)
-                .map(|i| {
-                    let m = &to.basis.moduli[i];
-                    let q_l_mod = q_l % m.q;
-                    // centered r 를 q_i 로: c > q_ℓ/2 이면 r = c − q_ℓ.
-                    let mut r: Vec<u64> = last
-                        .iter()
-                        .map(|&c| if c > half { m.sub(c % m.q, q_l_mod) } else { c % m.q })
-                        .collect();
-                    ntt_forward(&mut r, &to.ntt_tables[i]);
-                    comp.residues[i]
-                        .iter()
-                        .zip(&r)
-                        .map(|(&c, &ri)| m.mul(m.sub(c, ri), q_l_inv[i]))
-                        .collect()
-                })
-                .collect();
+            let residues =
+                divide_round_by_prime(&last, q_l, &comp.residues[..k - 1], &to.basis.moduli, &to.ntt_tables);
             RnsPoly { residues }
         })
         .collect();
     Ok(RnsCiphertext { components })
+}
+
+/// `round(x / p) mod q_j` — RNS 에서 소수 하나 (`p`) 를 나눠 떼는 공통 연산 (REF-14). [`try_mod_switch`] (`p` =
+/// 마지막 data prime) 와 key switching 의 ModDown ([`super::relin`], `p` = special prime) 이 같이 쓴다.
+///
+/// ```text
+/// r    = [x]_p 를 (−p/2, p/2] 로 centered         (x − r 는 p 의 배수, |r/p| ≤ 1/2)
+/// out_j = (x_j − NTT_j(r mod q_j)) · p⁻¹  mod q_j  = (x − r)/p mod q_j
+/// ```
+///
+/// - `x_p_coeff`: `x mod p` 의 **계수 도메인** residue (`< p`).
+/// - `rest_ntt[j]`: `x mod q_j` 의 NTT 도메인 residue; `moduli[j]` / `tables[j]` 가 그 소수의 것.
+///
+/// 암호문 (공개 데이터) 전용이지만 분기는 없다 (PERF-3): 이전의 `if c > p/2 { … c % q … }` 는 계수마다 50/50 으로
+/// 갈리는 예측 불가 분기 + 나눗셈이었다. `c mod q_j` 는 Shoup 곱 (`w = 1`, 임의의 u64 입력에 정확), centered 보정은
+/// mask, 마지막 `· p⁻¹` 도 Shoup. 결과는 이전 식과 bit-exact (lifted reference 테스트).
+pub(crate) fn divide_round_by_prime(
+    x_p_coeff: &[u64],
+    p: u64,
+    rest_ntt: &[Vec<u64>],
+    moduli: &[Modulus],
+    tables: &[NttTables],
+) -> Vec<Vec<u64>> {
+    debug_assert!(rest_ntt.len() == moduli.len() && moduli.len() == tables.len());
+    let half = p / 2;
+    let mut r = alloc::vec![0u64; x_p_coeff.len()];
+    rest_ntt
+        .iter()
+        .zip(moduli.iter().zip(tables))
+        .map(|(x_j, (m, tab))| {
+            let p_mod_q = p % m.q();
+            let one_shoup = m.shoup(1);
+            let p_inv = m.inv(p_mod_q);
+            let p_inv_shoup = m.shoup(p_inv);
+            for (o, &c) in r.iter_mut().zip(x_p_coeff) {
+                // c > p/2 이면 r = c − p.
+                *o = m.sub(m.mul_shoup(c, 1, one_shoup), p_mod_q & ct_mask(c > half));
+            }
+            ntt_forward(&mut r, tab);
+            x_j.iter().zip(&r).map(|(&x, &ri)| m.mul_shoup(m.sub(x, ri), p_inv, p_inv_shoup)).collect()
+        })
+        .collect()
 }
 
 /// Switch secret key correspondingly — drop residues for the dropped prime.
