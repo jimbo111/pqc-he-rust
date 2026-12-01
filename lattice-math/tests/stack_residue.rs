@@ -9,6 +9,20 @@
 //! 반환되는 지역 변수에 대한 dead store 라 release 빌드에서 제거되어 마지막 64 byte (= 마지막 계수들을
 //! 결정하는 값) 가 stack 에 남았다 (이 테스트로 실측: 4 needle 전부 hit). `zeroize` (volatile write) 로 수정.
 //!
+//! # mask slot (2026-12)
+//!
+//! needle 방식은 "난수 byte 열" 만 찾는다. `ct_mask` 가 mask 자체를 `black_box` 에 넘기던 때에는 **마지막 조건
+//! 1 bit** 가 0 / all-ones word 로 stack 에 남았는데 (값이 흔해서 needle 로는 못 찾는다), 이것은 차분으로 잡는다:
+//! secret 의 마지막 bit 만 다른 두 입력으로 같은 함수를 같은 stack 깊이에서 실행하고, 두 snapshot 에서
+//! **한쪽은 0, 다른 쪽은 all-ones 인 word** 를 센다 (`mask_slot_diffs`). 그런 word 는 secret bit 에서 만든 mask 의
+//! 사본 말고는 생길 이유가 없다 (heap pointer · 반환 주소 · 길이는 0 / all-ones 가 아니다).
+//!
+//! 확인 (2026-12-01, x86-64, rustc 1.97): `ct_mask` 를 이전 구현 `black_box((cond as u64).wrapping_neg())` 으로
+//! 되돌리면 `*_mask_slot` 테스트 5 개가 전부 실패한다 — 하위 사례별로 `signed_to_mod`, `Modulus::{add, sub, neg,
+//! mul_shoup}`, `ntt_inverse` (seed 4/4), `ntt_forward` (seed 3/4), `CdtSampler::{sample_signed, sample_poly}`
+//! (n = 64, 40, 1), `sample_ternary_hw` 모두 word 1 개씩 검출. 현재 구현 (`black_box(0) − cond`) 에서는 전부 0.
+//! 양성 대조 (`positive_control_spilled_mask_is_found`) 는 이전 구현을 테스트 안에 그대로 둔 것이다.
+//!
 //! - release 전용: debug 빌드는 모든 임시값을 stack 에 spill 해 의미가 없다.
 //! - 현재 stack pointer 아래를 읽는 것은 엄밀히는 정의되지 않은 동작 — 테스트 전용 진단이고 x86-64 / aarch64
 //!   Linux 에서만 켠다 (직전에 `poison` 이 쓴 범위만 읽는다).
@@ -18,7 +32,10 @@
 
 use std::hint::black_box;
 
-use lattice_math::sampler::{sample_cbd_signed, sample_ternary_uniform_signed, CdtSampler};
+use lattice_math::mod_arith::Modulus;
+use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
+use lattice_math::primes::{find_primitive_2n_root, SEAL_N4096_Q_PRIMES};
+use lattice_math::sampler::{sample_cbd_signed, sample_ternary_hw, sample_ternary_uniform_signed, signed_to_mod, CdtSampler};
 use rand_core::RngCore;
 
 const DEPTH: usize = 256 * 1024;
@@ -197,5 +214,277 @@ fn cdt_leaves_no_random_bytes() {
                 assert!(hits.iter().all(|&h| h == 0), "n={n}: sample_poly left random bytes on the stack: {hits:?}");
             }
         }
+    });
+}
+
+// ───────────────────────── mask slot (secret 1 bit) ─────────────────────────
+
+const WORDS: usize = (DEPTH - SKIP) / 8;
+const POISON_WORD: u64 = 0xEEEE_EEEE_EEEE_EEEE;
+
+/// 현재 frame 바로 아래 `DEPTH − SKIP` bytes 를 8-byte word (stack slot 정렬) 로 `out` 에 복사한다.
+/// `out` 은 미리 할당된 heap buffer — 여기서 할당하면 allocator 의 frame 이 보려는 영역을 덮는다.
+#[inline(never)]
+fn snapshot(out: &mut [u64]) {
+    let here = 0u64;
+    let top = (black_box(&here) as *const u64 as usize) & !7;
+    let base = top - out.len() * 8;
+    for (i, w) in out.iter_mut().enumerate() {
+        // SAFETY: `scan` 과 같다 — 같은 thread 의 매핑된 stack 안, 직전에 `poison` 이 쓴 범위, 8-byte 정렬.
+        *w = unsafe { std::ptr::read_volatile((base + 8 * i) as *const u64) };
+    }
+}
+
+/// poison → (4 KiB 더 깊은 곳에서) `f(bit)` → snapshot. 두 번의 호출이 같은 주소 범위를 보도록 `inline(never)`.
+#[inline(never)]
+fn run_and_snapshot(f: &mut dyn FnMut(bool), bit: bool, out: &mut [u64]) {
+    poison();
+    deeper(|| f(bit));
+    snapshot(out);
+}
+
+/// `f(false)` 와 `f(true)` 를 같은 stack 깊이에서 실행한 뒤, 두 snapshot 에서 **한쪽은 0 이고 다른 쪽은 all-ones**
+/// 인 word 의 수 — secret bit 에서 만든 mask 가 stack 에 남았다는 표시. (둘째 값: 아직 poison 인 word 수.)
+fn mask_slot_diffs(mut f: impl FnMut(bool)) -> (usize, usize) {
+    let (mut s0, mut s1) = (vec![0u64; WORDS], vec![0u64; WORDS]);
+    run_and_snapshot(&mut f, false, &mut s0);
+    run_and_snapshot(&mut f, true, &mut s1);
+    let diffs = s0.iter().zip(&s1).filter(|&(&a, &b)| (a == 0 && b == u64::MAX) || (a == u64::MAX && b == 0)).count();
+    let untouched = s0.iter().zip(&s1).filter(|&(&a, &b)| a == POISON_WORD && b == POISON_WORD).count();
+    (diffs, untouched)
+}
+
+fn assert_no_mask_slot(what: &str, f: impl FnMut(bool)) {
+    let (diffs, untouched) = mask_slot_diffs(f);
+    assert!(untouched > WORDS / 2, "{what}: scanner is not looking at the poisoned region");
+    assert_eq!(diffs, 0, "{what}: a 0 / all-ones word that follows the last secret bit was left on the stack");
+}
+
+/// 양성 대조: 이전 `ct_mask` (mask 자체를 `black_box` 에 넘김) 는 차분 scanner 에 반드시 잡힌다.
+#[test]
+fn positive_control_spilled_mask_is_found() {
+    #[inline(always)]
+    fn old_ct_mask(cond: bool) -> u64 {
+        black_box((cond as u64).wrapping_neg())
+    }
+    #[inline(never)]
+    fn old_signed_to_mod_all(xs: &[i64], out: &mut [u64], q: u64) {
+        for (o, &x) in out.iter_mut().zip(xs) {
+            let v = (x as u64).wrapping_add(q);
+            *o = v.wrapping_sub(q & old_ct_mask(v >= q));
+        }
+    }
+    on_big_stack(|| {
+        let mut xs = vec![3i64; 64];
+        let mut out = vec![0u64; 64];
+        let (diffs, untouched) = mask_slot_diffs(|bit| {
+            xs[63] = if bit { 5 } else { -5 };
+            old_signed_to_mod_all(black_box(&xs), &mut out, 12289);
+            black_box(&out);
+        });
+        assert!(untouched > WORDS / 2, "scanner is not looking at the poisoned region");
+        assert!(diffs >= 1, "positive control not detected — differential scanner broken");
+    });
+}
+
+#[inline(never)]
+fn signed_to_mod_all(xs: &[i64], out: &mut [u64], q: u64) {
+    for (o, &x) in out.iter_mut().zip(xs) {
+        *o = signed_to_mod(x, q);
+    }
+}
+
+/// `signed_to_mod`: 마지막 오차 계수의 부호가 mask word 로 남지 않는다.
+#[test]
+fn signed_to_mod_leaves_no_mask_slot() {
+    on_big_stack(|| {
+        let mut xs = vec![3i64; 64];
+        let mut out = vec![0u64; 64];
+        assert_no_mask_slot("signed_to_mod", |bit| {
+            xs[63] = if bit { 5 } else { -5 };
+            signed_to_mod_all(black_box(&xs), &mut out, 12289);
+            black_box(&out);
+        });
+    });
+}
+
+#[inline(never)]
+fn add_all(m: &Modulus, a: &mut [u64], b: &[u64]) {
+    for (x, &y) in a.iter_mut().zip(b) {
+        *x = m.add(*x, y);
+    }
+}
+#[inline(never)]
+fn sub_all(m: &Modulus, a: &mut [u64], b: &[u64]) {
+    for (x, &y) in a.iter_mut().zip(b) {
+        *x = m.sub(*x, y);
+    }
+}
+#[inline(never)]
+fn neg_all(m: &Modulus, a: &mut [u64]) {
+    for x in a.iter_mut() {
+        *x = m.neg(*x);
+    }
+}
+#[inline(never)]
+fn mul_shoup_all(m: &Modulus, a: &mut [u64], w: u64, ws: u64) {
+    for x in a.iter_mut() {
+        *x = m.mul_shoup(*x, w, ws);
+    }
+}
+
+/// `Modulus::{add, sub, neg, mul_shoup}`: 마지막 계수의 보정 여부 (`a + b ≥ q`, `a < b`, `a ≠ 0`, lazy 결과 ≥ q)
+/// 가 mask word 로 남지 않는다.
+#[test]
+fn modulus_ops_leave_no_mask_slot() {
+    on_big_stack(|| {
+        let q = SEAL_N4096_Q_PRIMES[0];
+        let m = Modulus::new(q);
+        let b = vec![7u64; 64];
+        let mut a = vec![0u64; 64];
+        // add: a + 7 ≥ q ⇔ a = q − 1.
+        assert_no_mask_slot("Modulus::add", |bit| {
+            a.fill(1);
+            a[63] = if bit { q - 1 } else { 1 };
+            add_all(&m, black_box(&mut a), &b);
+        });
+        // sub: a < 7 ⇔ a = 1.
+        assert_no_mask_slot("Modulus::sub", |bit| {
+            a.fill(9);
+            a[63] = if bit { 1 } else { 9 };
+            sub_all(&m, black_box(&mut a), &b);
+        });
+        assert_no_mask_slot("Modulus::neg", |bit| {
+            a.fill(9);
+            a[63] = bit as u64;
+            neg_all(&m, black_box(&mut a));
+        });
+        // mul_shoup (w = 1, w' = ⌊2^64/q⌋): x = q 이면 q̂ = ⌊q·w'/2^64⌋ = 0 → lazy 결과 = q (보정 필요),
+        // x = 0 이면 lazy 결과 = 0 (보정 없음).
+        let ws = m.shoup(1);
+        assert_eq!(m.mul_shoup_lazy(q, 1, ws), q, "x = q must need the final correction");
+        assert_no_mask_slot("Modulus::mul_shoup", |bit| {
+            a.fill(9);
+            a[63] = if bit { q } else { 0 };
+            mul_shoup_all(&m, black_box(&mut a), 1, ws);
+        });
+    });
+}
+
+/// NTT: 입력 0 (모든 보정 mask = 0) 과 무작위 입력 (마지막 butterfly 의 보정 mask 가 절반쯤 all-ones) 사이에
+/// mask word 차이가 없다 (seed 4 개).
+#[test]
+fn ntt_leaves_no_mask_slot() {
+    on_big_stack(|| {
+        let (n, q) = (64usize, SEAL_N4096_Q_PRIMES[0]);
+        let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
+        let mut buf = vec![0u64; n];
+        for seed in 1..=4u64 {
+            let mut x = seed;
+            let random: Vec<u64> = (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    (x >> 11) % q
+                })
+                .collect();
+            assert_no_mask_slot("ntt_forward", |bit| {
+                buf.fill(0);
+                if bit {
+                    buf.copy_from_slice(&random);
+                }
+                ntt_forward(black_box(&mut buf), &tab);
+            });
+            assert_no_mask_slot("ntt_inverse", |bit| {
+                buf.fill(0);
+                if bit {
+                    buf.copy_from_slice(&random);
+                }
+                ntt_inverse(black_box(&mut buf), &tab);
+            });
+        }
+    });
+}
+
+/// heap 의 byte 열을 그대로 내주는 RNG (자기 frame 에 사본을 두지 않는다).
+struct BufferRng {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+impl rand_core::CryptoRng for BufferRng {}
+
+impl RngCore for BufferRng {
+    fn next_u32(&mut self) -> u32 {
+        let mut b = [0u8; 4];
+        self.fill_bytes(&mut b);
+        u32::from_le_bytes(b)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut b = [0u8; 8];
+        self.fill_bytes(&mut b);
+        u64::from_le_bytes(b)
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        dest.copy_from_slice(&self.data[self.pos..self.pos + dest.len()]);
+        self.pos += dest.len();
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+
+/// CDT discrete Gaussian: **마지막 sample 의 부호 bit** 만 다른 두 난수열 — 부호 mask (`sample_signed`) 와
+/// mod-q 변환의 mask (`sample_poly` → `signed_to_mod`) 가 stack 에 남지 않는다. finding 의 원래 사례.
+#[test]
+fn cdt_leaves_no_mask_slot() {
+    on_big_stack(|| {
+        let cdt = CdtSampler::he_standard();
+        for n in [64usize, 40, 1] {
+            let mut lcg = ByteLcg::new(0x5EED + n as u64);
+            let mut data = vec![0u8; n * 17];
+            lcg.fill_bytes(&mut data);
+            // 마지막 sample 의 크기가 0 이면 부호가 값에 드러나지 않는다 → u 를 최댓값으로 (크기 = tail bound).
+            let last = (n - 1) * 17;
+            data[last..last + 16].fill(0xFF);
+            let mut rng = BufferRng { data, pos: 0 };
+            assert_no_mask_slot("CdtSampler::sample_signed", |bit| {
+                rng.pos = 0;
+                rng.data[last + 16] = bit as u8;
+                let s = cdt.sample_signed(&mut rng, n);
+                assert_eq!(s[n - 1], if bit { -44 } else { 44 });
+                black_box(&s);
+            });
+            assert_no_mask_slot("CdtSampler::sample_poly", |bit| {
+                rng.pos = 0;
+                rng.data[last + 16] = bit as u8;
+                let p = cdt.sample_poly(&mut rng, n, 12289);
+                assert_eq!(p[n - 1], if bit { 12289 - 44 } else { 44 });
+                black_box(&p);
+            });
+        }
+    });
+}
+
+/// sparse ternary (`sample_ternary_hw`): 마지막 non-zero 위치의 부호 mask 가 남지 않는다. 난수열은 마지막
+/// `next_u32` (= 마지막 부호) 의 bit 0 만 다르다.
+#[test]
+fn ternary_hw_leaves_no_mask_slot() {
+    on_big_stack(|| {
+        let (n, h, q) = (64usize, 16usize, 12289u64);
+        // 먼저 한 번 돌려 소비한 byte 수를 센다 (위치 선택의 rejection 횟수는 난수열에 따라 다르다).
+        let mut lcg = ByteLcg::new(0x7E47);
+        let mut data = vec![0u8; 16 * 1024];
+        lcg.fill_bytes(&mut data);
+        let mut rng = BufferRng { data, pos: 0 };
+        black_box(sample_ternary_hw(&mut rng, n, h, q));
+        let last_sign = rng.pos - 4; // 마지막 `next_u32` (little-endian) 의 첫 byte = bit 0 을 가진 byte
+        assert_no_mask_slot("sample_ternary_hw", |bit| {
+            rng.pos = 0;
+            rng.data[last_sign] = (rng.data[last_sign] & !1) | bit as u8;
+            let s = sample_ternary_hw(&mut rng, n, h, q);
+            assert_eq!(s.iter().filter(|&&c| c != 0).count(), h);
+            black_box(&s);
+        });
     });
 }

@@ -20,13 +20,33 @@
 /// `cond` 이면 all-ones, 아니면 0 — **optimizer 에 불투명한** mask.
 ///
 /// `x − (q & mask)` 같은 mask 산술도 LLVM 은 "select" 로 인식해 x86 에서 **조건 분기 (`jb`)** 로 바꿀 수 있다
-/// (실측: NTT 최종 보정 loop, `add/sub/neg` — dudect |t| ≈ 180–230, `tests/ct_smoke.rs`). mask 를
-/// `core::hint::black_box` 로 통과시키면 컴파일러가 조건을 다시 볼 수 없어 분기로 되돌리지 못한다
-/// (`subtle` crate 와 같은 기법; best-effort — 언어 수준 CT 보장은 아님).
+/// (실측: NTT 최종 보정 loop, `add/sub/neg` — dudect |t| ≈ 180–230, `tests/ct_smoke.rs`). 컴파일러가
+/// "mask ∈ {0, −1}" 임을 증명하지 못하게 하면 select / 분기로 되돌리지 못한다 (`subtle` crate 와 같은 발상;
+/// best-effort — 언어 수준 CT 보장은 아님).
+///
+/// # 불투명하게 만드는 것은 **공개 상수 0** 이지 mask 가 아니다
+///
+/// `core::hint::black_box(v)` 는 `v` 를 호출자 frame 의 stack slot 에 **저장** 하고 그 주소를 빈 inline asm 에
+/// 넘기는 방식으로 구현되어 있다. 이전 구현은 mask 자체 (`black_box(−cond)`) 를 통과시켰기 때문에, 함수가
+/// 반환한 뒤에도 마지막 조건 (= secret 1 bit: 마지막 오차 sample 의 부호, 마지막 계수의 `x ≥ q` 여부 등) 이
+/// 0 / all-ones word 로 stack 에 남았고 아무도 지우지 않았다 (`tests/stack_residue.rs` 의 `*_mask_slot_*`).
+///
+/// 지금은 `z = black_box(0)` — 공개 상수 — 만 spill 하고 `mask = z − cond` 로 만든다. 컴파일러는 `z` 의 값을
+/// 모르므로 mask 의 범위를 알 수 없고 (`z − 1` 과 `z` 중 하나라는 것만 안다), stack slot 에는 항상 0 이 남는다.
+/// secret 은 register (flag → `sbb` / `adc`) 로만 흐른다.
+///
+/// - `(−cond) ^ z` / `(−cond) & black_box(!0)` 꼴은 쓰지 말 것: `sext(cond)` 가 IR 에 그대로 남아 LLVM 이
+///   `select(cond, …)` 로 접을 여지가 있다. `z − cond` 는 select 의 **canonical 형태가 아닌 쪽** 이다.
+/// - 비용: x86-64 에서 `mov $0,(slot); mov (slot),r; sbb $0,r` — 이전 (`sbb; mov r,(slot); mov (slot),r`)
+///   과 명령 수가 같고, load 가 secret 계산에 의존하지 않아 store-forward 지연이 critical path 에서 빠진다
+///   (2026-12 실측, 중앙값: `mul_shoup` −27 %, `add` / `sub` −6–8 %, `mul` −2 %, NTT n = 4096 forward −1 % /
+///   inverse −3 %).
+/// - 바꾼 뒤에는 release asm (분기 · spill 대상) + `tests/ct_smoke.rs` (dudect) + `tests/stack_residue.rs` 로 확인.
 #[inline(always)]
 #[must_use = "the mask is the only result; a discarded mask means the conditional correction was not applied"]
 pub fn ct_mask(cond: bool) -> u64 {
-    core::hint::black_box((cond as u64).wrapping_neg())
+    // z 는 공개값 0 (stack 에 남아도 무해). 0 − 1 = all-ones, 0 − 0 = 0.
+    core::hint::black_box(0u64).wrapping_sub(cond as u64)
 }
 
 /// 조건부 감산 1 회: `x ≥ bound` 이면 `x − bound`, 아니면 `x` (branchless, [`ct_mask`]).
@@ -174,6 +194,18 @@ mod tests {
     const Q_SMALL: u64 = 7681; // n=4 NTT 친화 prime
     // 50-bit prime ≡ 1 (mod 2^14). ⚠️ 이전 값 0x3FFFFFFFFA001 은 합성수였음 (REVIEW R-03).
     const Q_LARGE: u64 = 0x3FFFFFFFFC001;
+
+    #[test]
+    fn ct_mask_is_all_ones_or_zero() {
+        assert_eq!(ct_mask(true), u64::MAX);
+        assert_eq!(ct_mask(false), 0);
+        // 호출부에서 조건이 runtime 값일 때도 (상수 folding 이 아닌 경로).
+        for x in 0..8u64 {
+            let c = core::hint::black_box(x) & 1 == 1;
+            assert_eq!(ct_mask(c), if c { u64::MAX } else { 0 });
+            assert_eq!(csub(core::hint::black_box(x), 4), x % 4);
+        }
+    }
 
     #[test]
     #[should_panic(expected = "modulus must be < 2^62")]
