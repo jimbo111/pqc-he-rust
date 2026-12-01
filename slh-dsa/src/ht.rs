@@ -69,6 +69,7 @@ where
 }
 
 /// FIPS 205 Algorithm 13 — `ht_verify`. 모든 layer 의 root 재구성 → 최상위 = `expected_pk_root` 비교.
+#[must_use = "a discarded verification result means the signature was never checked"]
 pub fn ht_verify<H, P>(
     msg: &[u8],
     sig_ht: &[u8],

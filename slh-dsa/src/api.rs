@@ -138,6 +138,7 @@ where
 }
 
 /// FIPS 205 Algorithm 20 — `slh_verify_internal`.
+#[must_use = "a discarded verification result means the signature was never checked"]
 pub fn slh_verify_internal<H, P>(msg: &[u8], sig: &[u8], pk_seed: &[u8], pk_root: &[u8]) -> bool
 where
     H: HashFns,
@@ -210,6 +211,7 @@ fn to_u64_be(bytes: &[u8]) -> u64 {
 }
 
 /// PK byte-exact 비교 (constant-time).
+#[must_use = "a discarded comparison result means the keys were never compared"]
 pub fn pk_eq(a: &[u8], b: &[u8]) -> bool {
     a.ct_eq(b).into()
 }
@@ -261,6 +263,7 @@ where
 }
 
 /// FIPS 205 Algorithm 24 — `slh_verify` ("pure" mode).
+#[must_use = "a discarded verification result means the signature was never checked"]
 pub fn slh_verify<H, P>(msg: &[u8], ctx: &[u8], sig: &[u8], pk_seed: &[u8], pk_root: &[u8]) -> bool
 where
     H: HashFns,

@@ -38,7 +38,10 @@ use crate::api::{external_message, slh_keygen_internal, slh_sign_internal, slh_v
 use crate::params::SlhParam;
 
 /// 타입 API 의 오류.
+///
+/// `#[non_exhaustive]` — variant 가 추가될 수 있으므로 외부 `match` 는 `_` arm 이 필요하다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// context 문자열이 255 bytes 초과 (FIPS 205 Alg 22).
     ContextTooLong,
@@ -46,6 +49,9 @@ pub enum Error {
     InvalidLength,
     /// 서명 직후 자체 검증 실패 — 계산 중 fault 가능성. 서명은 폐기되었다.
     FaultDetected,
+    /// 서명 검증 실패 ([`VerifyingKey::verify_strict`]) — 서명 / 메시지 / context / 키 중 무엇이 틀렸는지는
+    /// 구분하지 않는다.
+    InvalidSignature,
 }
 
 impl fmt::Display for Error {
@@ -54,6 +60,7 @@ impl fmt::Display for Error {
             Error::ContextTooLong => "SLH-DSA context string longer than 255 bytes",
             Error::InvalidLength => "SLH-DSA key, seed or randomness has the wrong length",
             Error::FaultDetected => "SLH-DSA signature failed self-verification (possible fault); discarded",
+            Error::InvalidSignature => "SLH-DSA signature verification failed",
         })
     }
 }
@@ -195,12 +202,56 @@ impl<P: SlhParam> VerifyingKey<P> {
     }
 
     /// FIPS 205 Algorithm 24 (pure). 잘못된 길이 / ctx 는 `false` (panic 없음).
+    ///
+    /// 반환값을 **반드시 확인**할 것 — `#[must_use]` 라 버리면 경고가 난다 (audit SLH-4). `bool` 을 깜빡하기
+    /// 쉬운 호출부에서는 `?` 로 전파되는 [`Self::verify_strict`] 를 쓴다.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use slh_dsa::keys::VerifyingKey;
+    /// use slh_dsa::params::SlhDsaSha2_128f;
+    /// let vk = VerifyingKey::<SlhDsaSha2_128f>::from_bytes(&[0u8; 32]).unwrap();
+    /// vk.verify(b"msg", b"", &[0u8; 17_088]); // 결과를 버림 → unused_must_use 로 컴파일 실패
+    /// ```
+    ///
+    /// 같은 코드가 결과를 쓰면 컴파일된다:
+    ///
+    /// ```
+    /// #![deny(unused_must_use)]
+    /// use slh_dsa::keys::VerifyingKey;
+    /// use slh_dsa::params::SlhDsaSha2_128f;
+    /// let vk = VerifyingKey::<SlhDsaSha2_128f>::from_bytes(&[0u8; 32]).unwrap();
+    /// assert!(!vk.verify(b"msg", b"", &[0u8; 17_088]));
+    /// ```
+    #[must_use = "a discarded verification result means the signature was never checked"]
     pub fn verify(&self, msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
         match external_message(msg, ctx) {
             Some(m_prime) => {
                 slh_verify_internal::<P::Hash, P>(&m_prime, sig, &self.bytes[..P::N], &self.bytes[P::N..])
             }
             None => false,
+        }
+    }
+}
+
+impl<P: SlhParam> VerifyingKey<P> {
+    /// [`Self::verify`] 의 `Result` 판 — 실패는 [`Error::InvalidSignature`]. `?` 로 전파할 수 있어
+    /// "검증을 불렀지만 결과를 보지 않은" 버그가 타입 단계에서 드러난다 (audit SLH-4).
+    ///
+    /// ```
+    /// use slh_dsa::keys::{Error, SigningKey};
+    /// use slh_dsa::params::SlhDsaSha2_128f;
+    /// let sk = SigningKey::<SlhDsaSha2_128f>::from_seeds(&[1; 16], &[2; 16], &[3; 16]).unwrap();
+    /// let vk = sk.verifying_key();
+    /// let sig = sk.sign_deterministic(b"msg", b"").unwrap();
+    /// assert_eq!(vk.verify_strict(b"msg", b"", &sig), Ok(()));
+    /// assert_eq!(vk.verify_strict(b"other", b"", &sig), Err(Error::InvalidSignature));
+    /// ```
+    pub fn verify_strict(&self, msg: &[u8], ctx: &[u8], sig: &[u8]) -> Result<(), Error> {
+        if self.verify(msg, ctx, sig) {
+            Ok(())
+        } else {
+            Err(Error::InvalidSignature)
         }
     }
 }
@@ -295,6 +346,26 @@ mod tests {
         assert_eq!(sk.sign_deterministic(b"m", &[0; 256]), Err(Error::ContextTooLong));
         assert_eq!(sk.sign_with_randomness(b"m", b"", &[0; 15]), Err(Error::InvalidLength));
         assert!(!sk.verifying_key().verify(b"m", &[0; 256], &[0; 17_088]));
+    }
+
+    #[test]
+    fn verify_strict_maps_every_failure_to_invalid_signature() {
+        let sk = key();
+        let vk = sk.verifying_key();
+        let sig = sk.sign_deterministic(b"m", b"c").unwrap();
+        assert_eq!(vk.verify_strict(b"m", b"c", &sig), Ok(()));
+        let mut bad = sig.clone();
+        bad[100] ^= 1;
+        for (msg, ctx, s) in [
+            (&b"m"[..], &b"c"[..], &bad[..]),
+            (b"x", b"c", &sig),
+            (b"m", b"d", &sig),
+            (b"m", b"c", &sig[..sig.len() - 1]),
+            (b"m", &[0u8; 256], &sig),
+        ] {
+            assert_eq!(vk.verify_strict(msg, ctx, s), Err(Error::InvalidSignature));
+        }
+        assert_eq!(format!("{}", Error::InvalidSignature), "SLH-DSA signature verification failed");
     }
 
     #[test]
