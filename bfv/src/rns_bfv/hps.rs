@@ -38,15 +38,6 @@ use lattice_math::rns_poly::RnsPoly;
 
 extern crate alloc;
 
-/// Q 쪽 NTT table 을 params 와 공유하는 방식 — table 을 복사하지 않는다.
-#[derive(Clone, Debug)]
-pub(crate) enum QTables {
-    /// RNS params 의 table 벡터 (최상위 level 의 것 전체; 이 context 는 앞 `k` 개만 쓴다).
-    Shared(Arc<Vec<NttTables>>),
-    /// single-prime params 의 table 하나.
-    Single(Arc<NttTables>),
-}
-
 /// HPS 곱셈 / RNS-native decrypt 용 사전계산 (params 생성 시 1 회).
 ///
 /// **자기 완결적** (REF-12): Q 의 NTT table 을 직접 갖고 있다 ([`Self::ntt_tables`]) — 이전엔 `hom_mul` 이 호출자가
@@ -64,9 +55,10 @@ pub struct HpsContext {
     p_primes: Vec<u64>,
     /// P 소수별 NTT table (modulus 포함) — 하위 level 의 context 와 `Arc` 로 공유 (PERF-9).
     p_ntt: Vec<Arc<NttTables>>,
-    /// Q 소수별 NTT table (modulus 포함).
-    q_ntt: QTables,
-    /// Q 의 소수 개수 (`q_ntt` 가 `Shared` 면 그 앞 `k` 개).
+    /// Q 소수별 NTT table (modulus 포함) — params 의 table 벡터를 복사하지 않고 공유한다 (최상위 level 의 것
+    /// 전체; 이 context 는 앞 `k` 개만 쓴다).
+    q_ntt: Arc<Vec<NttTables>>,
+    /// Q 의 소수 개수 (`q_ntt` 의 앞 `k` 개).
     k: usize,
     /// 입력 다항식의 Q → P centered 확장.
     q_to_p: BaseConverter,
@@ -106,10 +98,7 @@ impl HpsContext {
 
     /// Q 소수별 NTT table — [`Self::hom_mul`] 의 입력·출력이 사는 NTT 도메인.
     pub fn ntt_tables(&self) -> &[NttTables] {
-        match &self.q_ntt {
-            QTables::Shared(all) => &all[..self.k],
-            QTables::Single(one) => core::slice::from_ref(&**one),
-        }
+        &self.q_ntt[..self.k]
     }
 
     /// `t mod q_i` (noise budget 계산과 공유).
@@ -126,13 +115,19 @@ impl HpsContext {
     /// 만든다 ([`Self::ntt_tables`]). 입력은 검증하지 않는다 (소수가 아니거나 `2N ∤ q − 1` 이면 panic).
     pub fn new(n: usize, q_primes: &[u64], t: u64) -> Self {
         let tables = q_primes.iter().map(|&q| NttTables::build(n, q, find_primitive_2n_root(n, q))).collect();
-        Self::with_tables(n, q_primes, t, QTables::Shared(Arc::new(tables)), None)
+        Self::with_tables(n, q_primes, t, Arc::new(tables), None)
     }
 
     /// params 의 table 을 공유하는 생성자. `q_ntt` 의 (앞 `q_primes.len()` 개) table 이 `q_primes` 의 것이어야 한다.
     /// `reuse` = 상위 level 의 context — 보조 소수가 같으면 그 NTT table 을 `Arc` 로 공유한다 (PERF-9: 하위 level
     /// 을 만들 때 table 을 다시 만들지 않는다).
-    pub(crate) fn with_tables(n: usize, q_primes: &[u64], t: u64, q_ntt: QTables, reuse: Option<&HpsContext>) -> Self {
+    pub(crate) fn with_tables(
+        n: usize,
+        q_primes: &[u64],
+        t: u64,
+        q_ntt: Arc<Vec<NttTables>>,
+        reuse: Option<&HpsContext>,
+    ) -> Self {
         let k = q_primes.len();
         let k_p = Self::aux_prime_count(n, q_primes, t);
         let floor = 1u64 << (Self::P_PRIME_BITS - 1);

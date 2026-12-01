@@ -1,9 +1,10 @@
-//! prime 하나에 대한 BFV 핵심 loop — single-prime ([`crate::keygen`], [`crate::encrypt`], [`crate::decrypt`]) 과
-//! RNS ([`crate::rns_bfv`], prime 마다 한 번씩 호출) 이 **같은 코드**를 쓴다 (REF-13).
+//! prime 하나에 대한 BFV 핵심 loop — [`crate::rns_bfv`] 가 prime 마다 한 번씩 부른다.
 //!
-//! single-prime BFV 는 k = 1 인 RNS 다: RNG 를 쓰는 순서 (`s`, `a`, `e` / `u`, `e1`, `e2`) 가 같고 prime 별 산술이
-//! 같으므로, 같은 seed 에서 두 경로의 키 · 암호문은 bit 단위로 같다 (테스트
-//! `single_prime_is_bit_identical_to_k1_rns`). RNG 는 여기서 쓰지 않는다 — 호출자가 signed 표본을 넘긴다.
+//! single-prime BFV 는 k = 1 인 RNS 다 (REF-13): 최상위 모듈의 keygen / encrypt / decrypt / HomAdd / HomMul 은
+//! 자체 산술 없이 [`crate::rns_bfv`] 의 본체를 k = 1 로 부른다 ([`crate::BfvParams`] 가 k = 1 params 를 감싸고,
+//! 암호문 · 키는 `slice::from_ref` 로 한 행짜리 view 가 된다 — 복사 없음). 그래서 같은 seed 에서 두 변종의 키 ·
+//! 암호문은 bit 단위로 같다 (테스트 `single_prime_is_bit_identical_to_k1_rns`,
+//! `single_prime_fixed_seed_pipeline_hash_is_pinned`). RNG 는 여기서 쓰지 않는다 — 호출자가 signed 표본을 넘긴다.
 //!
 //! 모든 함수는 secret 을 다룬다 (오차, ephemeral `u`, 평문, phase). 산술은 Barrett / Shoup 곱과 mask 보정뿐이고
 //! (secret 의존 분기 · 나눗셈 없음), secret 임시값은 `Zeroizing` 이다. 여러 항의 합은 u128 에 모아 Barrett 을
@@ -13,6 +14,12 @@ use alloc::vec::Vec;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::sampler::signed_to_mod;
 use zeroize::Zeroizing;
+
+/// k = 1 RNS 다항식 (행 하나) 의 그 행을 꺼낸다 — single-prime 타입으로 옮길 때 (복사 없음). 행이 없으면 panic.
+pub(crate) fn only_row(rows: Vec<Vec<u64>>) -> Vec<u64> {
+    debug_assert_eq!(rows.len(), 1, "single-prime view must have exactly one RNS row");
+    rows.into_iter().next().expect("k = 1")
+}
 
 /// signed 작은 계수 (`|x| < q`) → mod q (branchless) → NTT.
 pub(crate) fn signed_to_ntt(x: &[i64], tab: &NttTables) -> Vec<u64> {
@@ -142,5 +149,78 @@ mod tests {
                 rns_bfv::decrypt::invariant_noise_budget(&rp, &rsk, &rprod)
             );
         }
+    }
+    /// FNV-1a 64 — 고정 seed pipeline 의 출력을 한 값으로 묶는 용도 (암호학적 hash 가 아니다; 회귀 pin 전용).
+    struct Fnv(u64);
+    impl Fnv {
+        fn words(&mut self, tag: u8, w: &[u64]) {
+            for b in [tag].into_iter().chain((w.len() as u64).to_le_bytes()).chain(w.iter().flat_map(|x| x.to_le_bytes())) {
+                self.0 = (self.0 ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+            }
+        }
+        fn ct(&mut self, tag: u8, ct: &crate::Ciphertext) {
+            self.words(tag, &[ct.dim() as u64]);
+            ct.components_ntt.iter().for_each(|c| self.words(tag, c));
+        }
+    }
+
+    /// REF-13 pin: single-prime **공개 API** 만으로 돌린 고정 seed pipeline (키 · 암호문 · 합 · 곱 · relin · 복호 ·
+    /// noise budget · RNG 소비량) 의 hash. 상수는 single-prime 경로를 k = 1 RNS 위임으로 바꾸기 **전** (3626a34)
+    /// 에 기록했다 — 리팩터가 한 bit 라도 바꾸면 (RNG 를 쓰는 순서 포함) 여기서 걸린다.
+    #[test]
+    fn single_prime_fixed_seed_pipeline_hash_is_pinned() {
+        use crate::decrypt::{decrypt, invariant_noise_budget};
+        use crate::encrypt::encrypt;
+        use crate::ops::{hom_add, hom_mul};
+        use crate::relin::{keygen_relin, relinearize};
+        use rand_chacha::rand_core::RngCore;
+
+        let q50 = lattice_math::primes::N1024_Q50;
+        let q62 = lattice_math::primes::ntt_primes_below(62, 64).next().unwrap();
+        let cases = [
+            (4usize, 7681u64, 8u64, SecretDist::UniformTernary, 1usize, 4u32),
+            (1024, 12289, 2, SecretDist::UniformTernary, 21, 2),
+            (1024, q50, 257, SecretDist::UniformTernary, 21, 16),
+            (1024, q50, 2, SecretDist::SparseTernary(64), 21, 4),
+            (64, q62, 65537, SecretDist::UniformTernary, 21, 32),
+        ];
+        let mut h = Fnv(0xCBF2_9CE4_8422_2325);
+        for (case, (n, q, t, dist, eta, base_bits)) in cases.into_iter().enumerate() {
+            let p = BfvParams::new_auto_psi(n, q, t, dist, eta);
+            h.words(1, &[p.n() as u64, p.q(), p.t(), p.delta(), p.cbd_eta() as u64, p.modulus().q()]);
+            h.words(1, &[p.security_level().map_or(0, u64::from), p.ntt_tables().n() as u64]);
+            let mut rng = ChaCha20Rng::from_seed([0xE0 | case as u8; 32]);
+            let (sk, pk) = crate::keygen(&mut rng, &p);
+            h.words(2, &sk.coeffs());
+            h.words(3, &pk.b_ntt);
+            h.words(3, &pk.a_ntt);
+            let rk = keygen_relin(&mut rng, &p, &sk, base_bits);
+            rk.keys().iter().for_each(|(b, a)| {
+                h.words(4, b);
+                h.words(4, a);
+            });
+
+            let m1: Vec<u64> = (0..n as u64).map(|i| (i * 7 + 3) % t).collect();
+            let m2: Vec<u64> = (0..n as u64).map(|i| (i * i + 1) % t).collect();
+            let c1 = encrypt(&mut rng, &p, &pk, &m1);
+            let c2 = encrypt(&mut rng, &p, &pk, &m2);
+            let sum = hom_add(&p, &c1, &c2);
+            let prod = hom_mul(&p, &c1, &c2);
+            let square = hom_mul(&p, &c1, &c1);
+            let mixed = hom_add(&p, &prod, &c2); // 3 성분 + 2 성분
+            let mixed_rev = hom_add(&p, &c2, &prod);
+            let relin = relinearize(&p, &prod, &rk);
+            let again = hom_mul(&p, &relin, &c2);
+            let rebuilt = crate::SecretKey::from_coeffs(&p, sk.coeffs().to_vec()).unwrap();
+            for (tag, ct) in [&c1, &c2, &sum, &prod, &square, &mixed, &mixed_rev, &relin, &again].into_iter().enumerate() {
+                h.ct(0x10 + tag as u8, ct);
+                h.words(0x20 + tag as u8, &decrypt(&p, &sk, ct));
+                h.words(0x30 + tag as u8, &[invariant_noise_budget(&p, &sk, ct) as u64]);
+                assert_eq!(decrypt(&p, &rebuilt, ct), decrypt(&p, &sk, ct));
+            }
+            assert_eq!(decrypt(&p, &sk, &c1), m1);
+            h.words(5, &[rng.next_u64()]); // RNG 를 같은 양만큼 썼는가
+        }
+        assert_eq!(h.0, 0xEBE9_48E3_218C_7BB5, "fixed-seed single-prime pipeline changed");
     }
 }

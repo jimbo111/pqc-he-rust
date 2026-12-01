@@ -1,8 +1,6 @@
 //! BFV decryption: m = ⌊(t/q) · (c_0 + c_1·s + c_2·s² + ...)⌉ mod t.
 
 use alloc::vec::Vec;
-use lattice_math::rns_poly::RnsPoly;
-use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
 use crate::error::Error;
@@ -10,18 +8,6 @@ use crate::keygen::SecretKey;
 use crate::params::BfvParams;
 
 extern crate alloc;
-
-/// 암호문의 phase `m̃ = Σ ct[i] · s^i mod q` (coefficient domain). `decrypt` 와 noise budget 이 공유.
-///
-/// 결과는 `Δ·m + noise` 를 담으므로 secret — `Zeroizing` 으로 반환.
-///
-/// 호출 전에 `ct.validate(params)` 와 `sk.check_shape(params)` 가 통과해야 한다 (`try_*` 가 보장).
-fn phase(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Zeroizing<Vec<u64>> {
-    // Horner + INTT — RNS 판과 같은 prime 별 kernel. 누적값 (= Δm + noise) 은 secret → drop 시 zeroize.
-    let mut m_tilde = Zeroizing::new(alloc::vec![0u64; params.n]);
-    crate::kernel::phase_row_into(&mut m_tilde, ct.components_ntt.iter().map(Vec::as_slice), &sk.s_ntt, &params.ntt);
-    m_tilde
-}
 
 /// Decrypt `ct` using `sk`. Output: plaintext coefficients ∈ [0, t).
 ///
@@ -46,10 +32,8 @@ pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> 
 pub fn try_decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Result<Vec<u64>, Error> {
     ct.validate(params)?;
     sk.check_shape(params)?;
-    let mut m_tilde = phase(params, sk, ct);
-    // phase (= Δ·m + noise) 는 secret → RnsPoly 로 옮긴 뒤에도 drop 시 zeroize.
-    let phase_rns = Zeroizing::new(RnsPoly::from_residues(alloc::vec![core::mem::take(&mut *m_tilde)]));
-    Ok(params.hps.decrypt_scale(&phase_rns))
+    // k = 1 RNS 복호 그대로 (REF-13): phase (Horner + INTT, `Zeroizing`) → HPS `decrypt_scale`.
+    Ok(crate::rns_bfv::decrypt::decrypt_rows(params.rns(), core::slice::from_ref(&sk.s_ntt), ct))
 }
 
 /// **Invariant noise budget** (bits) — SEAL `Decryptor::invariant_noise_budget` 와 같은 정의.
@@ -76,24 +60,7 @@ pub fn invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertex
 pub fn try_invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Result<u32, Error> {
     ct.validate(params)?;
     sk.check_shape(params)?;
-    let m_tilde = phase(params, sk, ct);
-    let q = params.q as u128;
-    let t = params.t as u128;
-    let norm = m_tilde
-        .iter()
-        .map(|&c| {
-            let v = (t * c as u128) % q;
-            if v > q / 2 { q - v } else { v }
-        })
-        .max()
-        .unwrap_or(0);
-    Ok(budget_bits(q, norm))
-}
-
-/// `bits(q) − bits(norm) − 1`, 0 이하는 0. RNS 판과 공유.
-pub(crate) fn budget_bits(q: u128, norm: u128) -> u32 {
-    let bits = |x: u128| 128 - x.leading_zeros();
-    bits(q).saturating_sub(bits(norm)).saturating_sub(1)
+    Ok(crate::rns_bfv::decrypt::noise_budget_rows(params.rns(), core::slice::from_ref(&sk.s_ntt), ct))
 }
 
 #[cfg(test)]
@@ -101,6 +68,7 @@ mod tests {
     use super::*;
     use crate::encrypt::encrypt;
     use crate::keygen::keygen;
+    use lattice_math::rns_poly::RnsPoly;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
@@ -136,7 +104,7 @@ mod tests {
             let mut m = vec![0u64; 4];
             for c in m.iter_mut() {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *c = (seed >> 17) % params.t;
+                *c = (seed >> 17) % params.t();
             }
             let ct = encrypt(&mut rng, &params, &pk, &m);
             let decoded = decrypt(&params, &sk, &ct);
@@ -153,8 +121,8 @@ mod tests {
     /// phase 를 직접 지정한 암호문 (c0 = NTT(phase), c1 = 0) — sk 와 무관하게 `decrypt` 의 반올림만 본다.
     fn ct_with_phase(p: &BfvParams, phase: &[u64]) -> Ciphertext {
         let mut c0 = phase.to_vec();
-        lattice_math::ntt::ntt_forward(&mut c0, &p.ntt);
-        Ciphertext { components_ntt: vec![c0, vec![0u64; p.n]] }
+        lattice_math::ntt::ntt_forward(&mut c0, p.ntt_tables());
+        Ciphertext { components_ntt: vec![c0, vec![0u64; p.n()]] }
     }
 
     /// BFV-9: HPS 경로 decrypt 가 이전 u128 식과 bit-exact.
@@ -231,6 +199,28 @@ mod tests {
         assert_eq!(through_params, 5, "the five decryptable (q, t) pairs must also go through decrypt()");
     }
 
+    /// noise budget 의 독립 참조: 이전 single-prime 구현의 u128 식 (`(t·c) % q` 를 centered 로, `bits(q) − bits − 1`).
+    /// 지금의 budget 은 k = 1 RNS 본체가 계산한다 (REF-13) — 임의 phase 와 경계값에서 같은 값인지 본다.
+    #[test]
+    fn noise_budget_matches_u128_reference() {
+        use rand_chacha::rand_core::RngCore;
+        let mut rng = ChaCha20Rng::from_seed([0xDA; 32]);
+        let n = 64usize;
+        for (bits, t) in [(13u32, 2u64), (30, 257), (50, 2), (50, 65537), (62, 65537)] {
+            let p = BfvParams::new_auto_psi(n, ntt_prime(bits, n), t, crate::SecretDist::UniformTernary, 1);
+            let (sk, _) = keygen(&mut rng, &p);
+            let (q, t) = (p.q() as u128, t as u128);
+            for shift in [0u32, 4, 16, 32, 48, 62] {
+                let mut phase: Vec<u64> = (0..n).map(|_| (rng.next_u64() >> shift) % p.q()).collect();
+                phase[..4].copy_from_slice(&[0, 1, p.q() - 1, p.q() / 2]);
+                let norm = phase.iter().map(|&c| (t * c as u128) % q).map(|v| if v > q / 2 { q - v } else { v }).max().unwrap();
+                let bits = |x: u128| 128 - x.leading_zeros();
+                let want = bits(q).saturating_sub(bits(norm)).saturating_sub(1);
+                assert_eq!(invariant_noise_budget(&p, &sk, &ct_with_phase(&p, &phase)), want, "q={q} t={t} shift={shift}");
+            }
+        }
+    }
+
     /// n=1024, t=2 용 NTT prime (q ≡ 1 mod 2048) 중 2^bits 미만 최대값.
     fn ntt_prime(bits: u32, n: usize) -> u64 {
         lattice_math::primes::ntt_primes_below(bits, n).next().expect("an NTT prime below 2^bits")
@@ -279,7 +269,7 @@ mod tests {
         let params = BfvParams::toy_n1024();
         let mut rng = ChaCha20Rng::from_seed([0x0C; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let m = vec![1u64; params.n];
+        let m = vec![1u64; params.n()];
         let ct = encrypt(&mut rng, &params, &pk, &m);
         assert!(invariant_noise_budget(&params, &sk, &ct) > 0);
         let prod = hom_mul(&params, &ct, &ct);
@@ -294,7 +284,7 @@ mod tests {
         let (sk, pk) = keygen(&mut rng, &params);
 
         for trial in 0..3 {
-            let m: Vec<u64> = (0..params.n).map(|i| ((i + trial) as u64) & 1).collect();
+            let m: Vec<u64> = (0..params.n()).map(|i| ((i + trial) as u64) & 1).collect();
             let ct = encrypt(&mut rng, &params, &pk, &m);
             let decoded = decrypt(&params, &sk, &ct);
             assert_eq!(decoded, m, "trial {} failed", trial);

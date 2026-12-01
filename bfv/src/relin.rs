@@ -47,7 +47,7 @@ impl core::fmt::Debug for RelinKey {
 impl RelinKey {
     /// gadget digit 수 `k = ⌈bits(q) / base_bits⌉`.
     fn digits(params: &BfvParams, base_bits: u32) -> usize {
-        let q_bits = 64 - params.q.leading_zeros();
+        let q_bits = 64 - params.q().leading_zeros();
         (q_bits as usize).div_ceil(base_bits as usize)
     }
 
@@ -69,8 +69,8 @@ impl RelinKey {
             return Err(Error::Dimension { what: "relin key digits", expected: k, got: self.keys.len() });
         }
         for (b, a) in &self.keys {
-            check_rows("relin key b", core::slice::from_ref(b), &[params.q], params.n)?;
-            check_rows("relin key a", core::slice::from_ref(a), &[params.q], params.n)?;
+            check_rows("relin key b", core::slice::from_ref(b), &[params.q()], params.n())?;
+            check_rows("relin key a", core::slice::from_ref(a), &[params.q()], params.n())?;
         }
         Ok(())
     }
@@ -113,8 +113,8 @@ pub fn try_keygen_relin<R: RngCore + CryptoRng>(
         return Err(Error::KeyMismatch("relin base_bits must be in 1..=32"));
     }
     sk.check_shape(params)?;
-    let n = params.n;
-    let m = &params.modulus;
+    let n = params.n();
+    let m = params.modulus();
     let k = RelinKey::digits(params, base_bits);
 
     // s² in NTT domain.
@@ -122,11 +122,11 @@ pub fn try_keygen_relin<R: RngCore + CryptoRng>(
 
     let mut keys = Vec::with_capacity(k);
     for i in 0..k {
-        let mut a_ntt = sample_uniform_poly(rng, n, params.q);
+        let mut a_ntt = sample_uniform_poly(rng, n, params.q());
         // e_i 노출 시 rk_i 에서 T^i·s² − a_i·s 를 얻음 → zeroize (REVIEW R-07).
-        let mut e_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta, params.q));
-        ntt_forward(&mut a_ntt, &params.ntt);
-        ntt_forward(&mut e_ntt, &params.ntt);
+        let mut e_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta(), params.q()));
+        ntt_forward(&mut a_ntt, params.ntt_tables());
+        ntt_forward(&mut e_ntt, params.ntt_tables());
 
         // T^i mod q
         let t_power = m.pow(1u64 << base_bits, i as u64);
@@ -154,12 +154,12 @@ pub fn relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Cipher
 pub fn try_relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Result<Ciphertext, Error> {
     ct.validate_dim(params, 3)?;
     rk.validate(params)?;
-    let n = params.n;
-    let m = &params.modulus;
+    let n = params.n();
+    let m = params.modulus();
 
     // INTT c2 (the s² coefficient) for digit decomposition.
     let mut c2_coeff = ct.components_ntt[2].clone();
-    ntt_inverse(&mut c2_coeff, &params.ntt);
+    ntt_inverse(&mut c2_coeff, params.ntt_tables());
 
     let t_mask = (1u64 << rk.base_bits) - 1;
 
@@ -174,7 +174,7 @@ pub fn try_relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Re
             digit_coeff[j] = (c2_coeff[j] >> shift) & t_mask;
         }
         let mut digit_ntt = digit_coeff;
-        ntt_forward(&mut digit_ntt, &params.ntt);
+        ntt_forward(&mut digit_ntt, params.ntt_tables());
 
         let (rk_b, rk_a) = &rk.keys[i];
         for j in 0..n {
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn relin_preserves_random_n4() {
         let params = BfvParams::toy_n4();
-        let plain_mod = Modulus::new(params.t);
+        let plain_mod = Modulus::new(params.t());
         let mut rng = ChaCha20Rng::from_seed([0xCC; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
         let rk = keygen_relin(&mut rng, &params, &sk, 4);
@@ -252,11 +252,11 @@ mod tests {
             let mut m2 = vec![0u64; 4];
             for c in m1.iter_mut() {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *c = (seed >> 17) % params.t;
+                *c = (seed >> 17) % params.t();
             }
             for c in m2.iter_mut() {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *c = (seed >> 17) % params.t;
+                *c = (seed >> 17) % params.t();
             }
             let expected = Poly::from_coeffs(m1.clone())
                 .mul_schoolbook(&Poly::from_coeffs(m2.clone()), &plain_mod);

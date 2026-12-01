@@ -6,7 +6,7 @@ use lattice_math::ntt::NttTables;
 use lattice_math::primes::find_primitive_2n_root;
 use lattice_math::rns::RnsBasis;
 
-use super::hps::{HpsContext, QTables};
+use super::hps::HpsContext;
 use crate::error::ParamError;
 use crate::secret::SecretDist;
 
@@ -52,10 +52,20 @@ pub struct RnsBfvParams {
     pub(crate) cbd_eta: usize,
     /// HPS 곱셈 / RNS-native decrypt 사전계산 (보조 basis P 포함).
     pub(crate) hps: Arc<HpsContext>,
-    /// key-switching special prime P — 생성자만 정할 수 있다 (검증 우회 방지로 비공개, [`Self::special_prime`]).
-    special_prime: u64,
+    /// key-switching modulus — 생성자만 정할 수 있다 (검증 우회 방지로 비공개, [`Self::special_prime`]).
+    /// 모든 **공개** 생성자는 `Some` 을 만든다. `None` 은 single-prime [`crate::BfvParams`] 안의 k = 1 view
+    /// ([`Self::try_single_prime`]) 뿐이다 — 그 params 는 crate 밖으로 나가지 않고, key switching (special-prime
+    /// relin / Galois / level 이동) 에 쓰이지 않는다.
+    key_switch: Option<KeySwitchModulus>,
+}
+
+/// key-switching special prime P 와 그 NTT table.
+#[derive(Clone, Debug)]
+struct KeySwitchModulus {
+    /// special prime P.
+    prime: u64,
     /// P 의 NTT table — 모든 key-switching key 와 하위 level params 가 공유 (키마다 다시 만들지 않음).
-    special_ntt: Arc<NttTables>,
+    ntt: Arc<NttTables>,
 }
 
 impl RnsBfvParams {
@@ -72,7 +82,7 @@ impl RnsBfvParams {
     ) -> Result<Self, ParamError> {
         crate::error::validate(n, &primes, Some(&psis), t, secret_dist, eta)?;
         let special = crate::error::choose_special_prime(n, &primes);
-        Ok(Self::build(n, primes, psis, t, secret_dist, eta, special, None))
+        Ok(Self::build(n, primes, psis, t, secret_dist, eta, Some(special), None))
     }
 
     /// [`Self::try_new`] + ψ_i 자동 탐색 (각 소수의 최소 primitive root).
@@ -85,7 +95,7 @@ impl RnsBfvParams {
     ) -> Result<Self, ParamError> {
         let psis = crate::error::validate(n, &primes, None, t, secret_dist, eta)?;
         let special = crate::error::choose_special_prime(n, &primes);
-        Ok(Self::build(n, primes, psis, t, secret_dist, eta, special, None))
+        Ok(Self::build(n, primes, psis, t, secret_dist, eta, Some(special), None))
     }
 
     /// data prime 과 key-switching special prime 을 따로 지정 (ψ 자동). `special_prime` 은 소수,
@@ -103,7 +113,7 @@ impl RnsBfvParams {
     ) -> Result<Self, ParamError> {
         let psis = crate::error::validate(n, &data_primes, None, t, secret_dist, eta)?;
         crate::error::validate_special_prime(n, &data_primes, special_prime, eta)?;
-        Ok(Self::build(n, data_primes, psis, t, secret_dist, eta, special_prime, None))
+        Ok(Self::build(n, data_primes, psis, t, secret_dist, eta, Some(special_prime), None))
     }
 
     /// [`Self::try_with_special_prime`] 가 `Err` 면 panic.
@@ -157,10 +167,30 @@ impl RnsBfvParams {
         let primes = self.basis.primes()[..k].to_vec();
         let psis = self.psis[..k].to_vec();
         crate::error::validate(self.n, &primes, Some(&psis), self.t, self.secret_dist, self.cbd_eta)?;
-        Ok(Self::build(self.n, primes, psis, self.t, self.secret_dist, self.cbd_eta, self.special_prime, Some(self)))
+        Ok(Self::build(self.n, primes, psis, self.t, self.secret_dist, self.cbd_eta, Some(self.special_prime()), Some(self)))
+    }
+
+    /// single-prime BFV ([`crate::BfvParams`]) 가 감싸는 **k = 1 view** — data prime 하나, key-switching modulus
+    /// 없음 (REF-13). single-prime 변종은 base-2^w relin ([`crate::relin`]) 을 쓰므로 special prime 이 필요 없다:
+    /// 61-bit P 를 고르고 그 NTT table 을 만드는 일도, P 가 보안 판정 (`Q·P`) 에 끼어드는 일도 없다.
+    ///
+    /// 검증은 공개 생성자와 같은 [`crate::error::validate`] (`psi = None` 이면 최소 primitive root).
+    /// 이 params 로는 [`Self::special_prime`] 을 쓰는 연산 (`rns_bfv::relin`, `galois`, `mod_switch`) 을 부르지 말 것 —
+    /// crate 안에서만 만들 수 있고 [`crate::BfvParams`] 는 이것을 밖으로 내주지 않는다.
+    pub(crate) fn try_single_prime(
+        n: usize,
+        q: u64,
+        psi: Option<u64>,
+        t: u64,
+        secret_dist: SecretDist,
+        eta: usize,
+    ) -> Result<Self, ParamError> {
+        let psis = crate::error::validate(n, &[q], psi.as_ref().map(core::slice::from_ref), t, secret_dist, eta)?;
+        Ok(Self::build(n, alloc::vec![q], psis, t, secret_dist, eta, None, None))
     }
 
     /// `parent` = 같은 체인의 상위 level (소수 · ψ 가 그 prefix) — table 을 공유한다.
+    /// `special_prime = None` 은 [`Self::try_single_prime`] 전용.
     #[allow(clippy::too_many_arguments)]
     fn build(
         n: usize,
@@ -169,18 +199,21 @@ impl RnsBfvParams {
         t: u64,
         secret_dist: SecretDist,
         eta: usize,
-        special_prime: u64,
+        special_prime: Option<u64>,
         parent: Option<&Self>,
     ) -> Self {
         let ntt_all = match parent {
             Some(top) => top.ntt_all.clone(),
             None => Arc::new(primes.iter().zip(&psis).map(|(&q, &psi)| NttTables::build(n, q, psi)).collect()),
         };
-        let special_ntt = match parent {
-            Some(top) => top.special_ntt.clone(),
-            None => Arc::new(NttTables::build(n, special_prime, find_primitive_2n_root(n, special_prime))),
-        };
-        let hps = Arc::new(HpsContext::with_tables(n, &primes, t, QTables::Shared(ntt_all.clone()), parent.map(|p| &*p.hps)));
+        let key_switch = special_prime.map(|prime| KeySwitchModulus {
+            prime,
+            ntt: match parent {
+                Some(top) => top.key_switch().ntt.clone(),
+                None => Arc::new(NttTables::build(n, prime, find_primitive_2n_root(n, prime))),
+            },
+        });
+        let hps = Arc::new(HpsContext::with_tables(n, &primes, t, ntt_all.clone(), parent.map(|p| &*p.hps)));
 
         // Δ = ⌊Q/t⌋ 를 큰 정수 없이: Q = Δ·t + r (r = Q mod t) → Δ ≡ −r · t⁻¹ (mod q_i) (gcd(t, q_i) = 1).
         // Q 크기 제한 없음 (이전엔 u128 나눗셈이라 Q < 2^127). Δ ≥ 2, 2η < min q_i 는 validate 가 보장.
@@ -194,7 +227,7 @@ impl RnsBfvParams {
             .map(|(m, &t_i)| m.neg(m.mul(r % m.q(), m.inv(t_i))))
             .collect();
 
-        Self { n, basis, ntt_all, psis, t, delta_rns, secret_dist, cbd_eta: eta, hps, special_prime, special_ntt }
+        Self { n, basis, ntt_all, psis, t, delta_rns, secret_dist, cbd_eta: eta, hps, key_switch }
     }
 
     /// Auto-search primitive 2n-th roots per prime — [`Self::try_new_auto_psi`] 가 `Err` 면 panic.
@@ -204,7 +237,13 @@ impl RnsBfvParams {
 
     /// key-switching special prime P (relin / Galois key 의 추가 modulus).
     pub fn special_prime(&self) -> u64 {
-        self.special_prime
+        self.key_switch().prime
+    }
+
+    /// key-switching modulus. 공개 생성자로 만든 params 에는 항상 있다 — 없는 것은 [`Self::try_single_prime`] 의
+    /// crate 내부 view 뿐이고, 그것으로 여기에 오는 것은 crate 의 버그다.
+    fn key_switch(&self) -> &KeySwitchModulus {
+        self.key_switch.as_ref().expect("internal: the single-prime k = 1 view has no key-switching modulus")
     }
 
     /// Polynomial degree N (power of 2).
@@ -267,13 +306,13 @@ impl RnsBfvParams {
 
     /// P 의 NTT table (key switching 전용).
     pub(crate) fn special_ntt(&self) -> &NttTables {
-        &self.special_ntt
+        &self.key_switch().ntt
     }
 
     /// 보안 판정에 쓰는 modulus 크기: data prime 비트 수의 합 **+ special prime 비트 수**
     /// (SEAL `total_coeff_modulus_bit_count` 와 같은 정의 — eval key 가 사는 `Q·P`).
     pub fn total_modulus_bits(&self) -> u32 {
-        crate::security::total_bit_count(self.basis.primes()) + crate::security::total_bit_count(&[self.special_prime])
+        crate::security::total_bit_count(self.basis.primes()) + crate::security::total_bit_count(&[self.special_prime()])
     }
 
     /// HE Standard 표로 주장 가능한 보안 수준 (128/192/256), 없으면 `None` — [`crate::security`].
@@ -297,6 +336,27 @@ impl RnsBfvParams {
 mod tests {
     use super::*;
 
+    /// REF-13: single-prime 용 k = 1 view 는 공개 생성자로 만든 k = 1 params 와 같은 상수 (소수 · ψ · Δ · HPS 보조
+    /// basis) 를 갖고, key-switching modulus 만 없다 (special prime 탐색 · NTT table 생성 없음).
+    #[test]
+    fn single_prime_view_is_the_k1_params_without_a_key_switching_modulus() {
+        let u = crate::SecretDist::UniformTernary;
+        let q = lattice_math::primes::N1024_Q50;
+        let view = RnsBfvParams::try_single_prime(1024, q, None, 257, u, 21).unwrap();
+        let full = RnsBfvParams::new_auto_psi(1024, vec![q], 257, u, 21);
+        assert!(view.key_switch.is_none() && full.key_switch.is_some());
+        assert_eq!((view.k(), view.primes(), view.psis(), view.delta_rns()), (1, full.primes(), full.psis(), full.delta_rns()));
+        assert_eq!(view.hps().aux_primes(), full.hps().aux_primes());
+        assert_eq!(view.delta_rns()[0], q / 257);
+        // ψ 를 직접 주는 경로와 검증 오류는 공개 생성자와 같다.
+        let psi = full.psis()[0];
+        assert_eq!(RnsBfvParams::try_single_prime(1024, q, Some(psi), 257, u, 21).unwrap().psis(), [psi]);
+        assert_eq!(
+            RnsBfvParams::try_single_prime(1024, q, Some(1), 257, u, 21).err(),
+            Some(ParamError::NotPrimitiveRoot { q, psi: 1 })
+        );
+    }
+
     /// PERF-9: 하위 level params 는 상위 level 의 NTT table 을 공유하고 (다시 만들지 않음), 처음부터 만든 같은
     /// level 의 params 와 같은 상수 · 같은 연산 결과를 낸다. 61-bit 최상위 NTT 소수가 data prime 이라 level 마다
     /// HPS 보조 소수 목록이 달라지는 경우 포함.
@@ -317,7 +377,7 @@ mod tests {
                 let k = low.k();
                 let fresh = RnsBfvParams::new_with_special_prime(n, primes[..k].to_vec(), top.special_prime(), 257, u, 21);
                 assert!(Arc::ptr_eq(&low.ntt_all, &top.ntt_all), "data-prime tables are shared");
-                assert!(Arc::ptr_eq(&low.special_ntt, &top.special_ntt));
+                assert!(Arc::ptr_eq(&low.key_switch().ntt, &top.key_switch().ntt));
                 assert_eq!(low.ntt_tables().len(), k);
                 assert_eq!((low.primes(), low.psis(), low.delta_rns()), (fresh.primes(), fresh.psis(), fresh.delta_rns()));
                 assert_eq!(low.hps().aux_primes(), fresh.hps().aux_primes());

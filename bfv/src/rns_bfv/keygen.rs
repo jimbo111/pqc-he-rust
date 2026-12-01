@@ -56,6 +56,12 @@ impl RnsPublicKey {
     }
 }
 
+/// `c` 가 mod `q` 의 ternary 표현 ({0, 1, q − 1}) 이 **아니면** 0 이 아닌 값. secret 에 분기하지 않는다
+/// (비교 결과를 [`ct_mask`] 로 mask 화).
+fn not_ternary(c: u64, q: u64) -> u64 {
+    !(ct_mask(c == 0) | ct_mask(c == 1) | ct_mask(c == q - 1))
+}
+
 impl RnsSecretKey {
     pub(crate) fn from_polys(params: &RnsBfvParams, s_coeff: RnsPoly, s_ntt: RnsPoly) -> Self {
         Self { s_coeff, s_ntt, primes: params.basis.primes().to_vec(), psis: params.psis.clone() }
@@ -85,7 +91,7 @@ impl RnsSecretKey {
         for j in 0..n {
             let r0 = residues[0][j];
             let (is_one, is_neg) = (ct_mask(r0 == 1), ct_mask(r0 == q0 - 1));
-            bad |= crate::keygen::not_ternary(r0, q0);
+            bad |= not_ternary(r0, q0);
             for (row, &q) in residues.iter().zip(primes).skip(1) {
                 // 같은 계수의 mod q 표현: 1 → 1, −1 → q − 1, 0 → 0.
                 let expected = (1 & is_one) | ((q - 1) & is_neg);
@@ -98,6 +104,13 @@ impl RnsSecretKey {
         let s_coeff = RnsPoly::from_residues(residues.to_vec());
         let s_ntt = s_coeff.clone().into_ntt(params.ntt_tables());
         Ok(Self::from_polys(params, s_coeff, s_ntt))
+    }
+
+    /// k = 1 키의 `(s_coeff, s_ntt)` 행을 꺼낸다 — single-prime [`crate::SecretKey`] 로 옮길 때 (REF-13).
+    /// 복사하지 않는다: 행을 `take` 하고 (남는 것은 빈 벡터), 받는 쪽이 zeroize 책임을 이어받는다.
+    pub(crate) fn into_single_rows(mut self) -> (Vec<u64>, Vec<u64>) {
+        let take = |p: &mut RnsPoly| crate::kernel::only_row(core::mem::take(&mut p.residues));
+        (take(&mut self.s_coeff), take(&mut self.s_ntt))
     }
 
     /// coefficient 도메인 residue 의 사본 (`[i][j]` = 계수 j mod `q_i`) — drop 시 zeroize.
@@ -177,7 +190,7 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (Rn
     // 3. e ← CBD error. e 노출 = s 노출 (b = −a·s + e) → drop 시 zeroize (REVIEW R-07).
     let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
 
-    // 4. b = -(a*s) + e — prime 별 kernel (single-prime 판과 공유).
+    // 4. b = -(a*s) + e — prime 별 kernel (single-prime 판은 이 함수를 k = 1 로 부른다).
     let mut b_rows = Vec::with_capacity(k);
     let mut a_rows = Vec::with_capacity(k);
     for ((a, s), tab) in a_coeff.into_iter().zip(&s_ntt.residues).zip(params.ntt_tables().iter()) {

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use lattice_math::rns_poly::RnsPoly;
 use zeroize::Zeroizing;
 
-use super::ciphertext::RnsCiphertext;
+use super::ciphertext::{CtRows, RnsCiphertext};
 use super::keygen::RnsSecretKey;
 use super::params::RnsBfvParams;
 use crate::error::Error;
@@ -13,26 +13,31 @@ extern crate alloc;
 
 /// phase `m̃ = Σ ct[i] · s^i mod Q` (coefficient domain, RNS). secret → `Zeroizing`.
 ///
-/// 암호문 ([`RnsCiphertext::validate`]) 과 비밀키의 level (`sk.k() == params.k()`) 을 먼저 검사한다 — 성분 0 개,
-/// 길이가 다른 행, 소수 개수 불일치, 다른 level 의 sk 는 이전엔 index / assert panic 이었다 (BFV-3).
-fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Result<Zeroizing<RnsPoly>, Error> {
-    ct.validate(params)?;
-    sk.check_shape(params)?;
-
+/// 복호 · noise budget 의 본체 — RNS 와 single-prime (k = 1 view) 이 공유한다 (REF-13). `s_ntt` = 비밀키의 prime 별
+/// NTT 행. **검증하지 않는다**: 호출자 (`try_*`) 가 암호문 (`validate`) 과 비밀키의 모양 · level (`check_shape`) 을
+/// 먼저 확인한다 — 성분 0 개, 길이가 다른 행, 소수 개수 불일치, 다른 level 의 sk 는 이전엔 index / assert panic
+/// 이었다 (BFV-3).
+pub(crate) fn phase_rows(params: &RnsBfvParams, s_ntt: &[Vec<u64>], ct: &impl CtRows) -> Zeroizing<RnsPoly> {
     // Σ ct[i] · s^i → INTT, prime 별 kernel (Horner — s^i 사본 / 항별 임시 다항식 없음).
     // 누적값 (= Δm + noise) 은 secret → drop 시 zeroize (REVIEW R-07).
     let mut m_tilde_rns = Zeroizing::new(RnsPoly::zero(params.n, params.k()));
     for (i, (acc, tab)) in m_tilde_rns.residues.iter_mut().zip(params.ntt_tables().iter()).enumerate() {
-        let rows = ct.components.iter().map(|c| c.residues[i].as_slice());
-        crate::kernel::phase_row_into(acc, rows, &sk.s_ntt.residues[i], tab);
+        let rows = (0..ct.dim()).map(|c| ct.rows(c)[i].as_slice());
+        crate::kernel::phase_row_into(acc, rows, &s_ntt[i], tab);
     }
-    Ok(m_tilde_rns)
+    m_tilde_rns
+}
+
+/// 복호의 본체: phase → `round(t·m̃/Q) mod t` (HPS `decrypt_scale`). 검증은 호출자 ([`phase_rows`] 와 같음).
+pub(crate) fn decrypt_rows(params: &RnsBfvParams, s_ntt: &[Vec<u64>], ct: &impl CtRows) -> Vec<u64> {
+    params.hps.decrypt_scale(&phase_rows(params, s_ntt, ct))
 }
 
 /// phase 를 CRT 로 u128 lift — 테스트 (lifted 공식과의 대조) 전용. Q < 2^127.
 #[cfg(test)]
 fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Zeroizing<Vec<u128>> {
-    Zeroizing::new(phase_rns(params, sk, ct).expect("valid test input").to_lifted_u128(&params.basis))
+    ct.validate(params).expect("valid test ciphertext");
+    Zeroizing::new(phase_rows(params, &sk.s_ntt.residues, ct).to_lifted_u128(&params.basis))
 }
 
 /// Decrypt `ct` using `sk`. Output: plaintext coefficients ∈ [0, t).
@@ -51,8 +56,9 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
 /// ⚠️ `Ok` 는 "모양이 맞다" 는 뜻일 뿐이다. 신뢰할 수 없는 암호문의 복호 결과 (또는 성공 여부) 를 밖으로
 /// 돌려주면 안 된다는 점은 그대로다 (crate doc 의 보안 모델 — BFV 는 IND-CPA 뿐).
 pub fn try_decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Result<Vec<u64>, Error> {
-    let phase = phase_rns(params, sk, ct)?;
-    Ok(params.hps.decrypt_scale(&phase))
+    ct.validate(params)?;
+    sk.check_shape(params)?;
+    Ok(decrypt_rows(params, &sk.s_ntt.residues, ct))
 }
 
 /// RNS 판 invariant noise budget (bits) — 정의는 [`crate::decrypt::invariant_noise_budget`] 와 같음
@@ -79,7 +85,32 @@ pub fn try_invariant_noise_budget(
     sk: &RnsSecretKey,
     ct: &RnsCiphertext,
 ) -> Result<u32, Error> {
-    let phase = phase_rns(params, sk, ct)?;
+    ct.validate(params)?;
+    sk.check_shape(params)?;
+    Ok(noise_budget_rows(params, &sk.s_ntt.residues, ct))
+}
+
+/// noise budget 의 본체 — RNS 와 single-prime (k = 1 view) 이 공유한다 (REF-13). 검증은 호출자.
+pub(crate) fn noise_budget_rows(params: &RnsBfvParams, s_ntt: &[Vec<u64>], ct: &impl CtRows) -> u32 {
+    let phase = phase_rows(params, s_ntt, ct);
+    let max_bits = match (params.basis.moduli(), &phase.residues[..], params.hps.t_mod_q()) {
+        // 소수 하나 (single-prime, 또는 RNS 의 마지막 level): centered `|[t·m̃]_q|` = `min(v, q − v)` 가 u64 에
+        // 들어간다 — 계수마다 Garner 재구성 (big-int 할당) 을 할 필요가 없다. 값은 일반 경로와 같다
+        // (테스트 `one_prime_noise_bits_match_the_garner_path`).
+        ([m], [row], &[t]) => {
+            let max = row.iter().fold(0u64, |max, &c| {
+                let v = m.mul(c, t);
+                max.max(v.min(m.q() - v))
+            });
+            u64::BITS - max.leading_zeros()
+        }
+        _ => max_noise_bits_garner(params, &phase),
+    };
+    params.basis.q_bits().saturating_sub(max_bits).saturating_sub(1)
+}
+
+/// `max_j bits(|[t·m̃_j]_Q|)` (centered) — 계수마다 Garner mixed-radix 로 정확히 재구성 (Q 크기 무관).
+fn max_noise_bits_garner(params: &RnsBfvParams, phase: &RnsPoly) -> u32 {
     let basis = &params.basis;
     let k = basis.primes().len();
     let t_mod_q = params.hps.t_mod_q();
@@ -91,7 +122,7 @@ pub fn try_invariant_noise_budget(
         }
         max_bits = max_bits.max(basis.centered_abs_bits(&residues));
     }
-    Ok(basis.q_bits().saturating_sub(max_bits).saturating_sub(1))
+    max_bits
 }
 
 #[cfg(test)]
@@ -189,6 +220,29 @@ mod tests {
         assert_eq!(decrypt(&params, &sk, &tampered), vec![2, 2, 3, 4]);
     }
 
+    /// 소수 하나일 때의 u64 경로 == 일반 Garner 경로 (임의 phase, 경계값 0 / 1 / q − 1 / ⌊q/2⌋ / ⌈q/2⌉ 포함).
+    #[test]
+    fn one_prime_noise_bits_match_the_garner_path() {
+        use rand_chacha::rand_core::RngCore;
+        let mut rng = ChaCha20Rng::from_seed([0x6C; 32]);
+        let n = 64;
+        for (bits, t) in [(13u32, 2u64), (30, 257), (50, 257), (62, 65537)] {
+            let q = lattice_math::primes::ntt_primes_below(bits, n).next().unwrap();
+            let params = RnsBfvParams::new_auto_psi(n, vec![q], t, crate::SecretDist::UniformTernary, 1);
+            let (sk, _) = keygen(&mut rng, &params);
+            for shift in [0u32, 8, 20, 40, 61] {
+                // phase 를 직접 지정: c0 = NTT(phase), c1 = 0. 작은 값 (큰 budget) 부터 q 전체까지.
+                let mut phase: Vec<u64> = (0..n).map(|_| (rng.next_u64() >> shift) % q).collect();
+                phase[..5].copy_from_slice(&[0, 1, q - 1, q / 2, q / 2 + 1]);
+                let c0 = RnsPoly::from_residues(vec![phase.clone()]).into_ntt(params.ntt_tables());
+                let ct = RnsCiphertext { components: vec![c0, RnsPoly::zero(n, 1)] };
+                let garner = max_noise_bits_garner(&params, &RnsPoly::from_residues(vec![phase]));
+                let want = params.basis.q_bits().saturating_sub(garner).saturating_sub(1);
+                assert_eq!(invariant_noise_budget(&params, &sk, &ct), want, "q={q} t={t} shift={shift}");
+            }
+        }
+    }
+
     /// Garner 판 noise budget == 이전 u128 lift 판 (Q < 2^127 에서) — 정의 보존 확인.
     #[test]
     fn noise_budget_matches_u128_lift_formula() {
@@ -212,7 +266,10 @@ mod tests {
                 })
                 .max()
                 .unwrap();
-            assert_eq!(invariant_noise_budget(&params, &sk, &ct), crate::decrypt::budget_bits(q, norm), "trial {trial}");
+            // 이전 u128 판의 정의: `bits(Q) − bits(norm) − 1`, 0 이하는 0.
+            let bits = |x: u128| 128 - x.leading_zeros();
+            let want = bits(q).saturating_sub(bits(norm)).saturating_sub(1);
+            assert_eq!(invariant_noise_budget(&params, &sk, &ct), want, "trial {trial}");
         }
     }
 }
