@@ -5,7 +5,8 @@
 ```bash
 rustup toolchain install nightly && cargo install cargo-fuzz
 cd fuzz
-cargo +nightly fuzz run -O slh_verify_arbitrary -- -max_total_time=180
+# -max_len=20000: 모드 2 가 길이 맞는 (17,088 B) 임의 서명을 만들 수 있게 — libFuzzer 기본은 4096
+cargo +nightly fuzz run -O slh_verify_arbitrary -- -max_len=20000 -max_total_time=180
 cargo +nightly fuzz run -O slh_sign_verify      -- -max_total_time=180
 mkdir -p corpus/bfv_params_try_new && cp seeds/bfv_params_try_new/* corpus/bfv_params_try_new/
 cargo +nightly fuzz run -O bfv_params_try_new   -- -max_total_time=180
