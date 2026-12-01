@@ -84,10 +84,11 @@ impl RnsPoly {
         assert_eq!(self.k(), basis.primes.len());
         assert_eq!(self.k(), other.k());
         assert_eq!(self.n(), other.n());
-        for i in 0..self.k() {
-            let m = &basis.moduli[i];
-            for j in 0..self.n() {
-                self.residues[i][j] = m.add(self.residues[i][j], other.residues[i][j]);
+        for ((xs, ys), m) in self.residues.iter_mut().zip(&other.residues).zip(&basis.moduli) {
+            // zip 은 짧은 쪽에서 멈추므로 행 길이도 확인 (조용한 truncation 방지).
+            assert_eq!(xs.len(), ys.len());
+            for (x, &y) in xs.iter_mut().zip(ys) {
+                *x = m.add(*x, y);
             }
         }
     }
@@ -97,10 +98,11 @@ impl RnsPoly {
         assert_eq!(self.k(), basis.primes.len());
         assert_eq!(self.k(), other.k());
         assert_eq!(self.n(), other.n());
-        for i in 0..self.k() {
-            let m = &basis.moduli[i];
-            for j in 0..self.n() {
-                self.residues[i][j] = m.sub(self.residues[i][j], other.residues[i][j]);
+        for ((xs, ys), m) in self.residues.iter_mut().zip(&other.residues).zip(&basis.moduli) {
+            // zip 은 짧은 쪽에서 멈추므로 행 길이도 확인 (조용한 truncation 방지).
+            assert_eq!(xs.len(), ys.len());
+            for (x, &y) in xs.iter_mut().zip(ys) {
+                *x = m.sub(*x, y);
             }
         }
     }
@@ -110,10 +112,11 @@ impl RnsPoly {
         assert_eq!(self.k(), basis.primes.len());
         assert_eq!(self.k(), other.k());
         assert_eq!(self.n(), other.n());
-        for i in 0..self.k() {
-            let m = &basis.moduli[i];
-            for j in 0..self.n() {
-                self.residues[i][j] = m.mul(self.residues[i][j], other.residues[i][j]);
+        for ((xs, ys), m) in self.residues.iter_mut().zip(&other.residues).zip(&basis.moduli) {
+            // zip 은 짧은 쪽에서 멈추므로 행 길이도 확인 (조용한 truncation 방지).
+            assert_eq!(xs.len(), ys.len());
+            for (x, &y) in xs.iter_mut().zip(ys) {
+                *x = m.mul(*x, y);
             }
         }
     }
@@ -121,10 +124,9 @@ impl RnsPoly {
     /// Negate self per-prime. `k` 가 basis 와 다르면 panic.
     pub fn neg_assign(&mut self, basis: &RnsBasis) {
         assert_eq!(self.k(), basis.primes.len());
-        for i in 0..self.k() {
-            let m = &basis.moduli[i];
-            for j in 0..self.n() {
-                self.residues[i][j] = m.neg(self.residues[i][j]);
+        for (xs, m) in self.residues.iter_mut().zip(&basis.moduli) {
+            for x in xs.iter_mut() {
+                *x = m.neg(*x);
             }
         }
     }
@@ -213,6 +215,44 @@ mod tests {
         }
         let mut a = RnsPoly::zero(4, k - 1);
         assert!(catch_unwind(AssertUnwindSafe(|| a.neg_assign(&basis))).is_err(), "neg: k < basis");
+    }
+
+    /// zip 판 pointwise 연산이 계수별 `Modulus` 연산과 같은지 (무작위 + 경계값).
+    #[test]
+    fn pointwise_ops_match_scalar_modulus_ops() {
+        let basis = RnsBasis::new(vec![0xFFFFEE001, 0xFFFFC4001, 113]);
+        let n = 67usize;
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut rnd = |q: u64, j: usize| match j {
+            0 => 0,
+            1 => q - 1,
+            _ => {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (seed >> 1) % q
+            }
+        };
+        let a = RnsPoly::from_residues(basis.primes.iter().map(|&q| (0..n).map(|j| rnd(q, j)).collect()).collect());
+        let b = RnsPoly::from_residues(basis.primes.iter().map(|&q| (0..n).map(|j| rnd(q, j % 5)).collect()).collect());
+        let (mut add, mut sub, mut mul, mut neg) = (a.clone(), a.clone(), a.clone(), a.clone());
+        add.add_assign(&b, &basis);
+        sub.sub_assign(&b, &basis);
+        mul.pointwise_mul_assign(&b, &basis);
+        neg.neg_assign(&basis);
+        for (i, &q) in basis.primes.iter().enumerate() {
+            for j in 0..n {
+                let (x, y) = (a.residues[i][j] as u128, b.residues[i][j] as u128);
+                let q = q as u128;
+                assert_eq!(add.residues[i][j] as u128, (x + y) % q);
+                assert_eq!(sub.residues[i][j] as u128, (x + q - y) % q);
+                assert_eq!(mul.residues[i][j] as u128, x * y % q);
+                assert_eq!(neg.residues[i][j] as u128, (q - x) % q);
+            }
+        }
+        // 행 길이가 어긋난 (ragged) other 도 panic.
+        let mut ragged = b.clone();
+        ragged.residues[2].push(0);
+        let mut c = a.clone();
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.add_assign(&ragged, &basis))).is_err());
     }
 
     #[test]
