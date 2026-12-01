@@ -97,6 +97,19 @@ pub const fn is_prime_u64(n: u64) -> bool {
     true
 }
 
+/// `2^bits` 미만의 NTT 소수 (`≡ 1 mod 2N`) 를 **큰 것부터** 차례로 내는 iterator (끝나면 `None`).
+///
+/// BFV 의 special prime · HPS 보조 basis · 테스트가 각자 같은 내림차순 탐색 loop 를 갖고 있었다 (REF-15).
+/// `n` 은 2 의 거듭제곱, `1 ≤ bits ≤ 63`. 공개값 전용 (variable-time).
+pub fn ntt_primes_below(bits: u32, n: usize) -> impl Iterator<Item = u64> {
+    assert!(n.is_power_of_two(), "N = {n} must be a power of 2");
+    assert!((1..=63).contains(&bits), "bits = {bits} must be in 1..=63");
+    let two_n = 2 * n as u64;
+    // 2^bits 미만에서 가장 큰 `k·2N + 1`.
+    let first = ((1u64 << bits) - 1).checked_sub(1).map(|x| x / two_n * two_n + 1);
+    core::iter::successors(first, move |&c| c.checked_sub(two_n)).filter(|&c| is_prime_u64(c))
+}
+
 // ===========================================================================
 // Primitive 2N-th root of unity — cofactor 방법 (REVIEW R-17)
 // ===========================================================================
@@ -150,6 +163,30 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ntt_primes_below_is_descending_and_complete() {
+        // 작은 범위는 전수 대조.
+        for (bits, n) in [(8u32, 4usize), (13, 4), (14, 1024), (17, 16), (1, 2), (3, 2)] {
+            let two_n = 2 * n as u64;
+            let want: Vec<u64> =
+                (2..1u64 << bits).rev().filter(|&c| c % two_n == 1 && is_prime_u64(c)).collect();
+            assert_eq!(ntt_primes_below(bits, n).collect::<Vec<_>>(), want, "bits={bits} n={n}");
+        }
+        // 큰 범위: 내림차순, 조건 만족, 그리고 손으로 쓴 탐색 loop 와 같은 첫 원소들.
+        let got: Vec<u64> = ntt_primes_below(61, 4096).take(5).collect();
+        assert!(got.windows(2).all(|w| w[0] > w[1]));
+        assert!(got.iter().all(|&p| p < 1 << 61 && p % 8192 == 1 && is_prime_u64(p)));
+        let mut cand = ((1u64 << 61) - 1) / 8192 * 8192 + 1;
+        let mut manual = Vec::new();
+        while manual.len() < 5 {
+            if is_prime_u64(cand) {
+                manual.push(cand);
+            }
+            cand -= 8192;
+        }
+        assert_eq!(got, manual);
+    }
 
     #[test]
     fn small_numbers() {

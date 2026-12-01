@@ -134,6 +134,22 @@ impl RnsPoly {
         }
     }
 
+    /// 계수 도메인 사본: NTT 도메인인 `self` 는 그대로 두고 prime 별 INTT 한 새 다항식 (REF-16 —
+    /// 곳곳에 있던 `let mut c = p.clone(); c.ntt_inverse_assign(tables);` 의 이름).
+    #[must_use = "returns the coefficient-domain copy; `self` is not modified"]
+    pub fn to_coeff(&self, tables: &[NttTables]) -> Self {
+        let mut out = self.clone();
+        out.ntt_inverse_assign(tables);
+        out
+    }
+
+    /// 계수 도메인인 `self` 를 소비해 NTT 도메인으로 ([`Self::to_coeff`] 의 역방향).
+    #[must_use = "returns the NTT-domain polynomial"]
+    pub fn into_ntt(mut self, tables: &[NttTables]) -> Self {
+        self.ntt_forward_assign(tables);
+        self
+    }
+
     /// Forward NTT per prime.
     pub fn ntt_forward_assign(&mut self, tables: &[NttTables]) {
         assert_eq!(self.k(), tables.len());
