@@ -17,11 +17,11 @@
 //! ## 4-way batched Keccak (CONTRIBUTING.md "알려진 gap" 5)
 //!
 //! 서로 독립인 호출 — WOTS+ 의 chain 35 / 51 / 67 개, 그 secret 원소의 PRF, FORS leaf 의 PRF · F — 는
-//! [`super::keccak_x4`] 의 4-way permutation 에 way 하나씩 실어 계산한다 ([`HashFns::chains_inplace`] /
+//! `hash/keccak_x4.rs` 의 4-way permutation 에 way 하나씩 실어 계산한다 ([`HashFns::chains_inplace`] /
 //! [`HashFns::prf_many`] / [`HashFns::f_many`]). 출력은 scalar 경로와 byte 단위로 같다. permutation 호출의
 //! ≈ 95 % 가 여기에 해당한다 (나머지: `T_len`, tree node `H`, `H_msg` / `PRF_msg` — scalar 그대로).
 //!
-//! - 4-way 경로는 **x86-64 에서만** 켠다 ([`BATCH`]) — safe Rust 의 자동 벡터화에 기대는 코드라 측정한
+//! - 4-way 경로는 **x86-64 에서만** 켠다 (`BATCH`) — safe Rust 의 자동 벡터화에 기대는 코드라 측정한
 //!   target 에서만 쓴다 (기본 SSE2 1.45×, AVX2 1.9×, AVX-512VL 12× / state). aarch64 (NEON) 등은 측정하지
 //!   못해 scalar 경로 그대로다.
 //! - 위 AVX-512 hazard 는 4-way 경로에는 해당하지 않는다 (`vprolq` / `vpternlogq` 로 오히려 가장 빠르다) —
