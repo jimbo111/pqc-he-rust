@@ -8,7 +8,7 @@
 //!   bias 없음). ⚠️ 위치가 secret 의존 메모리 접근 → variable-time. HE Standard 표가 적용되지 않음. opt-in 전용.
 
 use rand_core::RngCore;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// 균등 ternary `s ∈ {−1, 0, +1}^n`, signed. Constant-time (값 의존 분기·인덱스 없음).
 #[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
@@ -34,7 +34,9 @@ pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i
         let is_two = ((r ^ 2) - 1) >> 63 & 1; // r == 2 → 1, else 0
         *c = r - 3 * is_two;
     }
-    buf.fill(0);
+    // 난수 byte = 계수를 그대로 결정하는 secret. `buf.fill(0)` 은 직후 반환되는 지역 변수에 대한 dead store 라
+    // release 에서 제거되었다 (tests/stack_residue.rs 로 실측) → volatile write.
+    buf.zeroize();
     out
 }
 
