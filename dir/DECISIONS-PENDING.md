@@ -41,6 +41,7 @@
 
 ### A3. Bound 위반 처리 = `assert!` (panic) 로 통일
 - [x] 확정 (2026-11-10) — **혼합**: 파라미터 생성은 `try_new` / `try_new_auto_psi` → `Result<_, ParamError>` (`48bbbf6`), `new` 는 같은 메시지로 panic 하는 wrapper 로 유지. 연산 함수의 assert (성분 수 불일치 등 프로그래머 오류) 는 panic. SLH-DSA 타입 API 는 `Result` (`b761c5a`).
+- [x] **2026-12-01 적용 완료** (`0fe26c6`) — panic 판 전부 `#[deprecated(since = "0.2.0")]`, 호출부 `try_*` 로 이전, bfv 0.2.0.
 - [x] **2026-12-01 사용자 재결정 — Result 우선**: 연산 함수마다 `try_*` (`Result<_, bfv::Error>`) 가 생긴 뒤 (BFV-3), panic 판은 **`#[deprecated]`** (삭제하지 않음 — 호출부는 경고로 `try_*` 안내). 신뢰할 수 없는 입력은 항상 `try_*` / `validate()`.
 - **배경**: `hom_mul` ×2, `rns_bfv::mod_switch`, `rns_bfv::decrypt`, `RnsBasis::new` 에 bound assert 추가. 파라미터가 bound 밖이면 **조용한 오답 → 즉시 panic**. R&D crate 에선 panic 이 정직하지만, 라이브러리 API 로 노출할 계획이면 `Result` 가 맞음.
 - **영향**: Result 전환 시 모든 호출부 + 테스트 시그니처 변경 (bfv 전체).
@@ -110,6 +111,7 @@
 
 ### B5. Error / secret 분포 — CBD vs CDT, fixed-HW vs uniform ternary
 - [x] 확정 (2026-11-10) — **CBD η = 21** (preset 기본, `258b372`) + CBD χ² 적합도 test (10^6 sample). CDT 는 보류.
+- [x] **2026-12-01 CDT 구현 (gap #3)** — 상수 시간 CDT `D_{Z,σ}` (σ = 319/100, 128-bit 표, tail B = ⌈13.5σ⌉ = 44, 통계 거리 < 2^−122/표본) `lattice_math::sampler::CdtSampler` + bfv `ErrorDist::{Cbd, Gaussian}` 선택 (`with_error_dist`). **기본은 CBD(21) 유지** (출력 불변, CDT 는 ~3.6× 느림). SEAL 15/15 에 Gaussian 시나리오 포함.
 - [ ] ~~결정: fixed-Hamming-weight ternary 유지 / SEAL 식 uniform ternary 추가~~ → **B11 로 이동** (보안 근거 포함해 독립 항목화, 2026-11-09). B5 는 error 분포 (CBD η / CDT) 만 다룸.
 - **배경**: plan = CDT σ=3.19 + χ² gate. 코드 = CBD(20), σ≈3.16. SEAL 4.x 는 CBD(21) σ≈3.24, secret 은 uniform ternary (HW 고정 아님). black-box 등가성(같은 pk/sk 로 enc↔dec)엔 분포가 무관하지만, noise budget 비교나 보안 파라미터 주장엔 유관.
 - **권고**: η=21 로 맞추고 CDT 는 보류. χ² test 는 CBD 에 대해서도 추가 가능 (이론 pmf 가 닫힌 형태) — 10^6 sample, p>0.05.
