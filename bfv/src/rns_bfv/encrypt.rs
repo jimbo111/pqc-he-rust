@@ -48,7 +48,7 @@ pub fn try_encrypt<R: RngCore + CryptoRng>(
     // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 (NTT) — prime 별 kernel (single-prime 판과 공유).
     let mut c0 = Vec::with_capacity(k);
     let mut c1 = Vec::with_capacity(k);
-    for (i, tab) in params.ntt_tables.iter().enumerate() {
+    for (i, tab) in params.ntt_tables().iter().enumerate() {
         let (r0, r1) = crate::kernel::encrypt_row(
             &u_signed,
             &e1_signed,
@@ -87,7 +87,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([0x67; 32]);
         let ct = encrypt(&mut rng, &p, &pk, &vec![0u64; n]);
         let mut c0 = ct.components[0].clone();
-        c0.ntt_inverse_assign(&p.ntt_tables);
+        c0.ntt_inverse_assign(p.ntt_tables());
         let q0 = p.basis.primes[0];
         let weight = c0.residues[0]
             .iter()

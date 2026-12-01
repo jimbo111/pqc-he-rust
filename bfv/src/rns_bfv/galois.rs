@@ -20,10 +20,8 @@ use zeroize::Zeroizing;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsSecretKey;
 use super::params::RnsBfvParams;
-use super::relin::{key_switch, keyswitch_keygen, secret_signed, KeySwitchKey};
+use super::relin::{key_switch, keyswitch_keygen, secret_signed, KeySwitchKey, KsSource};
 use crate::error::{Error, ParamError};
-use lattice_math::ntt::ntt_forward;
-use lattice_math::sampler::signed_to_mod;
 
 extern crate alloc;
 
@@ -195,23 +193,16 @@ pub fn try_keygen_galois<R: RngCore + CryptoRng>(
             elements.push(g);
         }
     }
-    let keys = elements
+    // s 의 signed 계수는 한 번만 복원해 모든 원소의 키에 쓴다.
+    let s_signed = secret_signed(params, sk);
+    let keys: Vec<(u64, KeySwitchKey)> = elements
         .into_iter()
         .map(|g| {
-            let key = keyswitch_keygen(rng, params, sk, |moduli, tables, _s_qp| {
-                // s(X^g) — ternary 계수의 부호 있는 permutation, QP 각 modulus 의 NTT 로.
-                let s_g: Zeroizing<Vec<i64>> = Zeroizing::new(apply_galois_coeffs(&secret_signed(params, sk), g, |x| -x, 0i64));
-                let mut out = Zeroizing::new(Vec::with_capacity(moduli.len()));
-                for (m, tab) in moduli.iter().zip(tables) {
-                    let mut r: Vec<u64> = s_g.iter().map(|&v| signed_to_mod(v, m.q)).collect();
-                    ntt_forward(&mut r, tab);
-                    out.push(r);
-                }
-                out
-            })?;
-            Ok((g, key))
+            // s(X^g) — ternary 계수의 부호 있는 permutation.
+            let s_g: Zeroizing<Vec<i64>> = Zeroizing::new(apply_galois_coeffs(&s_signed, g, |x| -x, 0i64));
+            (g, keyswitch_keygen(rng, params, &s_signed, KsSource::Signed(&s_g)))
         })
-        .collect::<Result<Vec<_>, Error>>()?;
+        .collect();
     let perms = keys.iter().map(|(g, _)| galois_ntt_permutation(params.n, *g)).collect();
     Ok(GaloisKeys { keys, perms })
 }
@@ -317,17 +308,14 @@ mod tests {
         let u = crate::SecretDist::UniformTernary;
         let mut rng = ChaCha20Rng::from_seed([0x9B; 32]);
         let coefficient_domain = |params: &RnsBfvParams, p: &RnsPoly, g: u64| -> RnsPoly {
-            let mut coeff = p.clone();
-            coeff.ntt_inverse_assign(&params.ntt_tables);
-            let residues = coeff
+            let residues = p
+                .to_coeff(params.ntt_tables())
                 .residues
                 .iter()
                 .zip(&params.basis.moduli)
                 .map(|(r, m)| apply_galois_coeffs(r, g, |x| m.neg(x), 0u64))
                 .collect();
-            let mut out = RnsPoly { residues };
-            out.ntt_forward_assign(&params.ntt_tables);
-            out
+            RnsPoly { residues }.into_ntt(params.ntt_tables())
         };
         let small = [
             RnsBfvParams::new_auto_psi(2, vec![17, 41], 2, u, 1),

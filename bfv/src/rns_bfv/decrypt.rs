@@ -22,7 +22,7 @@ fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Re
     // Σ ct[i] · s^i → INTT, prime 별 kernel (Horner — s^i 사본 / 항별 임시 다항식 없음).
     // 누적값 (= Δm + noise) 은 secret → drop 시 zeroize (REVIEW R-07).
     let mut m_tilde_rns = Zeroizing::new(RnsPoly::zero(params.n, params.k()));
-    for (i, (acc, tab)) in m_tilde_rns.residues.iter_mut().zip(params.ntt_tables.iter()).enumerate() {
+    for (i, (acc, tab)) in m_tilde_rns.residues.iter_mut().zip(params.ntt_tables().iter()).enumerate() {
         let rows = ct.components.iter().map(|c| c.residues[i].as_slice());
         crate::kernel::phase_row_into(acc, rows, &sk.s_ntt.residues[i], tab);
     }
@@ -162,7 +162,7 @@ mod tests {
             // 잡음을 키워 반올림 경계 근처 계수도 생기게: c0 에 임의 다항식 더하기.
             let junk: Vec<u128> = (0..16u128).map(|i| (i * 0x9E37_79B9 + trial as u128 * 77_777) % q).collect();
             let mut junk = lattice_math::rns_poly::RnsPoly::from_lifted_u128(&junk, &params.basis);
-            junk.ntt_forward_assign(&params.ntt_tables);
+            junk.ntt_forward_assign(params.ntt_tables());
             ct.components[0].add_assign(&junk, &params.basis);
             let expected: Vec<u64> =
                 phase_lifted(&params, &sk, &ct).iter().map(|&c| (((t * c + q / 2) / q) % t) as u64).collect();
@@ -202,7 +202,7 @@ mod tests {
             let mut ct = encrypt(&mut rng, &params, &pk, &m);
             let junk: Vec<u128> = (0..16u128).map(|i| (i * 7919 + trial as u128 * 104_729) % (q / 64)).collect();
             let mut junk = lattice_math::rns_poly::RnsPoly::from_lifted_u128(&junk, &params.basis);
-            junk.ntt_forward_assign(&params.ntt_tables);
+            junk.ntt_forward_assign(params.ntt_tables());
             ct.components[0].add_assign(&junk, &params.basis);
             let norm = phase_lifted(&params, &sk, &ct)
                 .iter()

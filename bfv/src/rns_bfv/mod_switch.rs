@@ -4,7 +4,7 @@
 //! `ct'_i ≈ round(ct_i · Q'/Q)` per polynomial coefficient.
 
 use alloc::vec::Vec;
-use lattice_math::mod_arith::{ct_mask, Modulus};
+use lattice_math::mod_arith::ct_mask;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::rns_poly::RnsPoly;
 
@@ -98,10 +98,8 @@ pub fn try_mod_switch(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext
         .iter()
         .map(|comp| {
             let mut last = comp.residues[k - 1].clone();
-            ntt_inverse(&mut last, &from.ntt_tables[k - 1]);
-            let residues =
-                divide_round_by_prime(&last, q_l, &comp.residues[..k - 1], &to.basis.moduli, &to.ntt_tables);
-            RnsPoly { residues }
+            ntt_inverse(&mut last, &from.ntt_tables()[k - 1]);
+            RnsPoly { residues: divide_round_by_prime(&last, q_l, &comp.residues[..k - 1], to.ntt_tables()) }
         })
         .collect();
     Ok(RnsCiphertext { components })
@@ -116,7 +114,7 @@ pub fn try_mod_switch(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext
 /// ```
 ///
 /// - `x_p_coeff`: `x mod p` 의 **계수 도메인** residue (`< p`).
-/// - `rest_ntt[j]`: `x mod q_j` 의 NTT 도메인 residue; `moduli[j]` / `tables[j]` 가 그 소수의 것.
+/// - `rest_ntt[j]`: `x mod q_j` 의 NTT 도메인 residue; `tables[j]` 가 그 소수의 table (modulus 포함).
 ///
 /// 암호문 (공개 데이터) 전용이지만 분기는 없다 (PERF-3): 이전의 `if c > p/2 { … c % q … }` 는 계수마다 50/50 으로
 /// 갈리는 예측 불가 분기 + 나눗셈이었다. `c mod q_j` 는 Shoup 곱 (`w = 1`, 임의의 u64 입력에 정확), centered 보정은
@@ -125,16 +123,16 @@ pub(crate) fn divide_round_by_prime(
     x_p_coeff: &[u64],
     p: u64,
     rest_ntt: &[Vec<u64>],
-    moduli: &[Modulus],
     tables: &[NttTables],
 ) -> Vec<Vec<u64>> {
-    debug_assert!(rest_ntt.len() == moduli.len() && moduli.len() == tables.len());
+    debug_assert_eq!(rest_ntt.len(), tables.len());
     let half = p / 2;
     let mut r = alloc::vec![0u64; x_p_coeff.len()];
     rest_ntt
         .iter()
-        .zip(moduli.iter().zip(tables))
-        .map(|(x_j, (m, tab))| {
+        .zip(tables)
+        .map(|(x_j, tab)| {
+            let m = tab.modulus();
             let p_mod_q = p % m.q();
             let one_shoup = m.shoup(1);
             let p_inv = m.inv(p_mod_q);
@@ -174,16 +172,13 @@ mod tests {
             .components
             .iter()
             .map(|comp| {
-                let mut c = comp.clone();
-                c.ntt_inverse_assign(&from.ntt_tables);
-                let scaled: Vec<u128> = c
+                let scaled: Vec<u128> = comp
+                    .to_coeff(from.ntt_tables())
                     .to_lifted_u128(&from.basis)
                     .iter()
                     .map(|&x| ((x * q_to + half_q_from) / q_from) % q_to)
                     .collect();
-                let mut out = RnsPoly::from_lifted_u128(&scaled, &to.basis);
-                out.ntt_forward_assign(&to.ntt_tables);
-                out
+                RnsPoly::from_lifted_u128(&scaled, &to.basis).into_ntt(to.ntt_tables())
             })
             .collect();
         RnsCiphertext { components }

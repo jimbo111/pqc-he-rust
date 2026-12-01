@@ -233,12 +233,7 @@ mod tests {
 
     /// n=1024, t=2 용 NTT prime (q ≡ 1 mod 2048) 중 2^bits 미만 최대값.
     fn ntt_prime(bits: u32, n: usize) -> u64 {
-        let step = 2 * n as u64;
-        let mut q = ((1u64 << bits) / step) * step + 1;
-        while !lattice_math::primes::is_prime_u64(q) {
-            q -= step;
-        }
-        q
+        lattice_math::primes::ntt_primes_below(bits, n).next().expect("an NTT prime below 2^bits")
     }
 
     #[test]

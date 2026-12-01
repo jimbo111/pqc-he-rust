@@ -28,10 +28,10 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use lattice_math::mod_arith::{ct_mask, Modulus};
+use lattice_math::mod_arith::ct_mask;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::rns_poly::RnsPoly;
-use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
+use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly};
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
@@ -158,56 +158,77 @@ pub(crate) fn secret_signed(params: &RnsBfvParams, sk: &RnsSecretKey) -> Zeroizi
     )
 }
 
-/// Key-switching key 생성. `from_qp` = 바꿀 대상 비밀 `s_from` 의 QP 위 NTT residue (`[q_0..q_{k−1}, P]`)
-/// 를 만드는 함수 — `s` 의 QP NTT residue 를 받는다.
+/// `Q·P` 위의 modulus / NTT table 묶음: `q_0, …, q_{k−1}` (params 의 level) 다음에 special prime `P`.
+/// key-switching key 의 residue 행 순서와 같다. (REF-15 — 이전엔 keygen / Galois keygen 이 각자 조립했다.)
+struct QpBasis<'a> {
+    /// `[q_0 … q_{k−1}, P]` 의 table (modulus 는 `tab.modulus()`).
+    tables: Vec<&'a NttTables>,
+}
+
+impl<'a> QpBasis<'a> {
+    fn new(params: &'a RnsBfvParams) -> Self {
+        Self { tables: params.ntt_tables().iter().chain([params.special_ntt()]).collect() }
+    }
+
+    /// signed 작은 계수 다항식 → QP 각 modulus 의 NTT residue. secret (s, s(X^g), e) 용 → `Zeroizing`.
+    fn signed_to_ntt(&self, x: &[i64]) -> Zeroizing<Vec<Vec<u64>>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(self.tables.len()));
+        for tab in &self.tables {
+            out.push(crate::kernel::signed_to_ntt(x, tab));
+        }
+        out
+    }
+}
+
+/// key switching 으로 없앨 비밀 `s_from` — 키가 encode 하는 대상.
+pub(crate) enum KsSource<'a> {
+    /// `s²` (relinearization).
+    Square,
+    /// signed 계수로 주어진 다항식 (Galois: `s(X^g)`).
+    Signed(&'a [i64]),
+}
+
+/// Key-switching key `s_from → s` 생성. `s_signed` = [`secret_signed`] 의 결과 (호출자가 한 번 계산해 여러 키에
+/// 재사용 — Galois keygen), `source` = 바꿀 대상 비밀.
+///
+/// RNG 를 쓰는 순서 (성분 i 마다: `e_i`, 그 다음 modulus 별 `a_i`) 는 키의 bit-exact 재현성의 일부다.
 pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &RnsBfvParams,
-    sk: &RnsSecretKey,
-    from_qp: impl FnOnce(&[Modulus], &[&NttTables], &[Vec<u64>]) -> Zeroizing<Vec<Vec<u64>>>,
-) -> Result<KeySwitchKey, Error> {
-    sk.check_shape(params)?;
+    s_signed: &[i64],
+    source: KsSource<'_>,
+) -> KeySwitchKey {
     let n = params.n;
     let k = params.k();
-    let q_primes = params.basis.primes.clone();
     // P 는 params 가 정한다 (검증 완료, table 공유). q_i < P 는 필요 없음 — `p % q_l` 로 줄여 쓴다.
     let p = params.special_prime();
-    let p_mod = Modulus::new(p);
-    let special_ntt: &NttTables = params.special_ntt();
+    let qp = QpBasis::new(params);
 
-    // QP 위의 모든 modulus / table (마지막이 P).
-    let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([p_mod]).collect();
-    let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([special_ntt]).collect();
-
-    let to_qp_ntt = |x: &[i64]| -> Zeroizing<Vec<Vec<u64>>> {
-        let mut out = Zeroizing::new(Vec::with_capacity(k + 1));
-        for (m, tab) in moduli.iter().zip(&tables) {
-            let mut r: Vec<u64> = x.iter().map(|&v| signed_to_mod(v, m.q)).collect();
-            ntt_forward(&mut r, tab);
-            out.push(r);
-        }
-        out
+    let s_qp = qp.signed_to_ntt(s_signed);
+    let target: Zeroizing<Vec<Vec<u64>>> = match source {
+        KsSource::Square => Zeroizing::new(
+            s_qp.iter().zip(&qp.tables).map(|(r, tab)| r.iter().map(|&x| tab.modulus().mul(x, x)).collect()).collect(),
+        ),
+        KsSource::Signed(x) => qp.signed_to_ntt(x),
     };
-    let s_qp = to_qp_ntt(&secret_signed(params, sk));
-    let target = from_qp(&moduli, &tables, &s_qp);
 
     let keys = (0..k)
         .map(|i| {
             // e_i 노출 = s 노출 → zeroize (REVIEW R-07).
             let e = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
-            let e_qp = to_qp_ntt(&e);
             let mut b = Vec::with_capacity(k + 1);
             let mut a = Vec::with_capacity(k + 1);
-            for (l, (m, tab)) in moduli.iter().zip(&tables).enumerate() {
-                let mut a_l = sample_uniform_poly(rng, n, m.q);
-                ntt_forward(&mut a_l, tab);
-                let p_mod_ql = p % m.q; // l == i 일 때만 사용 (l < k)
-                let b_l: Vec<u64> = (0..n)
-                    .map(|j| {
-                        let v = m.add(m.neg(m.mul(a_l[j], s_qp[l][j])), e_qp[l][j]);
-                        if l == i { m.add(v, m.mul(p_mod_ql, target[l][j])) } else { v }
-                    })
-                    .collect();
+            for (l, tab) in qp.tables.iter().enumerate() {
+                let m = tab.modulus();
+                // b_l = −a_l·s + e — 공개키와 같은 prime 별 kernel.
+                let (mut b_l, a_l) = crate::kernel::public_key_row(sample_uniform_poly(rng, n, m.q()), &s_qp[l], &e, tab);
+                if l == i {
+                    // q_i 성분에만 (P mod q_i)·s_from 을 더한다 (l < k).
+                    let p_mod_ql = p % m.q();
+                    for (x, &tv) in b_l.iter_mut().zip(&target[l]) {
+                        *x = m.add(*x, m.mul(p_mod_ql, tv));
+                    }
+                }
                 b.push(b_l);
                 a.push(a_l);
             }
@@ -215,7 +236,7 @@ pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
         })
         .collect();
 
-    Ok(KeySwitchKey { special_prime: p, q_primes, keys })
+    KeySwitchKey { special_prime: p, q_primes: params.basis.primes.clone(), keys }
 }
 
 /// Relin key 생성 (top-level `params`) — `s² → s`. `sk` 가 다른 level 의 것이면 panic ([`try_keygen_relin`]).
@@ -229,9 +250,8 @@ pub fn try_keygen_relin<R: RngCore + CryptoRng>(
     params: &RnsBfvParams,
     sk: &RnsSecretKey,
 ) -> Result<RnsRelinKey, Error> {
-    keyswitch_keygen(rng, params, sk, |moduli, _, s_qp| {
-        Zeroizing::new(s_qp.iter().zip(moduli).map(|(r, m)| r.iter().map(|&x| m.mul(x, x)).collect()).collect())
-    })
+    sk.check_shape(params)?;
+    Ok(keyswitch_keygen(rng, params, &secret_signed(params, sk), KsSource::Square))
 }
 
 /// Key switching: NTT 도메인 다항식 `c` (s_from 의 계수) → `(δ_b, δ_a)` with `δ_b + δ_a·s ≈ c·s_from`.
@@ -246,14 +266,11 @@ pub(crate) fn key_switch(
     let l = params.k();
     let p = params.special_prime();
     let special_ntt: &NttTables = params.special_ntt();
-    let p_mod = Modulus::new(p);
     let k_key = key.keys.len();
-    let q_moduli: &[Modulus] = &params.basis.moduli;
-    let q_tables: &[NttTables] = &params.ntt_tables;
+    let q_tables: &[NttTables] = params.ntt_tables();
 
     // d_i = [c]_{q_i} (계수 도메인).
-    let mut c = c_ntt.clone();
-    c.ntt_inverse_assign(q_tables);
+    let c = c_ntt.to_coeff(q_tables);
 
     // 대상 modulus j (q_0..q_{l−1}, P) 를 바깥 loop 로 (PERF-3):
     // - `Σ_i d_i·key_i` 를 u128 에 지연 누적하고 계수당 Barrett 1 회 (이전: 항마다 Barrett 곱 + add);
@@ -263,9 +280,10 @@ pub(crate) fn key_switch(
     let mut sum_b = vec![0u128; n];
     let mut sum_a = vec![0u128; n];
     let mut d = vec![0u64; n];
-    for j in 0..=l {
+    for (j, tab) in q_tables.iter().chain([special_ntt]).enumerate() {
         // 키 residue index: j (< l) 그대로, P 는 k_key.
-        let (m, tab, key_row) = if j < l { (&q_moduli[j], &q_tables[j], j) } else { (&p_mod, special_ntt, k_key) };
+        let key_row = if j < l { j } else { k_key };
+        let m = tab.modulus();
         let one_shoup = m.shoup(1);
         sum_b.fill(0);
         sum_a.fill(0);
@@ -301,7 +319,7 @@ pub(crate) fn key_switch(
     let mod_down = |mut acc: Vec<Vec<u64>>| -> Vec<Vec<u64>> {
         let mut x_p = acc.pop().expect("P residue");
         ntt_inverse(&mut x_p, special_ntt);
-        divide_round_by_prime(&x_p, p, &acc, q_moduli, q_tables)
+        divide_round_by_prime(&x_p, p, &acc, q_tables)
     };
     Ok((RnsPoly { residues: mod_down(acc_b) }, RnsPoly { residues: mod_down(acc_a) }))
 }
@@ -333,6 +351,7 @@ pub fn try_relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinK
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lattice_math::mod_arith::Modulus;
     use crate::rns_bfv::decrypt::{decrypt, invariant_noise_budget};
     use crate::rns_bfv::encrypt::encrypt;
     use crate::rns_bfv::keygen::keygen;
@@ -374,17 +393,9 @@ mod tests {
         assert!(budgets.windows(2).all(|w| w[0] > w[1]), "budgets {budgets:?}");
     }
 
-    fn ntt_primes_below(n: usize, start: u64, count: usize) -> Vec<u64> {
-        let step = 2 * n as u64;
-        let mut c = (start - 1) / step * step + 1;
-        let mut v = Vec::new();
-        while v.len() < count {
-            if lattice_math::primes::is_prime_u64(c) {
-                v.push(c);
-            }
-            c -= step;
-        }
-        v
+    /// `2^bits` 미만의 NTT 소수 `count` 개 (큰 것부터).
+    fn ntt_primes_below(n: usize, bits: u32, count: usize) -> Vec<u64> {
+        lattice_math::primes::ntt_primes_below(bits, n).take(count).collect()
     }
 
     /// `ct·ct` (m = 1 + X, t = 2) 를 relin 한 뒤 복호가 맞는지 + relin 이 먹은 budget (bit).
@@ -412,8 +423,8 @@ mod tests {
     fn data_primes_at_or_above_the_special_prime_still_relinearize() {
         let n = 1024;
         let u = crate::SecretDist::UniformTernary;
-        let top61 = ntt_primes_below(n, (1u64 << 61) - 1, 2);
-        let top62 = ntt_primes_below(n, (1u64 << 62) - 1, 1);
+        let top61 = ntt_primes_below(n, 61, 2);
+        let top62 = ntt_primes_below(n, 62, 1);
         // (a) 가장 큰 61-bit NTT 소수가 data prime → 자동 P 는 그 다음 것 (q_0 > P).
         let a = RnsBfvParams::new_auto_psi(n, vec![top61[0]], 2, u, 21);
         assert_eq!(a.special_prime(), top61[1]);
@@ -421,7 +432,7 @@ mod tests {
         let b = RnsBfvParams::new_auto_psi(n, top62.clone(), 2, u, 21);
         assert!(b.basis.primes[0] > b.special_prime());
         // (c) 50-bit data prime 2 개에 30-bit special prime — P ≪ q_i.
-        let small_p = ntt_primes_below(n, (1u64 << 30) - 1, 1)[0];
+        let small_p = ntt_primes_below(n, 30, 1)[0];
         let data = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
         let c = RnsBfvParams::new_with_special_prime(n, data.clone(), small_p, 2, u, 21);
         let reference = RnsBfvParams::new_auto_psi(n, data, 2, u, 21);
@@ -440,7 +451,7 @@ mod tests {
             RnsBfvParams::new_auto_psi(4, vec![17, 41], 2, u, 1),
             params(),
             RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001], 2, crate::SecretDist::SparseTernary(64), 21),
-            RnsBfvParams::new_auto_psi(1024, ntt_primes_below(1024, (1u64 << 62) - 1, 1), 2, u, 21),
+            RnsBfvParams::new_auto_psi(1024, ntt_primes_below(1024, 62, 1), 2, u, 21),
         ];
         let mut rng = ChaCha20Rng::from_seed([0x35; 32]);
         for p in &cases {
@@ -463,10 +474,9 @@ mod tests {
     fn key_switch_strict_reference(params: &RnsBfvParams, c_ntt: &RnsPoly, key: &KeySwitchKey) -> (RnsPoly, RnsPoly) {
         let (n, l, p) = (params.n, params.k(), params.special_prime());
         let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([Modulus::new(p)]).collect();
-        let tables: Vec<&NttTables> = params.ntt_tables.iter().chain([params.special_ntt()]).collect();
+        let tables: Vec<&NttTables> = params.ntt_tables().iter().chain([params.special_ntt()]).collect();
         let key_index = |j: usize| if j < l { j } else { key.keys.len() };
-        let mut c = c_ntt.clone();
-        c.ntt_inverse_assign(&params.ntt_tables);
+        let c = c_ntt.to_coeff(params.ntt_tables());
         let mut acc_b = vec![vec![0u64; n]; l + 1];
         let mut acc_a = vec![vec![0u64; n]; l + 1];
         for (i, d_i) in c.residues.iter().enumerate() {
@@ -489,7 +499,7 @@ mod tests {
                     let m = &params.basis.moduli[j];
                     let mut r: Vec<u64> =
                         x_p.iter().map(|&c| if c > p / 2 { m.sub(c % m.q, p % m.q) } else { c % m.q }).collect();
-                    ntt_forward(&mut r, &params.ntt_tables[j]);
+                    ntt_forward(&mut r, &params.ntt_tables()[j]);
                     x_j.iter().zip(&r).map(|(&x, &ri)| m.mul(m.sub(x, ri), m.inv(p % m.q))).collect()
                 })
                 .collect()
@@ -502,13 +512,13 @@ mod tests {
     #[test]
     fn key_switch_matches_the_strict_reference() {
         let u = crate::SecretDist::UniformTernary;
-        let big = ntt_primes_below(8, (1u64 << 62) - 1, 33);
+        let big = ntt_primes_below(8, 62, 33);
         let cases = [
             params(),
             RnsBfvParams::new_auto_psi(8, big[..17].to_vec(), 2, u, 1),
             RnsBfvParams::new_auto_psi(8, big[..16].to_vec(), 2, u, 1),
             RnsBfvParams::new_auto_psi(8, big.clone(), 2, u, 1),
-            RnsBfvParams::new_with_special_prime(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], ntt_primes_below(1024, (1u64 << 30) - 1, 1)[0], 2, u, 21),
+            RnsBfvParams::new_with_special_prime(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], ntt_primes_below(1024, 30, 1)[0], 2, u, 21),
         ];
         let mut rng = ChaCha20Rng::from_seed([0x36; 32]);
         for p in &cases {
@@ -534,7 +544,7 @@ mod tests {
         let n = 1024;
         let u = crate::SecretDist::UniformTernary;
         let data = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
-        let other_p = ntt_primes_below(n, (1u64 << 60) - 1, 1)[0];
+        let other_p = ntt_primes_below(n, 60, 1)[0];
         let (p1, p2) = (params(), RnsBfvParams::new_with_special_prime(n, data, other_p, 2, u, 21));
         let mut rng = ChaCha20Rng::from_seed([0x34; 32]);
         let (sk, pk) = keygen(&mut rng, &p1);

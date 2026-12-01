@@ -240,9 +240,7 @@ mod live {
     fn to_raw(p: &RnsBfvParams, ct: &RnsCiphertext) -> Vec<u64> {
         let mut out = Vec::with_capacity(ct.dim() * p.k() * p.n());
         for comp in &ct.components {
-            let mut c = comp.clone();
-            c.ntt_inverse_assign(p.ntt_tables());
-            for r in &c.residues {
+            for r in &comp.to_coeff(p.ntt_tables()).residues {
                 out.extend_from_slice(r);
             }
         }
@@ -253,11 +251,7 @@ mod live {
         let (n, k) = (p.n(), p.k());
         let components = raw
             .chunks(k * n)
-            .map(|poly| {
-                let mut c = RnsPoly { residues: poly.chunks(n).map(<[u64]>::to_vec).collect() };
-                c.ntt_forward_assign(p.ntt_tables());
-                c
-            })
+            .map(|poly| RnsPoly { residues: poly.chunks(n).map(<[u64]>::to_vec).collect() }.into_ntt(p.ntt_tables()))
             .collect();
         RnsCiphertext { components }
     }

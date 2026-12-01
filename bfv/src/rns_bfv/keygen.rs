@@ -96,8 +96,7 @@ impl RnsSecretKey {
             return Err(Error::InvalidSecretKey);
         }
         let s_coeff = RnsPoly::from_residues(residues.to_vec());
-        let mut s_ntt = s_coeff.clone();
-        s_ntt.ntt_forward_assign(&params.ntt_tables);
+        let s_ntt = s_coeff.clone().into_ntt(params.ntt_tables());
         Ok(Self::from_polys(params, s_coeff, s_ntt))
     }
 
@@ -170,8 +169,7 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (Rn
     //    이전엔 가장 작은 prime 기준으로 뽑은 뒤 `match` 로 secret 값에 분기했다.
     let s_signed = params.secret_dist.sample_signed(rng, n);
     let s_coeff = signed_to_rns(&s_signed, basis);
-    let mut s_ntt = s_coeff.clone(); // s_coeff·s_ntt 는 RnsSecretKey 로 이동 → ZeroizeOnDrop
-    s_ntt.ntt_forward_assign(&params.ntt_tables);
+    let s_ntt = s_coeff.clone().into_ntt(params.ntt_tables()); // s_coeff·s_ntt 는 RnsSecretKey 로 이동 → ZeroizeOnDrop
 
     // 2. a ← uniform R_Q, per-prime (계수 도메인 — NTT 는 kernel 이).
     let a_coeff: Vec<Vec<u64>> = basis.primes.iter().map(|&q| sample_uniform_poly(rng, n, q)).collect();
@@ -182,7 +180,7 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (Rn
     // 4. b = -(a*s) + e — prime 별 kernel (single-prime 판과 공유).
     let mut b_rows = Vec::with_capacity(k);
     let mut a_rows = Vec::with_capacity(k);
-    for ((a, s), tab) in a_coeff.into_iter().zip(&s_ntt.residues).zip(params.ntt_tables.iter()) {
+    for ((a, s), tab) in a_coeff.into_iter().zip(&s_ntt.residues).zip(params.ntt_tables().iter()) {
         let (b, a) = crate::kernel::public_key_row(a, s, &e_signed, tab);
         b_rows.push(b);
         a_rows.push(a);
@@ -231,7 +229,7 @@ mod tests {
         let mut as_term = pk.a_ntt.clone();
         as_term.pointwise_mul_assign(&sk.s_ntt, &params.basis);
         t.add_assign(&as_term, &params.basis);
-        t.ntt_inverse_assign(&params.ntt_tables);
+        t.ntt_inverse_assign(params.ntt_tables());
         // After inverse, each prime's residues represent e mod q_i.
         // The smallest prime should have e in [-η, η] range (centered).
         let q0 = params.basis.primes[0];

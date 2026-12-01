@@ -52,7 +52,6 @@ pub fn try_hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) 
     b.validate_dim(params, 2)?;
     // 같은 암호문끼리 (`hom_mul(p, &ct, &ct)`) 면 HPS 가 확장을 한 번만 한다 (slice 주소 비교).
     let comps = params.hps.hom_mul_rows(
-        &params.ntt_tables,
         [&a.components[0].residues, &a.components[1].residues],
         [&b.components[0].residues, &b.components[1].residues],
     );
@@ -103,11 +102,7 @@ mod tests {
         );
 
         // 1. INTT both → coefficient domain per-prime.
-        let intt = |poly_ntt: &RnsPoly| -> RnsPoly {
-            let mut p = poly_ntt.clone();
-            p.ntt_inverse_assign(&params.ntt_tables);
-            p
-        };
+        let intt = |poly_ntt: &RnsPoly| -> RnsPoly { poly_ntt.to_coeff(params.ntt_tables()) };
         let a0 = intt(&a.components[0]);
         let a1 = intt(&a.components[1]);
         let b0 = intt(&b.components[0]);
@@ -166,9 +161,9 @@ mod tests {
         let mut c0_rns = RnsPoly::from_lifted_u128(&c0_l, basis);
         let mut c1_rns = RnsPoly::from_lifted_u128(&c1_l, basis);
         let mut c2_rns = RnsPoly::from_lifted_u128(&c2_l, basis);
-        c0_rns.ntt_forward_assign(&params.ntt_tables);
-        c1_rns.ntt_forward_assign(&params.ntt_tables);
-        c2_rns.ntt_forward_assign(&params.ntt_tables);
+        c0_rns.ntt_forward_assign(params.ntt_tables());
+        c1_rns.ntt_forward_assign(params.ntt_tables());
+        c2_rns.ntt_forward_assign(params.ntt_tables());
 
         RnsCiphertext { components: vec![c0_rns, c1_rns, c2_rns] }
     }

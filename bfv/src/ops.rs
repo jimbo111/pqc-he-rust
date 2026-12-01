@@ -64,7 +64,6 @@ pub fn try_hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Result
     // k = 1 인 RNS — 성분을 복사하지 않고 한 행짜리 slice 로 넘긴다.
     let row = core::slice::from_ref::<Vec<u64>>;
     let out = params.hps.hom_mul_rows(
-        core::slice::from_ref(&*params.ntt),
         [row(&a.components_ntt[0]), row(&a.components_ntt[1])],
         [row(&b.components_ntt[0]), row(&b.components_ntt[1])],
     );
