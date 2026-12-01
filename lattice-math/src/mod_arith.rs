@@ -24,6 +24,7 @@
 /// `core::hint::black_box` 로 통과시키면 컴파일러가 조건을 다시 볼 수 없어 분기로 되돌리지 못한다
 /// (`subtle` crate 와 같은 기법; best-effort — 언어 수준 CT 보장은 아님).
 #[inline(always)]
+#[must_use = "the mask is the only result; a discarded mask means the conditional correction was not applied"]
 pub fn ct_mask(cond: bool) -> u64 {
     core::hint::black_box((cond as u64).wrapping_neg())
 }

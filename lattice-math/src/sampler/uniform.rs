@@ -3,6 +3,7 @@
 use rand_core::RngCore;
 
 /// `n` 개 uniform u64 in `[0, q)`. Rejection sampling.
+#[must_use = "discarding the samples still advances the RNG, desynchronising everything drawn after"]
 pub fn sample_uniform_poly<R: RngCore>(rng: &mut R, n: usize, q: u64) -> Vec<u64> {
     let mut out = vec![0u64; n];
     let threshold = u64::MAX - (u64::MAX % q);

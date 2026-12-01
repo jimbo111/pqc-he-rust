@@ -23,6 +23,7 @@ pub use uniform::sample_uniform_poly;
 
 /// signed `x` (|x| < q) → `[0, q)` 표현, **branchless** (secret 값 의존 분기 없음).
 #[inline]
+#[must_use = "returns the mod-q representation; the input is not modified"]
 pub fn signed_to_mod(x: i64, q: u64) -> u64 {
     debug_assert!(x.unsigned_abs() < q);
     let v = (x as u64).wrapping_add(q); // x < 0 → q − |x|; x ≥ 0 → q + x (≥ q)

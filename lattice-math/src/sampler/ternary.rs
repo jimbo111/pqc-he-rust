@@ -11,6 +11,7 @@ use rand_core::RngCore;
 use zeroize::Zeroizing;
 
 /// 균등 ternary `s ∈ {−1, 0, +1}^n`, signed. Constant-time (값 의존 분기·인덱스 없음).
+#[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
 pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i64> {
     let mut out = vec![0i64; n];
     let mut buf = [0u8; 64];
@@ -60,6 +61,7 @@ fn uniform_index<R: RngCore>(rng: &mut R, bound: usize) -> usize {
 /// - 위치 선택은 Fisher-Yates + rejection sampling index (이전 `next_u32() % (n − i)` 는 modulo bias —
 ///   REVIEW BFV-6).
 /// - 위치 목록 (secret 의 support) 은 반환 전에 zeroize. **반환 벡터는 secret — 호출자가 zeroize** 해야 한다.
+#[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
 pub fn sample_ternary_hw<R: RngCore>(rng: &mut R, n: usize, h: usize, q: u64) -> Vec<u64> {
     assert!(h <= n, "hamming weight {} exceeds polynomial degree {}", h, n);
     let mut s = vec![0u64; n];

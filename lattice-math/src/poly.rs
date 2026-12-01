@@ -65,6 +65,7 @@ impl Poly {
 
     /// Schoolbook negacyclic multiply: `(a * b) mod (X^N + 1, q)`. O(N²).
     /// Phase 3 NTT 와 cross-check 용 reference.
+    #[must_use = "returns the product as a new Poly; `self` is not modified (unlike the `*_assign` methods)"]
     pub fn mul_schoolbook(&self, other: &Self, m: &Modulus) -> Self {
         assert_eq!(self.len(), other.len());
         let n = self.len();

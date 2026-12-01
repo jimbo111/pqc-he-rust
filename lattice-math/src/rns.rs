@@ -207,6 +207,7 @@ impl RnsBasis {
     /// ⚠️ **진단용 — constant-time 이 아니다.** Garner 재구성의 limb 수·비교·`bits` 가 값에 의존한다.
     /// noise budget 측정 (`invariant_noise_budget`) 같은 진단 경로에서만 쓰고, 복호 경로에 넣지 말 것.
     /// 중간값 (mixed-radix digit, 재구성한 `x`, `Q − x`) 은 반환 전에 zeroize 한다.
+    #[must_use = "pure diagnostic: the bit count is the only result"]
     pub fn centered_abs_bits(&self, residues: &[u64]) -> u32 {
         assert_eq!(residues.len(), self.primes.len());
         let x = self.reconstruct(residues);
