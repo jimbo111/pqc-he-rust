@@ -435,6 +435,7 @@ impl BaseConverter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cross_test_harness::Lcg64;
 
     fn small_basis() -> RnsBasis {
         // 3 small NTT-friendly primes (just for arithmetic; pairwise coprime).
@@ -492,10 +493,9 @@ mod tests {
     #[test]
     fn round_trip_random() {
         let b = small_basis();
-        let mut seed = 0xCAFE_BABEu64;
+        let mut lcg = Lcg64::new(0xCAFE_BABE);
         for _ in 0..1000 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let x = (seed as u128) % b.q_total.unwrap();
+            let x = (lcg.next_u64() as u128) % b.q_total.unwrap();
             let r = b.to_rns(x);
             assert_eq!(b.from_rns_u128(&r), x);
         }
@@ -644,11 +644,8 @@ mod tests {
             p -= 2;
         }
         let small: Vec<u64> = vec![0xFFFFEE001, 0xFFFFC4001, 0x1FFFFE0001];
-        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
-        let mut rnd = move || {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            seed >> 1
-        };
+        let mut lcg = Lcg64::new(0x9E37_79B9_7F4A_7C15);
+        let mut rnd = move || lcg.next_u64() >> 1;
         for k in [1usize, 2, 3, 13, 14, 15, 16, 29, 30, 31, 45, 46] {
             for from in [pool[..k].to_vec(), small[..k.min(3)].to_vec()] {
                 // 대상: 큰 소수 (원본 밖), 원본과 겹치는 소수, 2, 2^16, 65537.
@@ -683,11 +680,8 @@ mod tests {
     /// `with_scales` 는 "입력 곱 → 변환 → 출력 곱" 3 단계와 bit-exact (k = 1, 3, 17; 합성수 대상 포함).
     #[test]
     fn scaled_converter_matches_scale_convert_scale() {
-        let mut s = 0x1234_5678u64;
-        let mut rnd = move || {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            s >> 1
-        };
+        let mut lcg = Lcg64::new(0x1234_5678);
+        let mut rnd = move || lcg.next_u64() >> 1;
         let big: Vec<u64> = {
             let mut v = Vec::new();
             let mut c = (1u64 << 61) - 1;

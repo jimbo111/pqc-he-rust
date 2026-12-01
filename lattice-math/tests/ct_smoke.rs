@@ -11,6 +11,7 @@
 //! (증명 아님). R-27 이전의 `u128 %` 구현을 비교 기준으로 같이 잰다.
 
 use cross_test_harness::dudect::{measure, Report};
+use cross_test_harness::Lcg64;
 use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::primes::{find_primitive_2n_root, SEAL_N4096_Q_PRIMES};
@@ -20,13 +21,8 @@ const BATCH: usize = 256;
 const N_MEAS: usize = 40_000;
 
 fn random_vec(q: u64, len: usize, seed: u64) -> Vec<u64> {
-    let mut x = seed;
-    (0..len)
-        .map(|_| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            x % q
-        })
-        .collect()
+    let mut lcg = Lcg64::new(seed);
+    (0..len).map(|_| lcg.next_u64() % q).collect()
 }
 
 fn report(name: &str, r: &Report) {
@@ -176,12 +172,9 @@ fn base_converter_timing_zero_vs_random_input() {
 fn signed_to_mod_timing() {
     use lattice_math::sampler::signed_to_mod;
     let q = SEAL_N4096_Q_PRIMES[0];
-    let mut x = 3u64;
+    let mut lcg = Lcg64::new(3);
     let random: Vec<i64> = (0..BATCH)
-        .map(|_| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (x % 43) as i64 - 21 // CBD(21) 범위 [−21, 21]
-        })
+        .map(|_| (lcg.next_u64() % 43) as i64 - 21) // CBD(21) 범위 [−21, 21]
         .collect();
     // 같은 buffer 에 `random & mask(class)` 를 채워 class 간 주소 차이를 없앤다 (modulus_arithmetic_timing 참고).
     let mut buf = vec![0i64; BATCH];

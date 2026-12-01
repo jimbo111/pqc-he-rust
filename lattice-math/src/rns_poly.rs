@@ -177,6 +177,7 @@ impl Zeroize for RnsPoly {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cross_test_harness::Lcg64;
 
     fn small_basis() -> RnsBasis {
         RnsBasis::new(vec![113, 127, 131])
@@ -240,14 +241,11 @@ mod tests {
     fn pointwise_ops_match_scalar_modulus_ops() {
         let basis = RnsBasis::new(vec![0xFFFFEE001, 0xFFFFC4001, 113]);
         let n = 67usize;
-        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut lcg = Lcg64::new(0xD1B5_4A32_D192_ED03);
         let mut rnd = |q: u64, j: usize| match j {
             0 => 0,
             1 => q - 1,
-            _ => {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                (seed >> 1) % q
-            }
+            _ => lcg.below(q),
         };
         let a = RnsPoly::from_residues(basis.primes.iter().map(|&q| (0..n).map(|j| rnd(q, j)).collect()).collect());
         let b = RnsPoly::from_residues(basis.primes.iter().map(|&q| (0..n).map(|j| rnd(q, j % 5)).collect()).collect());

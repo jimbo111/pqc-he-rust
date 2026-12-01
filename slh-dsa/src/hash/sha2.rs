@@ -411,7 +411,7 @@ impl<const N: usize> HashFns for Sha2Hash<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cross_test_harness::hex;
+    use cross_test_harness::{hex, Lcg64};
     use sha2::{Digest, Sha256, Sha512};
 
     #[test]
@@ -497,15 +497,8 @@ mod tests {
     #[test]
     fn hmac_matches_rustcrypto_hmac_oracle() {
         use hmac::{Hmac, Mac};
-        let mut seed = 0x1234_5678_9ABC_DEF0u64;
-        let mut bytes = |len: usize| -> Vec<u8> {
-            (0..len)
-                .map(|_| {
-                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    (seed >> 56) as u8
-                })
-                .collect()
-        };
+        let mut lcg = Lcg64::new(0x1234_5678_9ABC_DEF0);
+        let mut bytes = |len: usize| lcg_bytes(&mut lcg, len);
         for key_len in [0usize, 16, 32, 64, 65, 128, 129, 200] {
             let key = bytes(key_len);
             let (a, b) = (bytes(17), bytes(300));
@@ -532,21 +525,17 @@ mod tests {
         assert_eq!(out, expected);
     }
 
-    fn lcg_bytes(seed: &mut u64, len: usize) -> Vec<u8> {
-        (0..len)
-            .map(|_| {
-                *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                (*seed >> 56) as u8
-            })
-            .collect()
+    /// LCG 상위 byte 열 (한 step 에 1 byte).
+    fn lcg_bytes(lcg: &mut Lcg64, len: usize) -> Vec<u8> {
+        (0..len).map(|_| (lcg.next_u64() >> 56) as u8).collect()
     }
 
     /// 직접 구현한 스트리밍 (padding, 길이 필드, 블록 경계) 이 RustCrypto `Sha256` / `Sha512` 와 byte 단위로
     /// 같다 — IV 에서 시작, 길이 0..=300 (55/56/64, 111/112/128 경계 포함), 세 조각으로 분할, 절단 출력.
     #[test]
     fn stream_matches_rustcrypto_sha2_for_all_lengths() {
-        let mut seed = 0xDEAD_BEEF_0BAD_F00Du64;
-        let data = lcg_bytes(&mut seed, 300);
+        let mut lcg = Lcg64::new(0xDEAD_BEEF_0BAD_F00D);
+        let data = lcg_bytes(&mut lcg, 300);
         for len in 0..=300usize {
             let msg = &data[..len];
             let (a, b) = (len / 3, len - len / 4);
@@ -578,14 +567,14 @@ mod tests {
     /// `SHA-X(PK.seed ‖ 0^(B−n) ‖ ADRSc ‖ M…)[..n]` 을 RustCrypto hasher 로 통째로 계산한 값과 같다.
     #[test]
     fn tweakable_hashes_match_definition_with_rustcrypto_oracle() {
-        fn check<const N: usize>(seed: &mut u64) {
-            let pk_seed = lcg_bytes(seed, N);
+        fn check<const N: usize>(lcg: &mut Lcg64) {
+            let pk_seed = lcg_bytes(lcg, N);
             let ctx = Sha2Hash::<N>::ctx(&pk_seed);
             let mut adrs = Adrs::new();
-            adrs.0.copy_from_slice(&lcg_bytes(seed, 32));
+            adrs.0.copy_from_slice(&lcg_bytes(lcg, 32));
             let c = adrs.compressed_22();
-            let (m1, m2) = (lcg_bytes(seed, N), lcg_bytes(seed, N));
-            let long = lcg_bytes(seed, 67 * N);
+            let (m1, m2) = (lcg_bytes(lcg, N), lcg_bytes(lcg, N));
+            let long = lcg_bytes(lcg, 67 * N);
             let sha256 = |parts: &[&[u8]]| {
                 let mut h = Sha256::new();
                 h.update(&pk_seed);
@@ -613,19 +602,19 @@ mod tests {
                 assert_eq!(Sha2Hash::<N>::t_l(&ctx, &adrs, &long[..l * N]), wide(&[&long[..l * N]]), "T_{l} n={N}");
             }
         }
-        let mut seed = 0x0123_4567_89AB_CDEFu64;
-        check::<16>(&mut seed);
-        check::<24>(&mut seed);
-        check::<32>(&mut seed);
+        let mut lcg = Lcg64::new(0x0123_4567_89AB_CDEF);
+        check::<16>(&mut lcg);
+        check::<24>(&mut lcg);
+        check::<32>(&mut lcg);
     }
 
     /// MGF1 / H_msg 가 RustCrypto hasher 로 정의식을 그대로 계산한 값과 같다 (출력 길이가 digest 배수가
     /// 아닌 경우, counter ≥ 1 포함).
     #[test]
     fn mgf1_and_h_msg_match_rustcrypto_oracle() {
-        let mut seed = 0x0F0E_0D0C_0B0A_0908u64;
-        let (r, pk_seed, pk_root) = (lcg_bytes(&mut seed, 32), lcg_bytes(&mut seed, 32), lcg_bytes(&mut seed, 32));
-        let msg = lcg_bytes(&mut seed, 333);
+        let mut lcg = Lcg64::new(0x0F0E_0D0C_0B0A_0908);
+        let (r, pk_seed, pk_root) = (lcg_bytes(&mut lcg, 32), lcg_bytes(&mut lcg, 32), lcg_bytes(&mut lcg, 32));
+        let msg = lcg_bytes(&mut lcg, 333);
         fn mgf1_ref<D: Digest>(mgf_seed: &[u8], len: usize) -> Vec<u8> {
             let mut out = Vec::new();
             let mut counter = 0u32;

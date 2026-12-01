@@ -32,6 +32,7 @@
 
 use std::hint::black_box;
 
+use cross_test_harness::Lcg64;
 use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::primes::{find_primitive_2n_root, SEAL_N4096_Q_PRIMES};
@@ -87,18 +88,17 @@ fn on_big_stack(f: impl FnOnce() + Send + 'static) {
 
 /// byte 단위 LCG. 마지막 `fill_bytes` 호출이 쓴 byte 열을 heap (`last`) 에 기록한다 — needle 용.
 struct ByteLcg {
-    state: u64,
+    state: Lcg64,
     last: Vec<u8>,
 }
 
 impl ByteLcg {
     fn new(seed: u64) -> Self {
-        Self { state: seed, last: Vec::with_capacity(64) }
+        Self { state: Lcg64::new(seed), last: Vec::with_capacity(64) }
     }
     #[inline(always)]
     fn next_byte(&mut self) -> u8 {
-        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (self.state >> 56) as u8
+        (self.state.next_u64() >> 56) as u8
     }
 }
 
@@ -380,13 +380,8 @@ fn ntt_leaves_no_mask_slot() {
         let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
         let mut buf = vec![0u64; n];
         for seed in 1..=4u64 {
-            let mut x = seed;
-            let random: Vec<u64> = (0..n)
-                .map(|_| {
-                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    (x >> 11) % q
-                })
-                .collect();
+            let mut lcg = Lcg64::new(seed);
+            let random: Vec<u64> = (0..n).map(|_| (lcg.next_u64() >> 11) % q).collect();
             assert_no_mask_slot("ntt_forward", |bit| {
                 buf.fill(0);
                 if bit {
