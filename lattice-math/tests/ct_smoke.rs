@@ -99,6 +99,34 @@ fn ntt_timing_zero_vs_random_input() {
     report("ntt_forward n=1024 (lazy Harvey)", &r);
 }
 
+/// `BaseConverter::convert` (HPS decrypt / HomMul 의 basis 변환) — 입력 = phase (secret 의존).
+#[test]
+#[ignore = "timing — run manually (see module doc)"]
+fn base_converter_timing_zero_vs_random_input() {
+    use lattice_math::rns::BaseConverter;
+    let n = 256usize;
+    let from = [SEAL_N4096_Q_PRIMES[0], SEAL_N4096_Q_PRIMES[1]];
+    for (name, to) in [("BaseConverter Q→P (2→2 prime)", vec![SEAL_N4096_Q_PRIMES[2], 0x1FFFFE0001]), ("BaseConverter Q→t", vec![65537])] {
+        let conv = BaseConverter::new(&from, &to);
+        let random: Vec<Vec<u64>> = from.iter().enumerate().map(|(i, &q)| random_vec(q, n, 40 + i as u64)).collect();
+        let mut out = vec![vec![0u64; n]; to.len()];
+        // 두 class 가 **같은 source·같은 buffer·같은 명령열** 을 쓰도록: buf = random & mask(class).
+        // (class 별로 다른 Vec 을 읽으면 buffer 주소 / 정렬 차이가 ±0.2 % 수준으로 t 에 섞인다 — 실측.)
+        let mut buf: Vec<Vec<u64>> = from.iter().map(|_| vec![0u64; n]).collect();
+        let r = measure(N_MEAS, 41, |c| {
+            let mask = black_box((c as u64).wrapping_neg());
+            for (b, src) in buf.iter_mut().zip(&random) {
+                for (x, &y) in b.iter_mut().zip(src) {
+                    *x = y & mask;
+                }
+            }
+            conv.convert(black_box(&buf), &mut out);
+            black_box(&out);
+        });
+        report(name, &r);
+    }
+}
+
 #[test]
 #[ignore = "timing — run manually (see module doc)"]
 fn signed_to_mod_timing() {

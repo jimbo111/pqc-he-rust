@@ -254,10 +254,10 @@ pub struct BaseConverter {
     a_hat_inv: Vec<(u64, u64)>,
     /// `a_hat_mod_b[j][i] = (A/a_i) mod b_j`.
     a_hat_mod_b: Vec<Vec<u64>>,
-    /// `A mod b_j`.
-    a_mod_b: Vec<u64>,
     /// `1 / a_i` (f64).
     inv_a: Vec<f64>,
+    /// `−A mod b_j = b_j − (A mod b_j)` (0 이면 0) — 보정 `−v·A` 를 덧셈으로 누적하기 위한 것.
+    neg_a_mod_b: Vec<u64>,
 }
 
 impl BaseConverter {
@@ -265,6 +265,9 @@ impl BaseConverter {
     /// 15 항마다 한 번 reduce 해 overflow 를 막는다 — 이전 한도 16 (n = 32768 의 `BFVDefault` 16 prime + HPS 보조
     /// basis 를 못 담음) 을 64 로 (2026-11-10). f64 보정 오차 `k·2^-52` 는 k = 64 에서도 무시 가능.
     pub const MAX_FROM: usize = 64;
+
+    /// [`Self::convert`] 가 한 번에 처리하는 계수 수 (scratch 크기 `k × CHUNK` u64 — L1 에 들어가는 크기).
+    const CHUNK: usize = 64;
 
     /// `from` (pairwise coprime) → `to`. 각 원소 `2 ≤ m < 2^62`.
     pub fn new(from: &[u64], to: &[u64]) -> Self {
@@ -291,9 +294,10 @@ impl BaseConverter {
                     .collect()
             })
             .collect();
-        let a_mod_b = to_m.iter().map(|mb| from.iter().fold(1u64, |acc, &a| mb.mul(acc, a))).collect();
+        let neg_a_mod_b =
+            to_m.iter().map(|mb| mb.neg(from.iter().fold(1u64, |acc, &a| mb.mul(acc, a)))).collect();
         let inv_a = from.iter().map(|&a| 1.0 / a as f64).collect();
-        Self { from: from_m, to: to_m, a_hat_inv, a_hat_mod_b, a_mod_b, inv_a }
+        Self { from: from_m, to: to_m, a_hat_inv, a_hat_mod_b, inv_a, neg_a_mod_b }
     }
 
     /// 원본 basis 크기.
@@ -307,39 +311,76 @@ impl BaseConverter {
     }
 
     /// 다항식 단위 변환: `input[i][c] = x_c mod a_i` (∈ [0, a_i)) → `output[j][c] = x̄_c mod b_j`.
+    ///
+    /// 계수 [`Self::CHUNK`] 개씩 2-pass (PERF-2):
+    /// 1. 원본 prime 별로 `y_i = [x_i·(A/a_i)^{-1}]_{a_i}` 와 `frac += y_i / a_i` — prime 하나의 상수만 쓰는
+    ///    연속 loop. `frac` 은 계수마다 **i 오름차순**으로 더하므로 `v` 는 계수별 계산과 bit 단위로 같다.
+    /// 2. 대상 modulus 별로 `v·(b − A mod b) + Σ y_i·(A/a_i mod b)` 를 u128 에 지연 누적 → Barrett 1 회
+    ///    (보정 `−v·A` 를 같은 누적에 넣어 `mul` + `sub` 를 없앰).
+    ///
+    /// 분기·메모리 접근은 값에 무관 (길이·k 만 의존). scratch (`y`, `frac`, `v`) 는 입력에서 유도된 값
+    /// (decrypt 경로에선 phase) 이라 반환 전에 zeroize.
     pub fn convert<I: AsRef<[u64]>, O: AsMut<[u64]>>(&self, input: &[I], output: &mut [O]) {
         assert_eq!(input.len(), self.from.len());
         assert_eq!(output.len(), self.to.len());
+        const CH: usize = BaseConverter::CHUNK;
         let n = input[0].as_ref().len();
         let k = self.from.len();
-        let mut y = [0u64; Self::MAX_FROM];
-        for c in 0..n {
-            let mut frac = 0.0f64;
-            for i in 0..k {
+        let mut y = Zeroizing::new(vec![[0u64; CH]; k]);
+        let mut frac = Zeroizing::new([0.0f64; CH]);
+        let mut v = Zeroizing::new([0u64; CH]);
+        let mut start = 0;
+        while start < n {
+            let len = CH.min(n - start);
+            // pass 1 — y_i, Σ y_i/a_i.
+            frac.fill(0.0);
+            for (i, yi) in y.iter_mut().enumerate() {
                 let (inv, inv_shoup) = self.a_hat_inv[i];
-                let xi = input[i].as_ref()[c];
-                debug_assert!(xi < self.from[i].q);
-                y[i] = self.from[i].mul_shoup(xi, inv, inv_shoup);
-                frac += y[i] as f64 * self.inv_a[i];
+                let (m, inv_a) = (&self.from[i], self.inv_a[i]);
+                let xs = &input[i].as_ref()[start..start + len];
+                for ((yo, f), &xi) in yi.iter_mut().zip(frac.iter_mut()).zip(xs) {
+                    debug_assert!(xi < m.q);
+                    let t = m.mul_shoup(xi, inv, inv_shoup);
+                    *yo = t;
+                    *f += t as f64 * inv_a;
+                }
             }
             // v = round(Σ y_i/a_i) ∈ [0, k]. frac ≥ 0 → `as u64` 는 floor.
-            let v = (frac + 0.5) as u64;
+            for (vo, &f) in v.iter_mut().zip(frac.iter()) {
+                *vo = (f + 0.5) as u64;
+            }
+            // pass 2 — 대상 modulus 별 누적.
             for (j, mb) in self.to.iter().enumerate() {
                 let row = &self.a_hat_mod_b[j];
-                let mut acc: u128 = 0;
-                for (i, (&yi, &ri)) in y[..k].iter().zip(row).enumerate() {
-                    acc += yi as u128 * ri as u128;
-                    // 항 < 2^124 → 15 항 + 직전 나머지 (< 2^62) < 2^128.
-                    if i % 15 == 14 {
-                        acc = mb.reduce_u128(acc) as u128;
+                let neg_a = self.neg_a_mod_b[j] as u128;
+                let out = &mut output[j].as_mut()[start..start + len];
+                if k <= 14 {
+                    // 항 < 2^124, v·neg_a < 2^69 → 14 항 + 보정 < 2^128: 중간 reduce 불필요.
+                    for (c, o) in out.iter_mut().enumerate() {
+                        let mut acc = v[c] as u128 * neg_a;
+                        for (yi, &ri) in y.iter().zip(row) {
+                            acc += yi[c] as u128 * ri as u128;
+                        }
+                        *o = mb.reduce_u128(acc);
+                    }
+                } else {
+                    for (c, o) in out.iter_mut().enumerate() {
+                        let mut acc = 0u128;
+                        for (i, (yi, &ri)) in y.iter().zip(row).enumerate() {
+                            acc += yi[c] as u128 * ri as u128;
+                            // 항 < 2^124 → 15 항 + 직전 나머지 (< 2^62) < 2^128.
+                            if i % 15 == 14 {
+                                acc = mb.reduce_u128(acc) as u128;
+                            }
+                        }
+                        // 남은 항 ≤ 14 개 + 나머지 + 보정 (< 2^69) < 2^128.
+                        acc += v[c] as u128 * neg_a;
+                        *o = mb.reduce_u128(acc);
                     }
                 }
-                let s = mb.reduce_u128(acc);
-                output[j].as_mut()[c] = mb.sub(s, mb.mul(v, self.a_mod_b[j]));
             }
+            start += len;
         }
-        // y = [x·(A/a_i)^{-1}]_{a_i} 는 입력에서 유도된 값 — decrypt 경로에선 phase (secret). 호출당 한 번 지운다.
-        zeroize::Zeroize::zeroize(&mut y);
     }
 }
 
@@ -559,6 +600,80 @@ mod tests {
                 // centered 대표값 (−Q/2, Q/2]: 2x > Q 이면 −(Q − x).
                 let c = if 2 * x > q { q - x } else { x };
                 assert_eq!(b.centered_abs_bits(&b.to_rns(x)), 128 - c.leading_zeros(), "Q={q} x={x}");
+            }
+        }
+    }
+
+    /// PERF-2 이전의 계수별 구현 — chunk 2-pass 판과 bit-exact 비교용 reference.
+    fn convert_reference(conv: &BaseConverter, input: &[Vec<u64>], output: &mut [Vec<u64>]) {
+        let (n, k) = (input[0].len(), conv.from.len());
+        for c in 0..n {
+            let mut y = [0u64; BaseConverter::MAX_FROM];
+            let mut frac = 0.0f64;
+            for i in 0..k {
+                let (inv, inv_shoup) = conv.a_hat_inv[i];
+                y[i] = conv.from[i].mul_shoup(input[i][c], inv, inv_shoup);
+                frac += y[i] as f64 * conv.inv_a[i];
+            }
+            let v = (frac + 0.5) as u64;
+            for (j, mb) in conv.to.iter().enumerate() {
+                let mut acc: u128 = 0;
+                for (i, (&yi, &ri)) in y[..k].iter().zip(&conv.a_hat_mod_b[j]).enumerate() {
+                    acc += yi as u128 * ri as u128;
+                    if i % 15 == 14 {
+                        acc = mb.reduce_u128(acc) as u128;
+                    }
+                }
+                let a_mod_b = conv.from.iter().fold(1u64, |acc, a| mb.mul(acc, a.q));
+                output[j][c] = mb.sub(mb.reduce_u128(acc), mb.mul(v, a_mod_b));
+            }
+        }
+    }
+
+    /// chunk 2-pass `convert` 가 계수별 reference 와 **bit-exact** — k 가 reduce 주기 (15) 경계를 넘는 경우,
+    /// n 이 chunk (64) 의 배수가 아닌 경우, 대상이 2 / t / 원본과 겹치는 소수인 경우, 극단값 입력 포함.
+    #[test]
+    fn chunked_convert_is_bit_exact_with_per_coefficient_reference() {
+        let mut pool = Vec::new();
+        let mut p = (1u64 << 61) - 1;
+        while pool.len() < 48 {
+            if crate::primes::is_prime_u64(p) {
+                pool.push(p);
+            }
+            p -= 2;
+        }
+        let small: Vec<u64> = vec![0xFFFFEE001, 0xFFFFC4001, 0x1FFFFE0001];
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed >> 1
+        };
+        for k in [1usize, 2, 3, 13, 14, 15, 16, 29, 30, 31, 45, 46] {
+            for from in [pool[..k].to_vec(), small[..k.min(3)].to_vec()] {
+                // 대상: 큰 소수 (원본 밖), 원본과 겹치는 소수, 2, 2^16, 65537.
+                let to = vec![pool[47], from[0], 2, 1 << 16, 65537, 0xFFFFEE001];
+                let conv = BaseConverter::new(&from, &to);
+                for n in [1usize, 63, 64, 65, 200] {
+                    for case in 0..3 {
+                        let input: Vec<Vec<u64>> = from
+                            .iter()
+                            .map(|&a| {
+                                (0..n)
+                                    .map(|c| match case {
+                                        0 => rnd() % a,
+                                        1 => a - 1,
+                                        _ => (c as u64 % 2) * (a - 1), // 0 / 최댓값 교대
+                                    })
+                                    .collect()
+                            })
+                            .collect();
+                        let mut got = vec![vec![u64::MAX; n]; to.len()];
+                        let mut want = vec![vec![0u64; n]; to.len()];
+                        conv.convert(&input, &mut got);
+                        convert_reference(&conv, &input, &mut want);
+                        assert_eq!(got, want, "k={} n={n} case={case}", from.len());
+                    }
+                }
             }
         }
     }
