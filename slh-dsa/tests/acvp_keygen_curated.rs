@@ -9,7 +9,7 @@
 //! - SHAKE 변종은 32-byte raw ADRS + SHAKE256
 
 use cross_test_harness::hex;
-use slh_dsa::api::slh_keygen_internal;
+use slh_dsa::hazmat::slh_keygen_internal;
 use slh_dsa::hash::{sha2::Sha2Hash, shake::ShakeHash};
 use slh_dsa::params::*;
 

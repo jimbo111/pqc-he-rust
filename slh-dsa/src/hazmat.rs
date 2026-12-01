@@ -1,12 +1,22 @@
-//! FIPS 205 §10 — top-level SLH-DSA API (internal — without ctx prefix).
+//! ⚠️ **Hazardous materials** — FIPS 205 §9 / §10 의 저수준 positional 함수. 응용 코드는 [`crate::keys`] 를 쓸 것.
 //!
 //! - [`slh_keygen_internal`] (Algorithm 18)
 //! - [`slh_sign_internal`] (Algorithm 19)
 //! - [`slh_verify_internal`] (Algorithm 20)
+//! - external (pure) [`slh_sign`] (Algorithm 22) / [`slh_verify`] (Algorithm 24)
 //!
-//! External (pure) [`slh_sign`] / [`slh_verify`] 도 여기 있다 — 모두 positional `&[u8]` 인 **저수준**
-//! 함수 (ACVP / KAT / liboqs interop 용). 응용 코드용 타입 API 는 [`crate::keys`]
-//! (`SigningKey<P>` / `VerifyingKey<P>`, hedged 기본, verify-before-release, Alg 21 keygen).
+//! 이 모듈이 "hazmat" 인 이유 — [`crate::keys`] 의 타입 API 가 막아 주는 것을 여기서는 호출자가 책임진다:
+//!
+//! 1. **verify-before-release 없음.** `slh_sign*` 는 계산한 서명을 검증 없이 반환한다. 계산 중 fault 로
+//!    같은 WOTS+ 키가 두 값에 서명한 결과가 그대로 밖으로 나갈 수 있다 ([`crate::keys::SigningKey`] 는
+//!    스스로 검증하고 실패 시 폐기).
+//! 2. **deterministic 이 기본값처럼 쓰인다.** `addrnd = None` 이면 `opt_rand = PK.seed` — hedged 가 아니다.
+//! 3. **키 조각이 전부 `&[u8]`.** `sk_seed, sk_prf, pk_seed, pk_root` 의 순서를 바꿔도 컴파일·실행된다.
+//!    hash 계열 `H` 와 파라미터 `P` 도 따로 받는다 (N 불일치는 `assert`).
+//! 4. **zeroize 는 호출자 책임.** 반환된 SK `Vec<u8>` 는 drop 시 지워지지 않는다.
+//!
+//! 쓰는 곳: ACVP / KAT 재현 (`tests/acvp_*`), liboqs interop, 그리고 [`crate::keys`] 의 구현.
+//! crate root 에서 re-export 하지 않는다 (audit SLH-5) — `slh_dsa::hazmat::…` 로만 접근.
 //!
 //! SK 구조: `SK.seed || SK.prf || PK.seed || PK.root` (4N bytes)
 //! PK 구조: `PK.seed || PK.root` (2N bytes)
@@ -74,6 +84,8 @@ where
 }
 
 /// FIPS 205 Algorithm 19 — `slh_sign_internal`.
+///
+/// ⚠️ 자체 검증 없이 서명을 반환한다 (모듈 doc 1 번). 응용 코드는 [`crate::keys::SigningKey`].
 ///
 /// `addrnd` = optional message randomizer (N bytes). `None` → deterministic mode 사용 = `PK.seed`.
 pub fn slh_sign_internal<H, P>(

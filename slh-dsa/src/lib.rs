@@ -7,7 +7,12 @@
 //! ⚠️ 본 crate 는 KCMVP 검증대상 아님. 학습 / interop 용도.
 //!
 //! 응용 코드는 [`keys`] 의 타입 API ([`SigningKey`] / [`VerifyingKey`]) 를 쓸 것 — hedged 서명 기본,
-//! verify-before-release, drop 시 zeroize. [`api`] 의 positional 함수는 ACVP / KAT / interop 용 저수준 층.
+//! verify-before-release, drop 시 zeroize.
+//!
+//! [`hazmat`] 의 positional 함수 (`slh_sign_internal` 등) 는 ACVP / KAT / interop 용 저수준 층이다 —
+//! 자체 검증 없이 서명을 그대로 반환하고 (fault 대책 없음), deterministic 모드를 인자 하나로 고르며, 키
+//! 조각을 같은 타입 `&[u8]` 로 받는다. 그래서 crate root 에는 re-export 하지 않는다: 쓰려면
+//! `slh_dsa::hazmat::…` 라고 적어야 한다 (audit SLH-5).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -21,10 +26,9 @@ pub mod wots;
 pub mod xmss;
 pub mod fors;
 pub mod ht;
-pub mod api;
+pub mod hazmat;
 pub mod keys;
 
-pub use api::{slh_keygen_internal, slh_sign, slh_sign_internal, slh_verify, slh_verify_internal};
 pub use keys::{Error, SigningKey, VerifyingKey};
 
 #[cfg(test)]

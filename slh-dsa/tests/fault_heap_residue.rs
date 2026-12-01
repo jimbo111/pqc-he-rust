@@ -16,7 +16,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-use slh_dsa::api::slh_sign;
+use slh_dsa::hazmat::slh_sign;
 use slh_dsa::keys::{Error, SigningKey};
 use slh_dsa::params::{SlhDsaSha2_128f, SlhDsaSha2_192f, SlhDsaShake128f, SlhParam};
 

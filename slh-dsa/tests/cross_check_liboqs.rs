@@ -19,7 +19,7 @@
 
 use std::ffi::{c_char, c_int, CString};
 
-use slh_dsa::api::{slh_keygen_internal, slh_sign, slh_verify};
+use slh_dsa::hazmat::{slh_keygen_internal, slh_sign, slh_verify};
 use slh_dsa::hash::{sha2::Sha2Hash, shake::ShakeHash};
 use slh_dsa::params::*;
 

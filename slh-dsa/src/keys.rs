@@ -1,6 +1,6 @@
 //! 타입 SLH-DSA API — `SigningKey<P>` / `VerifyingKey<P>` (REVIEW R-36, R-11; 결정 B4, B12).
 //!
-//! 저수준 [`crate::api`] 함수는 `sk_seed, sk_prf, pk_seed, pk_root` 를 같은 타입 `&[u8]` 로 연달아 받아,
+//! 저수준 [`crate::hazmat`] 함수는 `sk_seed, sk_prf, pk_seed, pk_root` 를 같은 타입 `&[u8]` 로 연달아 받아,
 //! 순서를 바꿔도 (길이도 같아서) 컴파일·실행된다. 여기서는:
 //!
 //! - **키가 타입**이다. 파라미터 셋 `P` 가 hash 계열 (`P::Hash`) 까지 결정 — `ShakeHash<16>` 를
@@ -34,7 +34,7 @@ use rand_core::{CryptoRng, RngCore};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::api::{external_message, slh_keygen_internal, slh_sign_internal, slh_verify_internal};
+use crate::hazmat::{external_message, slh_keygen_internal, slh_sign_internal, slh_verify_internal};
 use crate::params::SlhParam;
 
 /// 타입 API 의 오류.
@@ -280,7 +280,7 @@ impl<P: SlhParam> Eq for VerifyingKey<P> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::slh_sign;
+    use crate::hazmat::slh_sign;
     use crate::params::{SlhDsaSha2_128f, SlhDsaShake128f};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
