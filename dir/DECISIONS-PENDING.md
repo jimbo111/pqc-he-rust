@@ -41,6 +41,7 @@
 
 ### A3. Bound 위반 처리 = `assert!` (panic) 로 통일
 - [x] 확정 (2026-11-10) — **혼합**: 파라미터 생성은 `try_new` / `try_new_auto_psi` → `Result<_, ParamError>` (`48bbbf6`), `new` 는 같은 메시지로 panic 하는 wrapper 로 유지. 연산 함수의 assert (성분 수 불일치 등 프로그래머 오류) 는 panic. SLH-DSA 타입 API 는 `Result` (`b761c5a`).
+- [x] **2026-12-01 사용자 재결정 — Result 우선**: 연산 함수마다 `try_*` (`Result<_, bfv::Error>`) 가 생긴 뒤 (BFV-3), panic 판은 **`#[deprecated]`** (삭제하지 않음 — 호출부는 경고로 `try_*` 안내). 신뢰할 수 없는 입력은 항상 `try_*` / `validate()`.
 - **배경**: `hom_mul` ×2, `rns_bfv::mod_switch`, `rns_bfv::decrypt`, `RnsBasis::new` 에 bound assert 추가. 파라미터가 bound 밖이면 **조용한 오답 → 즉시 panic**. R&D crate 에선 panic 이 정직하지만, 라이브러리 API 로 노출할 계획이면 `Result` 가 맞음.
 - **영향**: Result 전환 시 모든 호출부 + 테스트 시그니처 변경 (bfv 전체).
 - **권고**: HPS(B1) 완료 전까지 panic 유지. HPS 후 bound 자체가 사라지므로 그때 API 정리.
