@@ -234,9 +234,69 @@ impl SlhParam for SlhDsaSha2_256f {
     const K: usize = 35;
 }
 
+/// 내부 코드가 전제하는 범위를 **컴파일 타임**에 확인 — 12 셋 각각에 대해 아래 `const _` 에서 평가된다.
+///
+/// 서명 / 검증 경로의 고정 크기 stack 버퍼와 정수 폭이 이 범위에 기대고 있다. 하나라도 어긋나는 파라미터
+/// 셋을 추가하면 (런타임 panic 이나 조용한 절단이 아니라) 빌드가 실패한다.
+const fn assert_supported<P: SlhParam>() {
+    // hash 출력 / 노드 버퍼 `[u8; 32]`.
+    assert!(P::N == 16 || P::N == 24 || P::N == 32);
+    // `LEN2 = 3` 과 checksum shift 는 `W = 16` 에서만 맞다: 3 = ⌊log2(LEN1·15) / 4⌋ + 1 ⇔ 2^8 ≤ LEN1·15 < 2^12.
+    assert!(P::W == 16 && P::LEN2 == 3 && P::LEN1 * 15 >= 1 << 8 && P::LEN1 * 15 < 1 << 12);
+    // WOTS+ digit / chain 버퍼.
+    assert!(P::LEN <= crate::wots::MAX_WOTS_LEN);
+    // FORS index / root 버퍼, `base_2^b` 의 digit 폭, tree 내 global index (`K · 2^A`) 가 u32.
+    assert!(P::K <= crate::fors::MAX_FORS_K && P::A >= 1 && P::A <= 24);
+    assert!((P::K as u64) << P::A <= u32::MAX as u64);
+    // hypertree: `H = D · h'`, tree index 는 u64, leaf index 는 u32 (`1 << h'` 가 넘치지 않음).
+    assert!(P::D >= 1 && P::H == P::D * P::HP && P::HP >= 1 && P::HP <= 31);
+    assert!(P::H - P::HP <= 64);
+}
+
+const _: () = {
+    assert_supported::<SlhDsaShake128s>();
+    assert_supported::<SlhDsaShake128f>();
+    assert_supported::<SlhDsaShake192s>();
+    assert_supported::<SlhDsaShake192f>();
+    assert_supported::<SlhDsaShake256s>();
+    assert_supported::<SlhDsaShake256f>();
+    assert_supported::<SlhDsaSha2_128s>();
+    assert_supported::<SlhDsaSha2_128f>();
+    assert_supported::<SlhDsaSha2_192s>();
+    assert_supported::<SlhDsaSha2_192f>();
+    assert_supported::<SlhDsaSha2_256s>();
+    assert_supported::<SlhDsaSha2_256f>();
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FIPS 205 Table 2 의 `m` (H_msg 출력 길이) 과 digest 분할 폭 — 12 셋 전부.
+    /// 검증 경로의 index 추출 (`hazmat::split_digest`) 이 기대는 값이다: tree index ≤ 64 bit, leaf index ≤ 9 bit.
+    #[test]
+    fn digest_length_and_index_widths_match_fips205_table2() {
+        fn check<P: SlhParam>(m: usize, md_bytes: usize, tree_bits: usize, leaf_bits: usize) {
+            let name = core::any::type_name::<P>();
+            assert_eq!(crate::hash::h_msg_out_bytes(P::K, P::A, P::H, P::D), m, "{name}: m");
+            assert_eq!((P::K * P::A).div_ceil(8), md_bytes, "{name}: FORS digest bytes");
+            assert_eq!(P::H - P::HP, tree_bits, "{name}: tree index bits");
+            assert_eq!(P::HP, leaf_bits, "{name}: leaf index bits");
+            assert_eq!(md_bytes + tree_bits.div_ceil(8) + leaf_bits.div_ceil(8), m, "{name}: split covers digest");
+        }
+        check::<SlhDsaShake128s>(30, 21, 54, 9);
+        check::<SlhDsaSha2_128s>(30, 21, 54, 9);
+        check::<SlhDsaShake128f>(34, 25, 63, 3);
+        check::<SlhDsaSha2_128f>(34, 25, 63, 3);
+        check::<SlhDsaShake192s>(39, 30, 54, 9);
+        check::<SlhDsaSha2_192s>(39, 30, 54, 9);
+        check::<SlhDsaShake192f>(42, 33, 63, 3);
+        check::<SlhDsaSha2_192f>(42, 33, 63, 3);
+        check::<SlhDsaShake256s>(47, 39, 56, 8);
+        check::<SlhDsaSha2_256s>(47, 39, 56, 8);
+        check::<SlhDsaShake256f>(49, 40, 64, 4);
+        check::<SlhDsaSha2_256f>(49, 40, 64, 4);
+    }
 
     // FIPS 205 Table 2 — signature size assertions.
     #[test]

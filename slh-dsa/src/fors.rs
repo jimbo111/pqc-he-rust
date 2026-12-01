@@ -17,7 +17,7 @@ use crate::hash::HashFns;
 use crate::params::SlhParam;
 
 /// FORS tree 개수 `K` 의 최대값 (FIPS 205 Table 2: SLH-DSA-*-256f).
-const MAX_FORS_K: usize = 35;
+pub(crate) const MAX_FORS_K: usize = 35;
 
 /// FIPS 205 Algorithm 4 — `base_2^b`. **Big-endian** bit accumulation, 호출자 버퍼에 (heap 할당 없음).
 ///
