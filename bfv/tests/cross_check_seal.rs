@@ -682,8 +682,9 @@ mod live {
         let (theirs, ours) = (seal.noise_budget(&raw1, 2), invariant_noise_budget(&p, &sk, &c1));
         eprintln!("fresh budget of our Gaussian ct: SEAL says {theirs}, we say {ours}");
         assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
-        // (SEAL 자신의 fresh 암호문은 budget 이 ≈ 10 bit 더 크다 — 분포와 무관하게 SEAL 은 special prime 까지 포함한
-        // key level 에서 암호화한 뒤 mod switch 한다. CBD params 에서도 같은 차이: 시나리오 1.)
+        // (SEAL 자신의 fresh 암호문은 같은 평문에서 budget 이 ≈ 10 bit 더 크다 (49). 오차 분포와는 무관하다 —
+        // CBD params 로 만든 우리 암호문도 39: 임의 평문에서는 우리 `Δ·m` scaling 의 `(Q mod t)·m` 항이 지배하고,
+        // SEAL 은 key level 에서 암호화한 뒤 mod switch 하며 `round(Q·m/t)` 로 scale 한다. `dir/noise-notes.md` §3.6.)
         let seal_fresh = seal.encrypt(&m1);
 
         // 우리 HomMul + relin (Gaussian relin key) → SEAL 복호.

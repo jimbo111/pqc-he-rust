@@ -336,13 +336,20 @@ fn fixed_seed_pipeline_with_gaussian_errors() {
 }
 
 /// SEAL `BFVDefault(4096)` (data 72 bit + special 37 bit), t = 65537: Gaussian σ = 3.19 의 noise budget 은
-/// CBD(21) 과 1 bit 안 — fresh, HomMul + relin, 회전 모두. (σ 3.19 vs 3.24: 잡음 폭 차이 ≈ 0.02 bit.)
+/// CBD(21) 과 1 bit 안 (σ 3.19 vs 3.24 — 잡음 폭 차이 ≈ 0.02 bit).
+///
+/// 측정 5 가지: 임의 평문의 fresh / HomMul + relin, 그리고 **0 평문** 의 fresh / 회전 / HomAdd. 임의 평문의 fresh
+/// budget 은 `(Q mod t)·m` 항 (≈ t²) 이 지배해 오차 분포가 거의 보이지 않는다 — 0 평문이 순수한 잡음 `t·v` 를
+/// 잰다. 대조로 σ = 8 Gaussian 은 0 평문 budget 이 1 bit 이상 **작아야** 한다 (`log₂(8/3.19) ≈ 1.3`): 이 측정이
+/// 분포를 실제로 구분한다는 확인.
 #[test]
 fn gaussian_noise_budget_is_within_one_bit_of_cbd21_at_seal_n4096() {
+    const NAMES: [&str; 5] = ["fresh", "mul+relin", "fresh(0)", "rotate(0)", "add(0)"];
     let cbd = seal_n4096_params(65537);
     let gauss = cbd.clone().with_error_dist(ErrorDist::gaussian_he_standard()).unwrap();
+    let wide = cbd.clone().with_error_dist(ErrorDist::try_gaussian(8, 1).unwrap()).unwrap();
     let n = cbd.n();
-    let measure = |p: &RnsBfvParams, seed: u8| -> [u32; 3] {
+    let measure = |p: &RnsBfvParams, seed: u8| -> [u32; 5] {
         let mut rng = rng(seed);
         let (sk, pk) = keygen(&mut rng, p);
         let rk = keygen_relin(&mut rng, p, &sk);
@@ -353,15 +360,21 @@ fn gaussian_noise_budget_is_within_one_bit_of_cbd21_at_seal_n4096() {
         assert_eq!(decrypt(p, &sk, &c1), m1);
         let cr = relinearize(p, &hom_mul(p, &c1, &c2), &rk);
         assert_eq!(decrypt(p, &sk, &cr), negacyclic_mul_mod_t(&m1, &m2, 65537));
-        let rot = apply_galois(p, &c1, galois_elt_from_step(n, 1), &gk);
-        [invariant_noise_budget(p, &sk, &c1), invariant_noise_budget(p, &sk, &cr), invariant_noise_budget(p, &sk, &rot)]
+        let zero = vec![0u64; n];
+        let z1 = encrypt(&mut rng, p, &pk, &zero);
+        let z2 = encrypt(&mut rng, p, &pk, &zero);
+        let rot = apply_galois(p, &z1, galois_elt_from_step(n, 1), &gk);
+        assert_eq!(decrypt(p, &sk, &rot), zero);
+        let budget = |ct: &RnsCiphertext| invariant_noise_budget(p, &sk, ct);
+        [budget(&c1), budget(&cr), budget(&z1), budget(&rot), budget(&hom_add(p, &z1, &z2))]
     };
     for seed in 0..4u8 {
-        let (g, c) = (measure(&gauss, 0x40 + seed), measure(&cbd, 0x40 + seed));
-        println!("seed {seed}: [fresh, mul+relin, rotate] gaussian {g:?}  cbd21 {c:?}");
-        for (what, (&g, &c)) in ["fresh", "mul+relin", "rotate"].iter().zip(g.iter().zip(&c)) {
+        let (g, c, w) = (measure(&gauss, 0x40 + seed), measure(&cbd, 0x40 + seed), measure(&wide, 0x40 + seed));
+        println!("seed {seed}: {NAMES:?} gaussian(3.19) {g:?}  cbd21 {c:?}  gaussian(8) {w:?}");
+        for (what, (&g, &c)) in NAMES.iter().zip(g.iter().zip(&c)) {
             assert!(g.abs_diff(c) <= 1, "{what}: gaussian {g} bit vs CBD(21) {c} bit");
             assert!(g > 0);
         }
+        assert!(w[2] < g[2] && w[2] + 3 >= g[2], "σ = 8 must cost 1–3 bit of fresh budget: {} vs {}", w[2], g[2]);
     }
 }
