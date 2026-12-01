@@ -332,6 +332,12 @@ impl RnsBfvParams {
         Ok(self)
     }
 
+    /// 행이 `rows` 개인 공개키가 **key level** (`Q·P`: data prime `k` 행 + special prime 행) 이면 P 의 NTT table.
+    /// `rows == k` (data level 공개키) 이거나 key-switching modulus 가 없는 params (single-prime view) 면 `None`.
+    pub(crate) fn key_level_table(&self, rows: usize) -> Option<&NttTables> {
+        self.key_switch.as_ref().filter(|_| rows == self.k() + 1).map(|ks| &*ks.ntt)
+    }
+
     /// P 의 NTT table (key switching 전용).
     pub(crate) fn special_ntt(&self) -> &NttTables {
         &self.key_switch().ntt
