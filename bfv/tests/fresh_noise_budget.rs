@@ -1,7 +1,7 @@
-//! fresh 암호문의 noise budget — SEAL 과 같은 수준인지 고정한다 (`dir/noise-notes.md` §3.6).
+//! fresh 암호문의 noise budget — SEAL 과 같은 수준인지 고정한다 (`dir/noise-notes.md` §3.7).
 //!
 //! 이전 (`Δ·m` scaling, data level 암호화) 엔 SEAL `BFVDefault(4096)`, t = 65537 의 임의 평문 fresh budget 이 39 bit
-//! 였다 (SEAL 4.3.2 자신의 암호문은 49). 원인 두 가지를 따로 재서 확인했고 (§3.6 표), 둘 다 고쳤다:
+//! 였다 (SEAL 4.3.2 자신의 암호문은 49). 원인 두 가지를 따로 재서 확인했고 (§3.7 표), 둘 다 고쳤다:
 //!
 //! 1. **평문 scaling** — `Δ·m` 은 invariant noise 에 `(Q mod t)·m` (≈ t²) 을 남긴다. `round(Q·m/t)` 면 ≤ t/2. (+6 bit)
 //! 2. **key level 암호화** — `Q·P` 에서 암호화한 뒤 special prime P 로 나누면 잡음 `e·u + e1 + e2·s` 가 `1/P` 가 되고

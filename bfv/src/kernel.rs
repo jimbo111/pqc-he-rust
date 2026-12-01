@@ -45,7 +45,7 @@ pub(crate) fn public_key_row(mut a: Vec<u64>, s_ntt: &[u64], e_signed: &[i64], t
 ///
 /// `round(Q·m/t) = Δ·m + fix` (`Δ = ⌊Q/t⌋`, 동률은 올림) — SEAL `multiply_add_plain_with_scaling_variant` 와 같은
 /// 식. `Δ·m` 만 더하면 `t·phase ≡ t·v − (Q mod t)·m` 의 둘째 항 (≈ t²) 이 invariant noise 에 남는다; `fix` 를 더하면
-/// 그 항이 `|t·fix − (Q mod t)·m| ≤ t/2` 로 줄어든다 (`dir/noise-notes.md` §3.6: t = 65537 에서 fresh budget +6 bit).
+/// 그 항이 `|t·fix − (Q mod t)·m| ≤ t/2` 로 줄어든다 (`dir/noise-notes.md` §3.7: t = 65537 에서 fresh budget +6 bit).
 ///
 /// 평문은 secret 이다 → 나눗셈 명령을 쓰지 않는다. Shoup 상수 `w = ⌊r·2^64/t⌋` (`r = Q mod t < t`),
 /// `w_h = ⌊h·2^64/t⌋` (`h = ⌊(t+1)/2⌋ < t`) 로 `q̂ = ⌊(m·w + w_h)/2^64⌋`: 두 floor 의 오차 합이 `(m + 1)/2^64 < 1`
@@ -119,7 +119,7 @@ pub(crate) fn special_prime_row(
 /// - `special = None` (data level 공개키, single-prime): `(c0, c1) = (b·u + e1 + round(Q·m/t), a·u + e2)`.
 /// - `special = Some` (key level 공개키 — SEAL 방식): key level 암호문 `c' = (b·u + e1, a·u + e2) mod Q·P` 를
 ///   **P 로 나눠 반올림한 뒤** 평문 항을 더한다: `(c0, c1) = (round(c0'/P) + round(Q·m/t), round(c1'/P))`.
-///   fresh 잡음 `v = e·u + e1 + e2·s` 가 `v/P + (반올림 ≤ ½)·(1 + ‖s‖₁)` 로 줄어든다 (`dir/noise-notes.md` §3.6:
+///   fresh 잡음 `v = e·u + e1 + e2·s` 가 `v/P + (반올림 ≤ ½)·(1 + ‖s‖₁)` 로 줄어든다 (`dir/noise-notes.md` §3.7:
 ///   SEAL `BFVDefault(4096)` 에서 +4 bit). `round(x/P) mod q = (x − r)·P⁻¹`, `r = [x]_P` centered `(−P/2, P/2]`
 ///   — `rns_bfv::mod_switch` 의 `divide_round_by_prime` 과 같은 식 · 같은 반올림 (bit-exact, 테스트로 고정).
 ///   따로 mod switch 하지 않고 계수 도메인 항 `(e − r)·P⁻¹` 과 `u·P⁻¹` 로 접어 넣는다 → data prime 당 NTT 는 그대로

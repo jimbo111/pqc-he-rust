@@ -14,7 +14,7 @@ extern crate alloc;
 ///
 /// 평문 항은 `round(Q·m/t)` (SEAL 과 같은 scaling). 공개키가 **key level** (`keygen` 의 출력: data prime 행 +
 /// special prime 행) 이면 SEAL 처럼 `Q·P` 에서 암호화한 뒤 P 로 나눠 반올림한다 — fresh 잡음이 `1/P` 로 줄고 남는
-/// 것은 반올림 항뿐이다 (`dir/noise-notes.md` §3.6: `BFVDefault(4096)`, t = 65537 에서 fresh budget 39 → 49 = SEAL).
+/// 것은 반올림 항뿐이다 (`dir/noise-notes.md` §3.7: `BFVDefault(4096)`, t = 65537 에서 fresh budget 39 → 49 = SEAL).
 /// data level 공개키 (`k` 행) 면 `Q` 에서 바로 암호화한다 (잡음 `e·u + e1 + e2·s` 그대로). 출력은 어느 쪽이든
 /// data level 의 2 성분 암호문.
 ///

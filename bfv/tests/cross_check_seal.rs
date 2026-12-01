@@ -306,7 +306,7 @@ mod live {
             assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
             // **fresh budget 이 SEAL 자신의 암호문과 같다** (같은 키 · 같은 평문): 우리 암호화도 key level (Q·P) 에서
             // 한 뒤 P 로 나누고 `round(Q·m/t)` 로 scale 한다. 이전 (data level, `Δ·m`) 엔 39 vs 49 였다
-            // (`dir/noise-notes.md` §3.6).
+            // (`dir/noise-notes.md` §3.7).
             let seal_raw = seal.encrypt(&m);
             let seal_fresh = seal.noise_budget(&seal_raw, 2);
             eprintln!("fresh budget, same key and plaintext: our ct {theirs} / SEAL's own ct {seal_fresh}");
@@ -698,7 +698,7 @@ mod live {
         eprintln!("fresh budget of our Gaussian ct: SEAL says {theirs}, we say {ours}");
         assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
         // SEAL 자신의 fresh 암호문 (CBD 오차) 과도 같은 budget: key level 암호화는 P 로 나눈 뒤 반올림 항만 남아
-        // 오차 분포가 fresh budget 에 보이지 않는다 (`dir/noise-notes.md` §3.6; 이전엔 39 vs 49).
+        // 오차 분포가 fresh budget 에 보이지 않는다 (`dir/noise-notes.md` §3.7; 이전엔 39 vs 49).
         let seal_fresh = seal.encrypt(&m1);
         let seal_fresh_budget = seal.noise_budget(&seal_fresh, 2);
         assert!(theirs.abs_diff(seal_fresh_budget) <= 1, "fresh budget: our Gaussian ct {theirs} vs SEAL's own ct {seal_fresh_budget}");
