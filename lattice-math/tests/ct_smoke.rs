@@ -5,6 +5,8 @@
 //! ```
 //!
 //! class A = secret operand 가 전부 0, class B = 무작위 — "값에 따라 빨라지는 경로" 를 겨냥.
+//! 두 class 의 입력은 **같은 buffer** 에 넣는다 (복사 또는 `random & mask(class)`): class 마다 다른 Vec 을
+//! 읽으면 주소·정렬 차이만으로 |t| 가 10 을 넘는 거짓 양성이 나온다 (2026-12 실측).
 //! 측정 1 회 = 같은 연산 256 번 (타이머 해상도 위로). |t| < 4.5 면 이 머신에서 누출을 못 찾았다는 뜻
 //! (증명 아님). R-27 이전의 `u128 %` 구현을 비교 기준으로 같이 잰다.
 
@@ -40,13 +42,24 @@ fn report(name: &str, r: &Report) {
 fn modulus_arithmetic_timing() {
     let q = SEAL_N4096_Q_PRIMES[0];
     let m = Modulus::new(q);
-    let ops = [vec![0u64; BATCH], random_vec(q, BATCH, 1)];
+    let random = random_vec(q, BATCH, 1);
     let w = q - 12_345; // 36-bit: 무작위 a 와의 곱은 2^64 를 넘는다 (old `%` 의 느린 경로), a = 0 이면 0
     let ws = m.shoup(w);
+    // class A = 0, class B = 무작위. 두 class 가 **같은 buffer** 를 읽는다 (`random & mask(class)` 로 채움):
+    // class 별로 다른 Vec 을 읽으면 buffer 주소·정렬 차이가 중앙값 1 ns 수준으로 섞여 mul_shoup 이
+    // |t| ≈ 7–17 로 거짓 양성을 냈다 (실측, 2026-12 — 연산은 동일한데 source 만 달랐음).
+    let mut ops = vec![0u64; BATCH];
+    let mut fill = |c: bool, ops: &mut [u64]| {
+        let mask = black_box((c as u64).wrapping_neg());
+        for (x, &r) in ops.iter_mut().zip(&random) {
+            *x = r & mask;
+        }
+    };
 
     let mul = measure(N_MEAS, 11, |c| {
+        fill(c, &mut ops);
         let mut acc = 0u64;
-        for &a in &ops[c as usize] {
+        for &a in &ops {
             acc ^= m.mul(black_box(a), black_box(w));
         }
         black_box(acc);
@@ -54,8 +67,9 @@ fn modulus_arithmetic_timing() {
     report("Modulus::mul (Barrett)", &mul);
 
     let shoup = measure(N_MEAS, 12, |c| {
+        fill(c, &mut ops);
         let mut acc = 0u64;
-        for &a in &ops[c as usize] {
+        for &a in &ops {
             acc ^= m.mul_shoup(black_box(a), w, ws);
         }
         black_box(acc);
@@ -63,19 +77,23 @@ fn modulus_arithmetic_timing() {
     report("Modulus::mul_shoup", &shoup);
 
     let addsub = measure(N_MEAS, 13, |c| {
+        fill(c, &mut ops);
         let mut acc = 0u64;
-        for &a in &ops[c as usize] {
+        for &a in &ops {
             acc ^= m.sub(m.add(black_box(a), w), black_box(a)) ^ m.neg(black_box(a));
         }
         black_box(acc);
     });
     report("Modulus::add/sub/neg", &addsub);
 
-    // 비교 기준: R-27 이전의 u128 `%` (소프트웨어 128-bit 나눗셈).
+    // 비교 기준: R-27 이전의 u128 `%`. q 를 black_box 로 가려 컴파일러가 상수 나눗셈을 곱셈으로 바꾸지
+    // 못하게 한다. `div` 지연이 값에 무관한 CPU (최근 x86) 에서는 이 기준도 누출로 잡히지 않는다 —
+    // 확실한 양성 대조는 `cross-test-harness` 의 `leaky_eq`.
     let old = measure(N_MEAS, 14, |c| {
+        fill(c, &mut ops);
         let mut acc = 0u64;
-        for &a in &ops[c as usize] {
-            acc ^= ((black_box(a) as u128 * w as u128) % q as u128) as u64;
+        for &a in &ops {
+            acc ^= ((black_box(a) as u128 * w as u128) % black_box(q) as u128) as u64;
         }
         black_box(acc);
     });
@@ -103,6 +121,26 @@ fn ntt_timing_zero_vs_random_input() {
         black_box(&buf);
     });
     report("ntt_inverse n=1024 (lazy GS + N^-1)", &r);
+}
+
+/// 양성 대조 — 같은-buffer 방식 (`random & mask(class)`) 으로도 진짜 누출은 잡히는지. 값 의존 early-exit
+/// (`leaky_eq`: class A = 전부 0 → 끝까지 비교, class B = 무작위 → 첫 byte 에서 반환) 은 반드시 LEAK.
+#[test]
+#[ignore = "timing — run manually (see module doc)"]
+fn same_buffer_method_still_detects_a_real_leak() {
+    use cross_test_harness::dudect::leaky_eq;
+    let random: Vec<u8> = random_vec(251, 1024, 99).iter().map(|&x| x as u8 | 1).collect();
+    let zeros = vec![0u8; 1024];
+    let mut buf = vec![0u8; 1024];
+    let r = measure(N_MEAS, 51, |c| {
+        let mask = black_box((c as u8).wrapping_neg());
+        for (x, &v) in buf.iter_mut().zip(&random) {
+            *x = v & mask;
+        }
+        black_box(leaky_eq(black_box(&buf), &zeros));
+    });
+    report("positive control (leaky_eq)", &r);
+    assert!(!r.looks_constant_time(), "same-buffer method failed to detect an early-exit compare: {r:?}");
 }
 
 /// `BaseConverter::convert` (HPS decrypt / HomMul 의 basis 변환) — 입력 = phase (secret 의존).
@@ -145,10 +183,15 @@ fn signed_to_mod_timing() {
             (x % 43) as i64 - 21 // CBD(21) 범위 [−21, 21]
         })
         .collect();
-    let inputs = [vec![0i64; BATCH], random];
+    // 같은 buffer 에 `random & mask(class)` 를 채워 class 간 주소 차이를 없앤다 (modulus_arithmetic_timing 참고).
+    let mut buf = vec![0i64; BATCH];
     let r = measure(N_MEAS, 31, |c| {
+        let mask = black_box((c as i64).wrapping_neg());
+        for (x, &v) in buf.iter_mut().zip(&random) {
+            *x = v & mask;
+        }
         let mut acc = 0u64;
-        for &v in &inputs[c as usize] {
+        for &v in &buf {
             acc ^= signed_to_mod(black_box(v), q);
         }
         black_box(acc);
