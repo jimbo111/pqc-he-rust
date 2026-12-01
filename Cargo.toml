@@ -5,7 +5,7 @@ resolver = "2"
 members = [
     "slh-dsa",          # Track 1 — SLH-DSA / SPHINCS+ (FIPS 205)
     "lattice-math",     # Track 2 foundation — R_q + NTT + RNS + samplers
-    "bfv",              # Track 2 — BFV homomorphic encryption (single-prime + multi-prime RNS; HPS 미구현)
+    "bfv",              # Track 2 — BFV homomorphic encryption (single-prime + multi-prime RNS, HPS HomMul, special-prime key switching)
     "cross-test-harness", # 외부 oracle 통합 (workspace member, test utility)
 ]
 

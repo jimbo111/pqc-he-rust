@@ -2,7 +2,8 @@
 
 > KCMVP 검증대상 **외** PQC + 고급 암호 R&D. `/crypto-module` 본체와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
 
-**현재 단계 (2026-11-10 Task 10):** Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정. Track 1 Phase 12 ✅. dudect 로 찾은 lattice-math timing 누출 (LLVM 이 mask 를 분기로 되돌림) 수정.
+**현재 단계 (2026-12-01 Task 12):** 보안 감사 · 리팩터 · 성능 — 보안 finding 전부 patch ([`AUDIT-2026-12.md`](./AUDIT-2026-12.md)), BFV 1.2–1.6× · SLH-DSA 1.16–1.36× (bit-exact), 테스트 367.
+이전 (2026-11-10 Task 10): Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정. Track 1 Phase 12 ✅. dudect 로 찾은 lattice-math timing 누출 (LLVM 이 mask 를 분기로 되돌림) 수정.
 이전 (2026-11-09 Task 9): 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**, 외부 코드 빌드 권한 대기). 아래 표는 **코드 기준**.
 
 ---
@@ -13,7 +14,7 @@
 |---|---|:---:|---|
 | **1** | SLH-DSA / SPHINCS+ (FIPS 205) — 12 param sets | ✅ 12 변종 ACVP (sigGen hedged+ctx, sigVer) · fast 6 liboqs · 타입 API | [`track-1-slh-dsa.md`](./track-1-slh-dsa.md) |
 | **2** | lattice-math foundation + BFV homomorphic encryption | ✅ HPS + RNS relin + **SEAL 4.3.2 양방향 cross-check** | [`track-2-lattice-bfv.md`](./track-2-lattice-bfv.md) |
-| **infra** | Cross-test harness (liboqs / SEAL / OpenFHE / ACVP) | 🟡 ACVP + liboqs 활성 · SEAL stub · OpenFHE 미착수 · CI 최소 (unit + ACVP) | [`cross-test-harness.md`](./cross-test-harness.md) |
+| **infra** | Cross-test harness (liboqs / SEAL / OpenFHE / ACVP) | 🟡 ACVP + liboqs + SEAL 활성 · OpenFHE 미착수 · CI 최소 (unit + ACVP) | [`cross-test-harness.md`](./cross-test-harness.md) |
 
 상태 마커: 📐 계획 / 🚧 진행중 / ✅ 완료 / ❌ 보류
 

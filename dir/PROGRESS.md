@@ -698,16 +698,54 @@ HPS 이후에도 `RnsBasis` 의 u128 Q (Δ 계산, noise budget) 때문에 **n =
 
 ---
 
+## Task 12 — 보안 감사 · 리팩터 · 성능 (2026-12-01)
+
+### What
+- Phase 1: read-only 감사 4 갈래 (보안 SLH-DSA, 보안 BFV · lattice-math, 성능, 코드 품질) — PoC · probe 로 실측.
+- Phase 2: 겹치지 않는 파일 범위의 patch lane 5 개 (lattice-math / bfv 보안 / slh-dsa / bfv 검증 · API / slh+lm 정리 / bfv 성능)
+  를 git worktree 에서 병렬로 → merge 마다 전체 게이트. 61 커밋, merge `f5ef073` `0fcded8` `487846c` `37b3377` `95057cb`.
+- finding → 커밋 → 회귀 테스트 대응표: [`AUDIT-2026-12.md`](./AUDIT-2026-12.md). BFV 수치: [`perf-notes.md`](./perf-notes.md).
+
+### Why
+기능 · cross-check 는 끝났지만 (Task 11) 공격자 입력 · 잔여 비밀 · 보안 수준 보고 · 성능은 체계적으로 본 적이 없었다.
+
+### Up to where
+- 보안: High 1 (BFV-1 `security_level` 이 special prime 누락), Medium 4 (BFV-2/3, SLH-1/2) 포함 전부 patch.
+  - BFV: `validate()` + `bfv::Error` + `try_*`, private 필드 + getter, `CryptoRng` bound, t² > Q 거부, uniform u, CT 수정.
+  - SLH-DSA: SK.seed · HMAC midstate stack 잔류 0, fault 서명 heap 잔류 1335 → 0 block, `hazmat` 분리, sealed trait,
+    `try_sign`, `verify_strict`, sign/verify 경로 heap 할당 0.
+  - SEAL shim: 고정 seed 가 모든 SEAL 암호화의 (u, e1, e2) 를 재사용하던 것 발견 (cross-check 가 약했음) → OS 난수.
+- 성능 (모두 bit-exact): SLH-DSA sign SHA2-128f 10.6 → 7.9 ms, SHAKE-128f 55 → 47 ms (1.16–1.36×).
+  BFV encrypt 1.3–1.6×, decrypt 1.35–1.5×, relin 1.2–1.4×, 회전 1.65×, HomMul ≈ 1.2×, `next_level_params` ≈ 40×,
+  BaseConverter Q→P 1.86×, NTT 1.16×.
+- 테스트 **367** (release default) / 372 (feature) / 385 (+ SEAL), SEAL 14/14, liboqs 24/24, ACVP, s 변종 6/6,
+  clippy · rustdoc 0, MSRV 1.85 ✅. fuzz 4 target 0 crash (`bfv_ct_malformed` 신규). dudect: lattice-math ≤ 2.35,
+  SLH sign ≤ 1.39, 양성 대조 LEAK.
+
+### Bugs / 발견
+- LLVM 만이 아니라 **측정 방법** 도 거짓 양성을 만든다: dudect class 별 buffer 가 다르면 `mul_shoup` |t| ≈ 7–17.
+- AVX2 SHA-512 backend 는 입력 상태를 자기 stack frame 에 spill — Rust 쪽 zeroize 로는 못 지운다 (`scrub_stack`).
+- `target-cpu=native` (AVX-512) 에서 `keccak::f1600` 이 2.2× 느려진다 (PERF-10, 문서화만).
+- 컨테이너 재시작으로 작업 2 개가 중단됐지만 커밋 단위로 작업해 손실 없음 (미커밋 SEAL shim 변경은 검증 후 커밋).
+
+### Next
+1. 장시간 fuzz (target 당 수 시간).
+2. REF-13 나머지 (`BfvParams` ⊂ `RnsBfvParams`), REF-17 `Lcg64` 이전 (테스트 입력 변경 동반).
+3. 4-way Keccak.
+
+---
+
 ## 작업 진행 통계
 
-| 항목 | 값 (2026-11-10 Task 11) |
+| 항목 | 값 (2026-12-01 Task 12) |
 |---|---|
-| 총 Task 수 | 11 |
+| 총 Task 수 | 12 |
 | 완료 Phase 수 | Track 1: 0–12 · Track 2: 1–12 + RNS infra |
-| 실 코드 라인 (Rust + shim) | ~10,700 |
-| 테스트 | **281 pass** (release, default) / **286** 모든 feature / **296** + SEAL (+11 `#[ignore]`: s 변종 6, timing 5) |
+| 실 코드 라인 (Rust + shim) | ~18,700 |
+| 테스트 | **367 pass** (release, default) / **372** 모든 feature / **385** + SEAL (+13 `#[ignore]`: s 변종 6, timing 7) |
 | 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
 | 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **1** (SEAL 4.3.2) |
 | REVIEW-2026-11 | 37 건 전부 처리, 결정 전부 확정 |
+| AUDIT-2026-12 | 보안 finding 전부 patch (High 1, Medium 4) |
 
-**다음 마일스톤**: A1 확인 (liboqs), SEAL 시나리오 확장.
+**다음 마일스톤**: 장시간 fuzz, REF-13 나머지.
