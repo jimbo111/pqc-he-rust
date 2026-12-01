@@ -116,6 +116,11 @@ impl Adrs {
         u32::from_be_bytes(self.0[24..28].try_into().unwrap())
     }
 
+    /// `bytes[20..24]` — keypair address (WOTS+/FORS keypair index). type 을 바꾼 뒤 keypair 를 유지할 때 읽는다.
+    pub fn keypair_address(&self) -> u32 {
+        u32::from_be_bytes(self.0[20..24].try_into().unwrap())
+    }
+
     /// `bytes[16..20]` type field 의 raw u32.
     pub fn get_type_raw(&self) -> u32 {
         u32::from_be_bytes(self.0[16..20].try_into().unwrap())
@@ -215,6 +220,10 @@ mod tests {
         let mut a = Adrs::new();
         a.set_keypair_address(0xCAFEBABE);
         assert_eq!(&a.0[20..24], &[0xCA, 0xFE, 0xBA, 0xBE]);
+        // getter symmetry — type 변경이 payload 를 지운 뒤에는 0.
+        assert_eq!(a.keypair_address(), 0xCAFEBABE);
+        a.set_type_and_clear(AdrsType::WotsPk);
+        assert_eq!(a.keypair_address(), 0);
     }
 
     #[test]

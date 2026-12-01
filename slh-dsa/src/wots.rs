@@ -213,8 +213,7 @@ where
 /// keypair_address 필드만 src → dst 복사 (set_type_and_clear 가 클리어한 후 재설정).
 #[inline]
 fn copy_keypair_address(src: &Adrs, dst: &mut Adrs) {
-    let kp = u32::from_be_bytes(src.0[20..24].try_into().unwrap());
-    dst.set_keypair_address(kp);
+    dst.set_keypair_address(src.keypair_address());
 }
 
 #[cfg(test)]

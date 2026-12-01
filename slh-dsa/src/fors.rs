@@ -46,18 +46,12 @@ pub fn fors_msg_to_indices<P: SlhParam>(md: &[u8]) -> Vec<u32> {
     base_2_b(md, P::A as u32, P::K)
 }
 
-/// `adrs` 의 keypair address.
-#[inline]
-fn keypair_of(adrs: &Adrs) -> u32 {
-    u32::from_be_bytes(adrs.0[20..24].try_into().unwrap())
-}
-
 /// FORS tree ADRS (type = FORS_TREE, keypair 유지) — height / index 는 호출자가 설정.
 #[inline]
 fn tree_address(adrs: &Adrs, height: u32, index: u32) -> Adrs {
     let mut a = *adrs;
     a.set_type_and_clear(AdrsType::ForsTree);
-    a.set_keypair_address(keypair_of(adrs));
+    a.set_keypair_address(adrs.keypair_address());
     a.set_tree_height(height);
     a.set_tree_index(index);
     a
@@ -69,7 +63,7 @@ fn tree_address(adrs: &Adrs, height: u32, index: u32) -> Adrs {
 pub fn fors_sk_gen_into<H: HashFns>(sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, idx: u32, out: &mut [u8]) {
     let mut sk_adrs = *adrs;
     sk_adrs.set_type_and_clear(AdrsType::ForsPrf);
-    sk_adrs.set_keypair_address(keypair_of(adrs));
+    sk_adrs.set_keypair_address(adrs.keypair_address());
     sk_adrs.set_tree_index(idx);
     H::prf_into(pk_seed, sk_seed, &sk_adrs, out);
 }
@@ -203,7 +197,7 @@ where
     // FORS_ROOTS 압축으로 단일 FORS public key 도출.
     let mut fors_pk_adrs = *adrs;
     fors_pk_adrs.set_type_and_clear(AdrsType::ForsRoots);
-    fors_pk_adrs.set_keypair_address(keypair_of(adrs));
+    fors_pk_adrs.set_keypair_address(adrs.keypair_address());
     H::t_l_into(pk_seed, &fors_pk_adrs, roots, out);
 }
 
