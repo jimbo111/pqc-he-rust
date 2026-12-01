@@ -57,3 +57,79 @@ SEAL 4.3.2 cross-check 14/14 통과.
 - HomMul (k = 2) 은 NTT 34 회 (추정 ≈ 55 %) + base conversion 10 회 (추정 ≈ 25 %) — HPS 구조상 필요한 횟수다 (횟수 × 단품 시간으로 어림). 더 줄이려면
   NTT 자체 (SIMD) 나 BEHZ 계열로의 변경이 필요.
 - single-prime relin (base 2^w gadget) 은 별개 알고리즘이라 그대로.
+
+---
+
+# SLH-DSA SHAKE 성능 메모 (2026-12-01 — 4-way batched Keccak, "알려진 gap" 5)
+
+기준 = 커밋 `3626a34` (scalar `keccak::f1600` 위 직접 sponge + chain lane template), 대상 = `5104c14`.
+출력은 기준과 **byte 단위로 같다**: ACVP (keyGen / sigGen / sigVer), liboqs 0.15 양방향 24/24, s 변종 6 개,
+`perf_shake` 의 output digest (키 + 서명의 FNV fold) 가 기준 binary 와 일치.
+
+## 측정 방법
+
+- `slh-dsa/tests/perf_shake.rs` (`cargo test -p slh-dsa --release --test perf_shake -- --ignored --nocapture`,
+  128s 는 `PERF_SHAKE_S=1`). `sign` = `hazmat::slh_sign_internal` (deterministic, 자체 검증 없음) — 타입 API
+  `SigningKey::sign` 은 여기에 verify 1 회가 더해진다.
+- 기준 commit 과 새 commit 의 테스트 binary 를 각각 빌드해 **번갈아 3 회씩** 실행 (base, new, base, new, …),
+  각 실행은 연산별 중앙값 (128f 21 회, 192f 15 회, 256f 11 회, 128s 3 회) → 3 회 실행의 중앙값을 표에 적었다.
+  (같은 process A/B 는 아니다 — 기준 코드가 crate 안에 남아 있지 않다.)
+- AVX-512 Xeon 2.1 GHz, 공유 4-core 머신 (다른 작업 동시 실행, load 1.5–2.7) — **절대값은 ±10 % 흔들린다.
+  비율을 볼 것.**
+- target 3 가지: 기본 (x86-64 baseline = SSE2), `RUSTFLAGS="-C target-cpu=x86-64-v3"` (AVX2),
+  `x86-64-v4` (AVX-512VL; `native` 도 이 머신에서는 같다).
+
+## permutation 단품 (ns / state, 무작위 아닌 고정 state 2 만 회 × 15 의 중앙값)
+
+| target | scalar `keccak::f1600` | 4-way (`hash/keccak_x4.rs`) | 비 |
+|---|---|---|---|
+| 기본 (SSE2) | 405 | 283 | 1.43× |
+| x86-64-v3 (AVX2) | 305 | 160 | 1.9× |
+| x86-64-v4 (AVX-512VL) | 860 (LLVM 이 scalar 를 512-bit 로 잘못 벡터화 — PERF-10) | 72 | 12× |
+
+생성 코드 (asm 확인, `cargo rustc -p slh-dsa --release --lib -- --emit asm` 의 `f1600_x4`): 기본 = `pxor` 152 /
+`pandn` 50 / `psllq`+`psrlq`+`por` (회전), 128-bit × 2 반복; v3 = 같은 연산의 `ymm` 판 × 1; v4 = `vprolq` 58 /
+`vpternlogq` 70. scalar 명령 (`rolq` 등) 은 없다. frame: 184 / 1384 / 520 bytes (spill — `scrub_stack` 2 KiB 로 덮음).
+
+같은 일을 하는 다른 모양은 **벡터화되지 않는다** (실측): lane 연산 helper (`xor(a, b)`, `rot(a, n)`) 조합은
+SLP 가 회전을 scalar 로 꺼내 665–770 ns / state (scalar 보다 1.7× 느림), `W = 2` 는 440 ns, `W = 8` 은 `W = 4` 와 같거나 느리다.
+
+## 결과 (ms, 기준 → 새 코드)
+
+| | 128f keygen | 128f sign | 128f verify | 192f sign | 192f verify | 256f sign | 256f verify | 128s sign | 128s verify |
+|---|---|---|---|---|---|---|---|---|---|
+| 기본 | 1.81 → 1.32 (1.37×) | 42.9 → 31.3 (1.37×) | 2.58 → 1.93 (1.33×) | 68.8 → 50.7 (1.36×) | 3.62 → 2.67 (1.35×) | 143.5 → 105.4 (1.36×) | 3.76 → 2.80 (1.34×) | 898 → 665 (1.35×) | 0.86 → 0.69 (1.26×) |
+| x86-64-v3 | 1.44 → 0.78 (1.84×) | 33.9 → 20.3 (1.67×) | 2.07 → 1.19 (1.73×) | 54.7 → 31.3 (1.75×) | 2.93 → 1.63 (1.80×) | 115.2 → 64.0 (1.80×) | 3.00 → 1.75 (1.72×) | 712 → 396 (1.80×) | 0.71 → 0.53 (1.35×) |
+| x86-64-v4 | 3.89 → 0.44 (8.9×) | 92.2 → 13.9 (6.6×) | 5.56 → 1.08 (5.1×) | 147.8 → 24.9 (5.9×) | 7.78 → 1.44 (5.4×) | 303.4 → 53.5 (5.7×) | 8.02 → 1.58 (5.1×) | 1923 → 272 (7.1×) | 1.88 → 0.45 (4.2×) |
+
+keygen (192f / 256f / 128s): 기본 2.62 → 1.89, 7.01 → 4.94, 118.8 → 85.8; v3 2.12 → 1.26, 5.49 → 3.08, 93.6 → 49.9;
+v4 5.69 → 0.75, 14.7 → 1.69, 257 → 29.1.
+
+대조군 (SHA-2, `PERF_SHAKE_SHA2=1`, 기본 target, 번갈아 3 회): SHA2-128f sign 7.6 → 7.6 ms, SHA2-256f sign 41.4 → 31.7 ms
+(기준 3 회 = 41.8 / 41.4 / 32.1, 새 코드 3 회 = 31.5 / 40.8 / 31.7 — 머신 부하에 따른 흔들림이고 차이가 아니다). 출력 digest 동일.
+
+dudect (`ct_smoke`, 새 코드, 기본 target): SHAKE-128f sign max|t| = 1.16 (양성 대조 24.5), SHA2-128f 3.38 (양성 대조 38.1).
+
+## 무엇이 바뀌었나
+
+| 항목 | 내용 |
+|---|---|
+| `hash/keccak_x4.rs` | lane 우선 `[[u64; 4]; 25]` state, round = "way `k` 의 scalar round" 를 본문으로 하는 `for k in 0..4` — LLVM loop vectorizer 가 lane 하나를 vector register 하나로. safe / stable / MSRV 1.85, intrinsic 없음 |
+| `HashFns::{prf_many, f_many, chains_inplace}` | 독립 호출 묶음. 기본 구현 = scalar 반복 (SHA-2 는 그대로), SHAKE 는 x86-64 에서 4-way |
+| WOTS+ (`wots.rs`) | pkgen / sign: secret 원소 PRF `LEN` 개 → `prf_many`; chain `LEN` 개 → `chains_inplace`. chain scheduler 는 끝난 way 에 다음 chain 을 채워 (길이가 제각각인 sign / verify 에서도) 4 way 를 계속 채운다. 남은 chain < 3 이면 scalar |
+| FORS (`fors.rs`) | treehash 의 높이 2 subtree (leaf 4 개): PRF 4 + F 4 를 묶음 |
+| 그대로 (scalar) | `T_len` (WOTS+ pk 압축, FORS roots), tree node `H`, `H_msg`, `PRF_msg`, FORS auth path 의 높이 0 · 1 노드 — permutation 의 ≈ 5 % |
+
+## 남은 것 / 하지 않은 것
+
+- **x86-64 밖 (aarch64 NEON 등) 은 scalar 그대로** — 벡터화 여부와 속도를 측정할 수 없어 켜지 않았다
+  (`hash/shake.rs` 의 `BATCH`). aarch64 는 scalar Keccak 이 빠르고 (GPR 31 개) NEON 2-wide 의 이득이 작거나 음수일 수 있다 —
+  켜려면 그 머신에서 `perf_shake` 를 돌려 볼 것.
+- AVX-512 target 에서 scalar 로 남은 ≈ 5 % 는 여전히 860 ns / 회 (PERF-10) — 128f sign 13.9 ms 중 ≈ 3.5 ms (호출 수 × 단품 시간으로 어림).
+  `cfg!(target_feature = "avx512vl")` 일 때 단일 호출도 4-way 의 way 0 으로 돌리면 (288 ns) 줄일 수 있다. 하지 않았다.
+- 기본 target 의 1.37× 는 SSE2 (128-bit, 회전 = shift 2 + or) 의 한계다. 빌드 플래그 없이 AVX2 급 (1.7–1.8×) 을 내려면
+  runtime CPU 감지 + `#[target_feature(enable = "avx2")]` 함수가 필요하고, 그 호출은 `unsafe` 다 (Rust 1.86 의 safe
+  `target_feature` 함수도 feature 가 없는 문맥에서 부르려면 `unsafe` 블록이 필요) — `#![forbid(unsafe_code)]` 와 MSRV 1.85 를
+  바꾸는 **사용자 결정** 사항. 손으로 쓴 AVX2 4-way (XKCP `KeccakP-1600-times4` 류) 가 자동 벡터화 (160 ns / state)
+  보다 얼마나 빠른지는 **측정하지 않았다** — 결정 전에 잴 것.
+- tree node `H` 를 level 단위로 묶기, XMSS leaf 8 개의 `T_len` 묶기 — permutation 수의 1–4 % 라 하지 않았다.
