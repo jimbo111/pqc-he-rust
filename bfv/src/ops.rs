@@ -48,7 +48,7 @@ pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext
     assert_eq!(b.dim(), 2);
     assert_eq!(a.n(), params.n);
     assert_eq!(b.n(), params.n);
-    let wrap = |c: &[u64]| RnsPoly::from_single_prime(vec![c.to_vec()]);
+    let wrap = |c: &[u64]| RnsPoly::from_residues(vec![c.to_vec()]);
     let (a0, a1, b0, b1) = (
         wrap(&a.components_ntt[0]),
         wrap(&a.components_ntt[1]),

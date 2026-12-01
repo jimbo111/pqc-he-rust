@@ -53,7 +53,7 @@ fn phase(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Zeroizing<Vec<u
 pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> {
     let mut m_tilde = phase(params, sk, ct);
     // phase (= Δ·m + noise) 는 secret → RnsPoly 로 옮긴 뒤에도 drop 시 zeroize.
-    let phase_rns = Zeroizing::new(RnsPoly::from_single_prime(alloc::vec![core::mem::take(&mut *m_tilde)]));
+    let phase_rns = Zeroizing::new(RnsPoly::from_residues(alloc::vec![core::mem::take(&mut *m_tilde)]));
     params.hps.decrypt_scale(&phase_rns)
 }
 

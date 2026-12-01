@@ -182,7 +182,7 @@ impl HpsContext {
         // c (|c| < P/2) → mod q_i
         let mut c_q = vec![vec![0u64; n]; k];
         self.p_to_q.convert(&r_p, &mut c_q);
-        let mut out = RnsPoly::from_single_prime(c_q);
+        let mut out = RnsPoly::from_residues(c_q);
         out.ntt_forward_assign(q_ntt);
         out
     }
