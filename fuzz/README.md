@@ -32,14 +32,31 @@ cargo +nightly fuzz run -O bfv_ct_malformed     -- -max_total_time=120 -max_len=
 | offset | 의미 |
 |---|---|
 | 0 | `log₂N = b % 64` |
-| 1 | flags: bit 0–1 생성자 (0 `try_new_auto_psi`, 1 `try_with_special_prime`, 2 `try_from_coeff_modulus`, 3 `try_new` ψ 지정), bit 2 = t 를 2^62 까지 (아니면 20 bit), bit 3 = `SparseTernary(byte 20)`, bit 7 = N 에 이 byte 를 더함 (2 의 거듭제곱 아님) |
+| 1 | flags: bit 0–1 생성자 (0 `try_new_auto_psi`, 1 `try_with_special_prime`, 2 `try_from_coeff_modulus`, 3 `try_new` ψ 지정), bit 2 = t 를 2^62 까지 (아니면 20 bit), bit 3 = `SparseTernary(byte 20)`, **bit 4–5 = 오차 분포** (아래), bit 7 = N 에 이 byte 를 더함 (2 의 거듭제곱 아님) |
 | 2 | 소수 개수 `b % 64 + 1` (지원 범위의 N 에선 `N·k ≤ 2^14` 로 줄임) |
-| 3 | `η = b % 40` |
+| 3 | 분포 0: `η = b % 40`. 분포 2 · 3: Gaussian `σ = b / 4` (b < 2 는 범위 밖 → `Err`) |
 | 4..12 | t (LE u64) |
 | 12..20 | special prime (아래 소수 인코딩) |
 | 20 | sparse weight / single-prime relin base (`1 + b % 32`) |
-| 21 | 회전 step (i8, `% N/2`) |
+| 21 | 회전 step (i8, `% N/2`); 분포 3 에서는 Gaussian tail bound 로도 쓴다 |
 | 22 + 8i | i 번째 소수 (LE u64): 하위 2 bit = 0 → `((raw ≫ 20) mod 2^40)·2N + 1`, 1 → raw 그대로, 2 → `2^(59 + (raw ≫ 2 & 3))` 아래 `(i + (raw ≫ 4 & 63))` 번째 실제 NTT 소수, 3 → `((raw ≫ 8) mod 2^52)·2N + 1` |
+
+오차 분포 (flags bit 4–5, 2026-12-01 추가 — **이전 인코딩과 호환**: 이 두 bit 가 0 인 입력 (기존 seed · corpus) 은
+이전과 똑같이 CBD(η) 로 해석된다):
+
+| bit 4–5 | 분포 |
+|---|---|
+| 0 | CBD(η) |
+| 1 | `ErrorDist::gaussian_he_standard()` (σ = 3.19, tail bound 44) |
+| 2 | `ErrorDist::try_gaussian(byte 3, 4)` — σ ∈ [0, 63.75] |
+| 3 | `ErrorDist::try_gaussian_with_tail_bound(byte 3, 4, byte 21)` — 대부분 범위 밖 |
+
+Gaussian (1–3) 은 CBD(1) 로 만든 params 에 `with_error_dist` 로 얹는다 (single-prime · RNS 둘 다). 하니스가 보는 것:
+σ / tail bound 범위 판정이 맞는지, `Ok` 면 `2·max|e| <` 모든 modulus (special prime 포함) 이고 getter 가 그 분포를
+돌려주는지, 하위 level 이 분포를 이어받는지, 그리고 재검증을 통과한 params 로 fresh 복호 · 파이프라인 전체가
+성립하는지 (σ = 63.75, `|e| ≤ 861` 까지).
+
+2026-12-01 (오차 분포 추가 후, ASan, 60 s, `-max_len=600`, seed 24 개): **33.0k runs, 0 crash, cov 2305**.
 
 ### `bfv_ct_malformed` 입력 인코딩
 

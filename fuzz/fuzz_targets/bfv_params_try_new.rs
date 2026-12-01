@@ -6,6 +6,10 @@
 //! - 소수 1..=64 개: 임의 u64 / `2N·m + 1` 후보 / **59–62 bit 의 실제 NTT 소수** (HPS 보조 basis 한도, `q_i ≥ P`)
 //! - t: 20 bit 이하 또는 2^62 까지
 //! - 생성자 4 종: `try_new_auto_psi`, `try_with_special_prime`, `try_from_coeff_modulus`, `try_new` (ψ 지정)
+//! - **오차 분포** (2026-12-01 추가, flags bit 4–5): CBD(η) (기본 — 이전 인코딩 그대로) / Gaussian σ = 3.19 (const
+//!   CDT) / Gaussian σ = b/4 (범위 밖 σ 포함) / tail bound 지정 Gaussian. Gaussian 은 CBD(1) 로 만든 params 에
+//!   `with_error_dist` 로 얹는다 — **재검증** (`2·B < q_i, P`, fresh 복호 조건) 이 `Ok` 면 아래 파이프라인이
+//!   그대로 성립해야 한다.
 //! - `Ok` + N ≤ 64: keygen → relin / Galois keygen → encrypt → HomMul → relin → 회전 →
 //!   `try_next_level_params` / mod switch (최대 3 단계, 하위 level 에서 relin · 회전) → decrypt.
 //!   **noise budget ≥ 30 bit 이면 복호 결과가 평문 연산과 같아야 한다** (검증·연산 버그 탐지 — 아래 `MIN_BUDGET`).
@@ -26,7 +30,7 @@ use bfv::rns_bfv::{
     params::RnsBfvParams,
     relin::{keygen_relin, relinearize},
 };
-use bfv::{BfvParams, SecretDist};
+use bfv::{BfvParams, ErrorDist, ParamError, SecretDist};
 use libfuzzer_sys::fuzz_target;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -224,6 +228,7 @@ fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
     for _ in 0..3 {
         let Ok(np) = try_next_level_params(&pp) else { break };
         assert_eq!(np.special_prime(), p.special_prime());
+        assert_eq!(np.error_dist(), p.error_dist(), "lower level keeps the error distribution");
         c3l = mod_switch(&pp, &np, &c3l);
         crl = mod_switch(&pp, &np, &crl);
         ss = ss.at_level(&np).expect("next level of the same chain");
@@ -274,7 +279,50 @@ fuzz_target!(|data: &[u8]| {
     }
     let ctor = flags & 3;
     let mut k = (data[2] % 64) as usize + 1;
-    let eta = (data[3] % 40) as usize;
+    // 오차 분포 (flags bit 4–5). 0 = CBD(η) — 이전 인코딩과 같다. 그 밖엔 CBD(1) 로 만든 뒤 `with_error_dist`.
+    let dist_mode = (flags >> 4) & 3;
+    let eta = if dist_mode == 0 { (data[3] % 40) as usize } else { 1 };
+    let gaussian: Option<Result<ErrorDist, ParamError>> = match dist_mode {
+        0 => None,
+        1 => Some(Ok(ErrorDist::gaussian_he_standard())),
+        // σ = b/4 ∈ [0, 63.75] — b < 2 는 범위 밖 (Err 여야 한다).
+        2 => Some(ErrorDist::try_gaussian(data[3] as u32, 4)),
+        // tail bound = byte 21 — 대부분 [⌈6σ⌉, ⌈13.5σ⌉] 밖 (Err).
+        _ => Some(ErrorDist::try_gaussian_with_tail_bound(data[3] as u32, 4, data.get(21).copied().unwrap_or(0) as u64)),
+    };
+    if let Some(g) = &gaussian {
+        if dist_mode != 1 {
+            let sigma_ok = data[3] >= 2; // 1/2 ≤ b/4 (≤ 63.75 < 64)
+            assert!(g.is_ok() || dist_mode == 3 || !sigma_ok, "σ = {}/4 rejected", data[3]);
+            assert!(g.is_err() || sigma_ok, "σ = {}/4 accepted", data[3]);
+            if let Ok(d) = g {
+                // tail bound ∈ [⌈6σ⌉, ⌈13.5σ⌉], σ < 64 → ≤ 861.
+                let b = data[3] as u64;
+                assert!((6 * b).div_ceil(4) <= d.max_abs() && d.max_abs() <= (27 * b).div_ceil(8));
+            }
+        }
+        if let Ok(d) = g {
+            let _ = (d.sigma(), d.equivalent_cbd_eta(), d.meets_he_standard_sigma(), d.fresh_noise_bound(n));
+        }
+    }
+    // params 에 분포를 얹는다: Ok 면 getter 가 그 분포를 돌려주고 `2·max|e| < q` 가 모든 modulus 에서 성립.
+    let apply_rns = |p: RnsBfvParams| -> Result<RnsBfvParams, ParamError> {
+        let Some(g) = &gaussian else { return Ok(p) };
+        let d = g.clone()?;
+        let moduli: Vec<u64> = p.primes().iter().copied().chain([p.special_prime()]).collect();
+        let out = p.with_error_dist(d.clone())?;
+        assert_eq!(out.error_dist(), &d);
+        assert!(moduli.iter().all(|&q| 2 * d.max_abs() < q), "tail bound {} vs moduli {moduli:?}", d.max_abs());
+        Ok(out)
+    };
+    let apply_single = |p: BfvParams| -> Result<BfvParams, ParamError> {
+        let Some(g) = &gaussian else { return Ok(p) };
+        let d = g.clone()?;
+        let q = p.q();
+        let out = p.with_error_dist(d.clone())?;
+        assert!(out.error_dist() == &d && 2 * d.max_abs() < q);
+        Ok(out)
+    };
     let t_raw = u64_at(data, 4);
     let t = if flags & 4 != 0 { t_raw % (1 << 62) } else { t_raw % (1 << 20) };
     let secret = if flags & 8 != 0 {
@@ -309,6 +357,9 @@ fuzz_target!(|data: &[u8]| {
     let single = BfvParams::try_new_auto_psi(n, primes[0], t, secret, eta);
     if let Ok(p) = &single {
         let _ = BfvParams::try_new(n, p.q(), t, special, secret, eta); // 임의 ψ — Ok / Err 무엇이든
+    }
+    let single = single.and_then(apply_single);
+    if let Ok(p) = &single {
         if n <= PIPELINE_MAX_N {
             single_pipeline(p, data);
         }
@@ -335,7 +386,7 @@ fuzz_target!(|data: &[u8]| {
             auto
         }
     };
-    let Ok(p) = rns else { return };
+    let Ok(p) = rns.and_then(apply_rns) else { return };
     assert!(in_range, "accepted N = {n} outside the supported range");
     // 보안 판정은 key-switching modulus 기준 (BFV-1).
     let bits = |q: u64| 64 - q.leading_zeros();

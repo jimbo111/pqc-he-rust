@@ -10,7 +10,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use lattice_math::ntt::{ntt_forward, ntt_inverse};
-use lattice_math::sampler::{sample_cbd_poly, sample_uniform_poly};
+use lattice_math::sampler::{sample_uniform_poly, signed_to_mod};
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
@@ -124,7 +124,11 @@ pub fn try_keygen_relin<R: RngCore + CryptoRng>(
     for i in 0..k {
         let mut a_ntt = sample_uniform_poly(rng, n, params.q());
         // e_i 노출 시 rk_i 에서 T^i·s² − a_i·s 를 얻음 → zeroize (REVIEW R-07).
-        let mut e_ntt = Zeroizing::new(sample_cbd_poly(rng, n, params.cbd_eta(), params.q()));
+        // params 의 오차 분포 (CBD / Gaussian) 로 signed 표본 → branchless mod q (CBD 는 이전 `sample_cbd_poly` 와
+        // 같은 RNG 소비 · 같은 값).
+        let e_signed = params.error_dist().sample_signed(rng, n);
+        let mut e_ntt: Zeroizing<Vec<u64>> =
+            Zeroizing::new(e_signed.iter().map(|&x| signed_to_mod(x, params.q())).collect());
         ntt_forward(&mut a_ntt, params.ntt_tables());
         ntt_forward(&mut e_ntt, params.ntt_tables());
 

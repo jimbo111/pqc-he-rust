@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use lattice_math::mod_arith::ct_mask;
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::rns::RnsBasis;
-use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
+use lattice_math::sampler::{sample_uniform_poly, signed_to_mod};
 use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -187,8 +187,8 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (Rn
     // 2. a ← uniform R_Q, per-prime (계수 도메인 — NTT 는 kernel 이).
     let a_coeff: Vec<Vec<u64>> = basis.primes().iter().map(|&q| sample_uniform_poly(rng, n, q)).collect();
 
-    // 3. e ← CBD error. e 노출 = s 노출 (b = −a·s + e) → drop 시 zeroize (REVIEW R-07).
-    let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
+    // 3. e ← params 의 오차 분포 (CBD / Gaussian). e 노출 = s 노출 (b = −a·s + e) → `Zeroizing` (REVIEW R-07).
+    let e_signed = params.error_dist.sample_signed(rng, n);
 
     // 4. b = -(a*s) + e — prime 별 kernel (single-prime 판은 이 함수를 k = 1 로 부른다).
     let mut b_rows = Vec::with_capacity(k);
@@ -250,7 +250,7 @@ mod tests {
             let v = t.residues[0][j];
             // Centered: |v| ≤ η, so v ∈ [0, η] ∪ [q-η, q-1]
             let abs = if v > q0 / 2 { q0 - v } else { v };
-            assert!(abs <= params.cbd_eta as u64, "noise too big: {}", abs);
+            assert!(abs <= params.error_dist.max_abs(), "noise too big: {}", abs);
         }
     }
 }

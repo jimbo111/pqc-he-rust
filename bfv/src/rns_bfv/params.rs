@@ -8,6 +8,7 @@ use lattice_math::rns::RnsBasis;
 
 use super::hps::HpsContext;
 use crate::error::ParamError;
+use crate::error_dist::ErrorDist;
 use crate::secret::SecretDist;
 
 extern crate alloc;
@@ -48,8 +49,9 @@ pub struct RnsBfvParams {
     pub(crate) delta_rns: Vec<u64>,
     /// 장기 secret `s` 의 분포 (기본 uniform ternary — 결정 B11). ephemeral `u` 는 항상 uniform (BFV-6).
     pub(crate) secret_dist: SecretDist,
-    /// CBD η for error sampler.
-    pub(crate) cbd_eta: usize,
+    /// 오차 분포 (기본 CBD(η) — 생성자의 `eta`; [`Self::with_error_dist`] 로 Gaussian). 키 · 암호문 · key-switching
+    /// key 의 모든 오차 표본이 이것을 쓴다.
+    pub(crate) error_dist: ErrorDist,
     /// HPS 곱셈 / RNS-native decrypt 사전계산 (보조 basis P 포함).
     pub(crate) hps: Arc<HpsContext>,
     /// key-switching modulus — 생성자만 정할 수 있다 (검증 우회 방지로 비공개, [`Self::special_prime`]).
@@ -70,7 +72,7 @@ struct KeySwitchModulus {
 
 impl RnsBfvParams {
     /// 검증 후 생성 — 실패하면 [`ParamError`] (결정 A3). 소수성, 중복, `2N | q_i − 1`, ψ_i primitive,
-    /// 소수 개수, gcd(t, q_i) = 1, Δ ≥ 2, 2η < min q_i, fresh 복호 조건 `2·(t·B + (t − 1)²) < Q`
+    /// 소수 개수, gcd(t, q_i) = 1, Δ ≥ 2, 2η < min q_i (오차 = CBD(η); Gaussian 은 [`Self::with_error_dist`]), fresh 복호 조건 `2·(t·B + (t − 1)²) < Q`
     /// ([`crate::error::fresh_noise_bound`]) 를 미리 검사. special prime 은 자동 (타입 doc).
     pub fn try_new(
         n: usize,
@@ -80,9 +82,9 @@ impl RnsBfvParams {
         secret_dist: SecretDist,
         eta: usize,
     ) -> Result<Self, ParamError> {
-        crate::error::validate(n, &primes, Some(&psis), t, secret_dist, eta)?;
+        crate::error::validate(n, &primes, Some(&psis), t, secret_dist, &ErrorDist::cbd(eta))?;
         let special = crate::error::choose_special_prime(n, &primes);
-        Ok(Self::build(n, primes, psis, t, secret_dist, eta, Some(special), None))
+        Ok(Self::build(n, primes, psis, t, secret_dist, ErrorDist::cbd(eta), Some(special), None))
     }
 
     /// [`Self::try_new`] + ψ_i 자동 탐색 (각 소수의 최소 primitive root).
@@ -93,9 +95,9 @@ impl RnsBfvParams {
         secret_dist: SecretDist,
         eta: usize,
     ) -> Result<Self, ParamError> {
-        let psis = crate::error::validate(n, &primes, None, t, secret_dist, eta)?;
+        let psis = crate::error::validate(n, &primes, None, t, secret_dist, &ErrorDist::cbd(eta))?;
         let special = crate::error::choose_special_prime(n, &primes);
-        Ok(Self::build(n, primes, psis, t, secret_dist, eta, Some(special), None))
+        Ok(Self::build(n, primes, psis, t, secret_dist, ErrorDist::cbd(eta), Some(special), None))
     }
 
     /// data prime 과 key-switching special prime 을 따로 지정 (ψ 자동). `special_prime` 은 소수,
@@ -111,9 +113,9 @@ impl RnsBfvParams {
         secret_dist: SecretDist,
         eta: usize,
     ) -> Result<Self, ParamError> {
-        let psis = crate::error::validate(n, &data_primes, None, t, secret_dist, eta)?;
-        crate::error::validate_special_prime(n, &data_primes, special_prime, eta)?;
-        Ok(Self::build(n, data_primes, psis, t, secret_dist, eta, Some(special_prime), None))
+        let psis = crate::error::validate(n, &data_primes, None, t, secret_dist, &ErrorDist::cbd(eta))?;
+        crate::error::validate_special_prime(n, &data_primes, special_prime, &ErrorDist::cbd(eta))?;
+        Ok(Self::build(n, data_primes, psis, t, secret_dist, ErrorDist::cbd(eta), Some(special_prime), None))
     }
 
     /// [`Self::try_with_special_prime`] 가 `Err` 면 panic.
@@ -166,8 +168,9 @@ impl RnsBfvParams {
     pub(crate) fn try_lower_level(&self, k: usize) -> Result<Self, ParamError> {
         let primes = self.basis.primes()[..k].to_vec();
         let psis = self.psis[..k].to_vec();
-        crate::error::validate(self.n, &primes, Some(&psis), self.t, self.secret_dist, self.cbd_eta)?;
-        Ok(Self::build(self.n, primes, psis, self.t, self.secret_dist, self.cbd_eta, Some(self.special_prime()), Some(self)))
+        crate::error::validate(self.n, &primes, Some(&psis), self.t, self.secret_dist, &self.error_dist)?;
+        let error_dist = self.error_dist.clone(); // 하위 level 도 같은 오차 분포
+        Ok(Self::build(self.n, primes, psis, self.t, self.secret_dist, error_dist, Some(self.special_prime()), Some(self)))
     }
 
     /// single-prime BFV ([`crate::BfvParams`]) 가 감싸는 **k = 1 view** — data prime 하나, key-switching modulus
@@ -185,8 +188,9 @@ impl RnsBfvParams {
         secret_dist: SecretDist,
         eta: usize,
     ) -> Result<Self, ParamError> {
-        let psis = crate::error::validate(n, &[q], psi.as_ref().map(core::slice::from_ref), t, secret_dist, eta)?;
-        Ok(Self::build(n, alloc::vec![q], psis, t, secret_dist, eta, None, None))
+        let error_dist = ErrorDist::cbd(eta);
+        let psis = crate::error::validate(n, &[q], psi.as_ref().map(core::slice::from_ref), t, secret_dist, &error_dist)?;
+        Ok(Self::build(n, alloc::vec![q], psis, t, secret_dist, error_dist, None, None))
     }
 
     /// `parent` = 같은 체인의 상위 level (소수 · ψ 가 그 prefix) — table 을 공유한다.
@@ -198,7 +202,7 @@ impl RnsBfvParams {
         psis: Vec<u64>,
         t: u64,
         secret_dist: SecretDist,
-        eta: usize,
+        error_dist: ErrorDist,
         special_prime: Option<u64>,
         parent: Option<&Self>,
     ) -> Self {
@@ -227,7 +231,7 @@ impl RnsBfvParams {
             .map(|(m, &t_i)| m.neg(m.mul(r % m.q(), m.inv(t_i))))
             .collect();
 
-        Self { n, basis, ntt_all, psis, t, delta_rns, secret_dist, cbd_eta: eta, hps, key_switch }
+        Self { n, basis, ntt_all, psis, t, delta_rns, secret_dist, error_dist, hps, key_switch }
     }
 
     /// Auto-search primitive 2n-th roots per prime — [`Self::try_new_auto_psi`] 가 `Err` 면 panic.
@@ -286,9 +290,16 @@ impl RnsBfvParams {
         self.secret_dist
     }
 
-    /// CBD η (error 분산 η/2).
+    /// CBD η (error 분산 η/2). 오차 분포가 Gaussian ([`Self::with_error_dist`]) 이면 **분산이 그 이상인 가장 작은
+    /// CBD 의 η = `⌈2σ²⌉`** (σ = 3.19 → 21) 를 돌려준다 ([`ErrorDist::equivalent_cbd_eta`]) — noise 어림용.
+    /// 실제 분포 · 최악값은 [`Self::error_dist`].
     pub fn cbd_eta(&self) -> usize {
-        self.cbd_eta
+        self.error_dist.equivalent_cbd_eta()
+    }
+
+    /// 오차 분포 — keygen `e`, 암호화 `e1` / `e2`, key-switching key 의 오차가 모두 이것으로 뽑힌다.
+    pub fn error_dist(&self) -> &ErrorDist {
+        &self.error_dist
     }
 
     /// HPS 곱셈 / decrypt 사전계산 (저수준 — [`HpsContext`] doc).
@@ -301,6 +312,23 @@ impl RnsBfvParams {
     pub fn with_secret_dist(mut self, secret_dist: SecretDist) -> Result<Self, ParamError> {
         crate::error::validate_secret_dist(self.n, secret_dist)?;
         self.secret_dist = secret_dist;
+        Ok(self)
+    }
+
+    /// 오차 분포만 바꾼 사본 — **다시 검증한다**: `2·max|e| < q_i` (모든 data prime 과 special prime; CBD 는
+    /// η ∈ [1, 32]), fresh 복호 조건 `2·(t·B + (t − 1)²) < Q` 를 새 분포의 `B`
+    /// ([`ErrorDist::fresh_noise_bound`]) 로. table 은 공유. 실패하면 [`ParamError::EtaOutOfRange`] /
+    /// [`ParamError::ErrorBoundTooLarge`] / [`ParamError::PlaintextModulusTooLarge`].
+    ///
+    /// 이미 만든 키 · 암호문은 그대로 쓸 수 있다 (분포는 **새로 뽑는** 오차에만 영향) — 다만 `security_level()`
+    /// 은 새 분포 기준이므로, 좁은 분포로 만든 키가 공개돼 있으면 실제 보안은 그 키의 분포가 정한다.
+    /// 하위 level (`next_level_params`) 은 이 분포를 이어받는다.
+    pub fn with_error_dist(mut self, error_dist: ErrorDist) -> Result<Self, ParamError> {
+        crate::error::validate(self.n, self.basis.primes(), Some(&self.psis), self.t, self.secret_dist, &error_dist)?;
+        if let Some(ks) = &self.key_switch {
+            error_dist.validate(ks.prime)?;
+        }
+        self.error_dist = error_dist;
         Ok(self)
     }
 
@@ -323,7 +351,7 @@ impl RnsBfvParams {
     /// 하위 level (`next_level_params`) 도 같은 P 를 유지하므로 `bits(Q') + bits(P)` 로 판정한다 — 단, 상위
     /// level 에서 만든 키가 공개돼 있으면 실제 보안은 그 상위 level 의 값이다.
     pub fn security_level(&self) -> Option<u32> {
-        crate::security::he_standard_level(self.n, self.total_modulus_bits(), self.secret_dist, self.cbd_eta)
+        crate::security::he_standard_level_for(self.n, self.total_modulus_bits(), self.secret_dist, &self.error_dist)
     }
 
     /// k = number of RNS primes.

@@ -31,7 +31,7 @@ use alloc::vec::Vec;
 use lattice_math::mod_arith::ct_mask;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::rns_poly::RnsPoly;
-use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly};
+use lattice_math::sampler::sample_uniform_poly;
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
@@ -215,7 +215,7 @@ pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
     let keys = (0..k)
         .map(|i| {
             // e_i 노출 = s 노출 → zeroize (REVIEW R-07).
-            let e = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
+            let e = params.error_dist.sample_signed(rng, n);
             let mut b = Vec::with_capacity(k + 1);
             let mut a = Vec::with_capacity(k + 1);
             for (l, tab) in qp.tables.iter().enumerate() {

@@ -31,6 +31,7 @@ use lattice_math::mod_arith::Modulus;
 use lattice_math::primes::{find_primitive_2n_root, is_prime_u64};
 use lattice_math::rns::BaseConverter;
 
+use crate::error_dist::ErrorDist;
 use crate::rns_bfv::hps::HpsContext;
 use crate::secret::SecretDist;
 
@@ -221,6 +222,17 @@ pub enum ParamError {
     /// key-switching special prime P 가 소수가 아니거나, 범위 `[3, 2^62)` 밖이거나, `2N ∤ P − 1` 이거나,
     /// data prime 과 겹침 (RNS BFV 전용).
     BadSpecialPrime(u64),
+    /// Gaussian 오차 분포의 σ 또는 tail bound 가 범위 밖 (`σ ∈ [1/2, 64]`, `⌈6σ⌉ ≤ B ≤ ⌈13.5σ⌉`) —
+    /// [`crate::ErrorDist::try_gaussian`] / [`crate::ErrorDist::try_gaussian_with_tail_bound`].
+    Gaussian(lattice_math::sampler::CdtError),
+    /// Gaussian 오차의 tail bound `B` 가 modulus 에 비해 너무 큼: `2·B ≥ min q_i` (special prime 포함) —
+    /// signed 오차의 mod q 표현이 겹친다. CBD 의 [`ParamError::EtaOutOfRange`] 에 대응.
+    ErrorBoundTooLarge {
+        /// 오차 절댓값 상한 (tail bound).
+        max_abs: u64,
+        /// 가장 작은 modulus.
+        min_q: u64,
+    },
 }
 
 impl fmt::Display for ParamError {
@@ -262,11 +274,21 @@ impl fmt::Display for ParamError {
                 f,
                 "special prime P = {p} must be a prime in [3, 2^62) with 2N | P − 1 that is not a data prime"
             ),
+            ParamError::Gaussian(e) => write!(f, "Gaussian error distribution: {e}"),
+            ParamError::ErrorBoundTooLarge { max_abs, min_q } => {
+                write!(f, "error tail bound {max_abs} too large for smallest modulus {min_q} (need 2·B < q)")
+            }
         }
     }
 }
 
 impl core::error::Error for ParamError {}
+
+impl From<lattice_math::sampler::CdtError> for ParamError {
+    fn from(e: lattice_math::sampler::CdtError) -> Self {
+        ParamError::Gaussian(e)
+    }
+}
 
 fn gcd(mut a: u64, mut b: u64) -> u64 {
     while b != 0 {
@@ -291,11 +313,15 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 /// `r, m ≤ t − 1` 이므로 **`2·(t·B + (t − 1)²) < Q`** 이면 충분하다. `r·m` 항은 잡음과 달리 결정적 (평문이
 /// 고른다) 이라, `t² > Q/2` 이면 잡음이 0 이어도 틀린다 — `Δ ≥ 2` 검사만으로는 못 막던 경우 (fuzz: t ≈ 2^61.5,
 /// Q ≈ 2^89). 이 조건은 fresh 암호문 기준의 **하한**이다: 곱셈 depth 는 `invariant_noise_budget` 로 따로 잴 것.
+///
+/// # 다른 오차 분포
+///
+/// 이 함수는 CBD(η) 판이다. 일반형은 [`ErrorDist::fresh_noise_bound`]: 오차의 절댓값 상한 `A`
+/// ([`ErrorDist::max_abs`]) 와 분산 상한 `var` ([`ErrorDist::variance_bound`]) 로
+/// `B = min(A·(2N + 1), 8·(⌊√(var·(4N + 3)/3)⌋ + 1))` — CBD 는 `A = η`, `var = η/2` 라 위 식과 같고,
+/// Gaussian 은 `A` = tail bound, `var = σ²`. 파라미터 검증은 params 의 분포로 일반형을 쓴다.
 pub fn fresh_noise_bound(n: usize, eta: usize) -> u64 {
-    let (n, eta) = (n as u64, eta as u64);
-    let worst = eta * (2 * n + 1);
-    let tail = 8 * ((eta * (4 * n + 3) / 6).isqrt() + 1);
-    worst.min(tail)
+    ErrorDist::cbd(eta).fresh_noise_bound(n)
 }
 
 /// secret 분포 검증 — `validate` 와 `with_secret_dist` 가 공유. 다른 파라미터 조건 (Δ, fresh 복호 조건, η) 은
@@ -318,7 +344,7 @@ pub(crate) fn validate(
     psis: Option<&[u64]>,
     t: u64,
     secret: SecretDist,
-    eta: usize,
+    error: &ErrorDist,
 ) -> Result<Vec<u64>, ParamError> {
     if n < 2 || !n.is_power_of_two() {
         return Err(ParamError::DegreeNotPowerOfTwo(n));
@@ -359,13 +385,13 @@ pub(crate) fn validate(
         return Err(ParamError::PrimeCount(primes.len()));
     }
     let min_q = *primes.iter().min().expect("non-empty");
-    if !(1..=32).contains(&eta) || 2 * (eta as u64) >= min_q {
-        return Err(ParamError::EtaOutOfRange { eta, min_q });
-    }
+    // 오차 분포: CBD 는 η ∈ [1, 32] 과 2η < min q_i, Gaussian 은 2·(tail bound) < min q_i.
+    error.validate(min_q)?;
     validate_secret_dist(n, secret)?;
     // fresh 암호문 복호 조건 `2·(t·B + (t − 1)²) < Q` ([`fresh_noise_bound`]). 좌변 < 2^127 (t < 2^62, B < 2^24)
     // 이므로 Q 가 u128 을 넘으면 자명. η 검사 뒤에 둔다 (B 가 η 에 의존 — η 오류가 먼저 보고되도록).
-    let b = fresh_noise_bound(n, eta) as u128;
+    // B 는 params 의 오차 분포 기준 (Gaussian: tail bound ≤ 864, σ ≤ 64 → 여전히 B < 2^24).
+    let b = error.fresh_noise_bound(n) as u128;
     let need = 2 * (t as u128 * b + (t as u128 - 1) * (t as u128 - 1));
     if product.is_some_and(|q| need >= q) {
         return Err(ParamError::PlaintextModulusTooLarge { t });
@@ -394,11 +420,11 @@ pub(crate) fn choose_special_prime(n: usize, q_primes: &[u64]) -> u64 {
 }
 
 /// special prime P 검증 (data prime 은 [`validate`] 를 이미 통과). P 는 소수, `[3, 2^62)`, `2N | P − 1`,
-/// data prime 과 다름, `2η < P` (signed 오차의 mod P 표현).
+/// data prime 과 다름, `2·max|e| < P` (signed 오차의 mod P 표현 — CBD 는 `2η < P`, Gaussian 은 tail bound).
 ///
 /// `q_i < P` 는 **요구하지 않는다** — ModDown `round(x / P)` 은 서로 소인 임의의 P 에서 정확하다. P 가 작으면
 /// key-switch 잡음 `Σ d_i·e_i / P` (`d_i < q_i`) 가 그만큼 커질 뿐이다 (`dir/noise-notes.md` §3.5).
-pub(crate) fn validate_special_prime(n: usize, primes: &[u64], p: u64, eta: usize) -> Result<(), ParamError> {
+pub(crate) fn validate_special_prime(n: usize, primes: &[u64], p: u64, error: &ErrorDist) -> Result<(), ParamError> {
     if !(3..Modulus::MAX_Q).contains(&p)
         || !is_prime_u64(p)
         || (p - 1) % (2 * n as u64) != 0
@@ -406,8 +432,5 @@ pub(crate) fn validate_special_prime(n: usize, primes: &[u64], p: u64, eta: usiz
     {
         return Err(ParamError::BadSpecialPrime(p));
     }
-    if 2 * (eta as u64) >= p {
-        return Err(ParamError::EtaOutOfRange { eta, min_q: p });
-    }
-    Ok(())
+    error.validate(p)
 }

@@ -23,7 +23,10 @@
 //!   branchless 보정) 은 secret 값에 따라 분기·나눗셈하지 않는다. 예외: opt-in `SecretDist::SparseTernary`
 //!   (Fisher-Yates), 공개값 전용 `pow`/`inv`. 컴파일러 수준 CT 보장은 아니다.
 //! - 보안 수준: [`params::BfvParams::security_level`] / [`rns_bfv::RnsBfvParams::security_level`] —
-//!   HE Standard ternary 표, uniform secret + CBD η ≥ 21 일 때만 값을 낸다. preset (`toy_*`) 은 `None`.
+//!   HE Standard ternary 표, uniform secret + 오차 σ ≥ 3.19 (CBD η ≥ 21, 또는 Gaussian σ ≥ 3.19) 일 때만 값을
+//!   낸다. preset (`toy_*`) 은 `None`.
+//! - 오차 분포: 기본 CBD(η), 선택으로 CDT discrete Gaussian `D_{Z,σ}` ([`ErrorDist`],
+//!   `with_error_dist`) — 둘 다 constant-time sampler.
 //!   RNS 변종은 **key-switching special prime 까지 포함한 `Q·P`** 로 판정한다 (relin / Galois key 가 그 modulus
 //!   위의 RLWE 표본) — SEAL 과 같은 구조는 [`rns_bfv::RnsBfvParams::from_coeff_modulus`].
 //!
@@ -126,6 +129,7 @@
 extern crate alloc;
 
 pub mod error;
+pub mod error_dist;
 mod kernel;
 pub mod params;
 pub mod secret;
@@ -143,6 +147,7 @@ pub mod rns_bfv;
 
 pub use ciphertext::Ciphertext;
 pub use error::{Error, ParamError};
+pub use error_dist::ErrorDist;
 pub use keygen::{keygen, PublicKey, SecretKey};
 pub use params::BfvParams;
 pub use secret::SecretDist;

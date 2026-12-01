@@ -1,8 +1,6 @@
 //! Multi-prime BFV encrypt.
 
-use lattice_math::sampler::sample_cbd_signed;
 use rand_core::{CryptoRng, RngCore};
-use zeroize::Zeroizing;
 
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsPublicKey;
@@ -64,12 +62,12 @@ pub(crate) fn encrypt_rows<R: RngCore + CryptoRng>(
     let n = params.n;
     let k = params.k();
 
-    // u ← uniform ternary, e1, e2 ← CBD — signed 로 한 번 뽑아 각 prime 으로 branchless 매핑.
+    // u ← uniform ternary, e1, e2 ← params 의 오차 분포 (CBD / Gaussian) — signed 로 한 번 뽑아 각 prime 으로 branchless 매핑.
     // ephemeral secret (u 노출 → 이 암호문 복호화 가능) → drop 시 zeroize (REVIEW R-07).
     // u 는 `params.secret_dist` (장기 secret s 전용) 와 무관하게 항상 uniform (BFV-6 — `crate::secret` doc).
     let u_signed = SecretDist::UniformTernary.sample_signed(rng, n);
-    let e1_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
-    let e2_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
+    let e1_signed = params.error_dist.sample_signed(rng, n);
+    let e2_signed = params.error_dist.sample_signed(rng, n);
 
     // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 (NTT) — prime 별 kernel (single-prime 판은 이 함수를 k = 1 로 부른다).
     let mut c0 = Vec::with_capacity(k);

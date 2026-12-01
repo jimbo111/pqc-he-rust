@@ -38,6 +38,10 @@ SEAL `Decryptor::invariant_noise_budget` 와 같은 정의 → SEAL cross-check 
 기호: N = 차수, h = ‖s‖₁ (uniform ternary 기본이면 ≈ 2N/3, `SparseTernary(h)` 면 h — 결정 B11), η = CBD 파라미터
 (오차 계수 ∈ [−η, η]), w = relin 분해 base 의 비트 수, k = ⌈log₂q / w⌉ (digit 수).
 
+오차 분포가 Gaussian (`ErrorDist::Gaussian`, §3.6) 이면 아래 식의 **η 자리에 최악값은 tail bound `B`
+(`error_dist().max_abs()`, σ = 3.19 → 44), 전형값은 `2σ²`** (분산 σ² = CBD 의 η/2) 를 넣는다. `cbd_eta()` 는
+Gaussian params 에서 `⌈2σ²⌉` 를 돌려준다 (σ = 3.19 → 21) — 전형값 식은 그대로 쓸 수 있다.
+
 | 연산 | noise | budget 소모 (비트) |
 |---|---|---|
 | **Fresh** (public-key enc) | `v = −e·u + e₁ + e₂·s` → `‖v‖∞ ≤ η·(h_u + h + 1)` (s 는 weight h, **u 는 항상 uniform — h_u ≈ 2N/3**, 2026-12-01 BFV-6) | budget ≈ `log₂q − log₂(t·η·(2h+1)) − 1` (최악) — 전형은 ~5 비트 더 좋음 |
@@ -189,13 +193,54 @@ key-switch 잡음과 P (n = 1024, t = 2, `ct·ct` 직후 relin 의 budget 소모
 `BFVDefault` 가 그렇다). fresh 암호문의 회전은 SEAL 구조 (P ≈ q_i) 에서 ≈ 3 bit (SEAL 과 동일), 곱셈 뒤의
 relin 은 0 bit.
 
+### 3.6 오차 분포 — CBD(21) vs CDT Gaussian σ = 3.19 (2026-12-01, gap #3 / 결정 B5)
+
+`RnsBfvParams::with_error_dist` / `BfvParams::with_error_dist` 로 오차 분포를 고른다 (`bfv::ErrorDist`). 기본은
+CBD(η) 그대로 (기존 생성자 · 고정 seed 출력 불변). `ErrorDist::gaussian_he_standard()` 는 HE Standard 의 분포
+`D_{Z, 3.19}` (128-bit CDT, tail bound 44, constant-time). keygen `e`, 암호화 `e1` / `e2`, key-switching key (relin ·
+Galois · single-prime relin) 의 오차가 모두 이 분포에서 나온다.
+
+| | CBD(21) | Gaussian σ = 3.19 | Gaussian σ = 8 |
+|---|---:|---:|---:|
+| 분산 | 10.5 | 10.18 (실측 10.10, 표본 8 만) | 64 |
+| 최악값 `max\|e\|` | 21 | 44 (6σ clip 이면 20) | 108 |
+| `fresh_noise_bound(4096)` (검증용 `B`) | 1920 | 1888 | 4736 |
+| `security_level()` (SEAL n = 4096 구조) | 128 | 128 | 128 (σ < 3.19 는 `None`) |
+| sample 비용 (n = 4096) | ≈ 0.08 ms | ≈ 0.30 ms | 표 108 entry — 더 느림 |
+
+**noise budget** — SEAL `BFVDefault(4096)` 구조 (data 72 bit, P 37 bit), t = 65537, seed 4 개
+(`bfv/tests/gaussian_error.rs` `gaussian_noise_budget_is_within_one_bit_of_cbd21_at_seal_n4096`):
+
+| 측정 | CBD(21) | Gaussian σ = 3.19 | Gaussian σ = 8 |
+|---|---:|---:|---:|
+| fresh, 임의 평문 | 39 | 39 | 39 |
+| HomMul + relin, 임의 평문 | 11–12 | 11–12 | 11–12 |
+| fresh, **0 평문** (순수 잡음) | 45 | 44–45 | 43 |
+| 회전 (0 평문) | 44–45 | 45 | 43 |
+| HomAdd (0 평문 2 개) | 44 | 44 | 43 |
+
+- σ = 3.19 와 CBD(21) (σ ≈ 3.24) 의 잡음 폭 차이는 `log₂(3.24/3.19) ≈ 0.02 bit` — 모든 단계에서 1 bit 안
+  (테스트가 고정). σ = 8 은 `log₂(8/3.19) ≈ 1.3 bit` 더 든다 (0 평문 fresh 45 → 43).
+- **임의 평문의 fresh budget (39) 은 오차 분포가 아니라 `(Q mod t)·m` 항이 정한다** (§1: `t·m̃ ≡ t·v − (Q mod t)·m`,
+  둘째 항 ≈ t² = 2^32 → 72 − 32 − 1). 0 평문이면 45. SEAL 4.3.2 자신의 암호문은 같은 임의 평문에서 49 다 — SEAL 은
+  key level (Q·P) 에서 암호화한 뒤 mod switch 하고 `round(Q·m/t)` 로 scale 해서 이 항이 없다. 암호문은 서로 복호되고
+  (시나리오 1 · 8), 같은 암호문의 budget 은 SEAL 계산과 일치한다. 큰 t 에서 fresh budget 을 SEAL 수준으로 올리려면
+  암호화의 scaling 을 바꿔야 한다 (별도 작업 — 오차 분포와 무관).
+- SEAL cross-check 시나리오 8: Gaussian params 의 키 · 암호문 · relin key 를 SEAL 이 복호 (fresh 39 / 39,
+  mul + relin 11 / 11 — SEAL 계산 / 우리 계산). SEAL 기본 빌드의 오차는 CBD(21) 이라 분포는 다르지만 복호는
+  분포에 의존하지 않는다.
+- 검증 (`with_error_dist`): `2·max|e| < q_i` (special prime 포함) — 아니면 `ParamError::ErrorBoundTooLarge`;
+  fresh 복호 조건은 새 분포의 `B` 로 다시 본다 (§4 의 1).
+
 ## 4. 파라미터 고르는 순서 (현재 코드 기준)
 
 1. 필요한 곱셈 depth d 와 평문 modulus t 를 정한다 (batching 이면 t 소수, t ≡ 1 mod 2N).
    **t² 은 Q 보다 충분히 작아야 한다**: 복호 조건은 `|t·v − (Q mod t)·m| < Q/2` 이고 둘째 항이 t² 까지 커진다.
    파라미터 검증이 이 조건을 본다 (2026-12-01, `ParamError::PlaintextModulusTooLarge`):
    **`2·(t·B + (t − 1)²) < Q`**, `B = min(η·(2N + 1), 8·(⌊√(η·(4N + 3)/6)⌋ + 1))` = fresh 잡음 `v = e·u + e1 + e2·s`
-   의 상한 (`bfv::error::fresh_noise_bound` — 최악값 또는 8σ, 계수당 초과 확률 < 2^−49). 이전엔 `Δ = ⌊Q/t⌋ ≥ 2` 만
+   의 상한 (`bfv::error::fresh_noise_bound` — 최악값 또는 8σ, 계수당 초과 확률 < 2^−49; 일반형은
+   `ErrorDist::fresh_noise_bound`: `B = min(A·(2N + 1), 8·(⌊√(var·(4N + 3)/3)⌋ + 1))`, CBD 는 `A = η, var = η/2`,
+   Gaussian 은 `A` = tail bound, `var = σ²` — §3.6). 이전엔 `Δ = ⌊Q/t⌋ ≥ 2` 만
    봐서 `t ≈ 2^61.5, Q ≈ 2^89` 같은 조합이 생성되고 fresh 암호문부터 복호가 틀렸다 (fuzz 로 확인 — budget 0).
    하위 level (`try_next_level_params`) 도 같은 조건으로 거부된다. fresh 기준의 **하한**일 뿐 — depth 는 2 번 이하로.
 2. §2 식으로 필요한 log q 를 어림 → 보안 표 (HE Standard, 결정 B11 이후 `security_level()`) 로 최소 N 결정.
