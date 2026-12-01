@@ -222,6 +222,18 @@ fn to_u64_be(bytes: &[u8]) -> u64 {
     u64::from_be_bytes(buf)
 }
 
+/// 직렬화된 SK (`SK.seed ‖ SK.prf ‖ PK.seed ‖ PK.root`, 4N bytes) 를 네 조각으로 나눈다 — 이 모듈의 positional
+/// 함수에 넘길 순서 그대로 `(sk_seed, sk_prf, pk_seed, pk_root)`. 길이가 `P::SK_BYTES` 가 아니면 `None`.
+///
+/// 조각은 여전히 같은 타입 `&[u8]` 이다 (모듈 doc 3 번) — 응용 코드는 [`crate::keys::SigningKey::from_bytes`].
+pub fn split_sk<P: SlhParam>(sk: &[u8]) -> Option<(&[u8], &[u8], &[u8], &[u8])> {
+    if sk.len() != P::SK_BYTES {
+        return None;
+    }
+    let n = P::N;
+    Some((&sk[..n], &sk[n..2 * n], &sk[2 * n..3 * n], &sk[3 * n..]))
+}
+
 /// PK byte-exact 비교 (constant-time).
 #[must_use = "a discarded comparison result means the keys were never compared"]
 pub fn pk_eq(a: &[u8], b: &[u8]) -> bool {

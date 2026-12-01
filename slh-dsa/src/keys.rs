@@ -34,7 +34,7 @@ use rand_core::{CryptoRng, RngCore};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::hazmat::{external_message, slh_keygen_internal, slh_sign_internal, slh_verify_internal};
+use crate::hazmat::{external_message, slh_keygen_internal, slh_sign_internal, slh_verify_internal, split_sk};
 use crate::params::SlhParam;
 
 /// 타입 API 의 오류.
@@ -132,8 +132,7 @@ impl<P: SlhParam> SigningKey<P> {
     }
 
     fn parts(&self) -> (&[u8], &[u8], &[u8], &[u8]) {
-        let n = P::N;
-        (&self.bytes[..n], &self.bytes[n..2 * n], &self.bytes[2 * n..3 * n], &self.bytes[3 * n..])
+        split_sk::<P>(&self.bytes).expect("SigningKey always holds SK_BYTES bytes")
     }
 
     /// **Hedged** 서명 (기본) — `opt_rand` 를 매번 RNG 에서 새로 뽑는다. verify-before-release.

@@ -19,8 +19,7 @@
 
 use std::ffi::{c_char, c_int, CString};
 
-use slh_dsa::hazmat::{slh_keygen_internal, slh_sign, slh_verify};
-use slh_dsa::hash::{sha2::Sha2Hash, shake::ShakeHash};
+use slh_dsa::hazmat::{slh_keygen_internal, slh_sign, slh_verify, split_sk};
 use slh_dsa::params::*;
 
 // === Raw oqs.h FFI declarations ===
@@ -111,11 +110,7 @@ unsafe fn read_fields(sig: *const OqsSig) -> (usize, usize, usize) {
 
 // === Bidirectional test factored as generic function ===
 
-fn ours_to_liboqs<H, P>(alg: &str)
-where
-    H: slh_dsa::hash::HashFns,
-    P: SlhParam,
-{
+fn ours_to_liboqs<P: SlhParam>(alg: &str) {
     let oqs = OqsSigHandle::new(alg);
     let (pk_len, _sk_len, sig_max_len) = unsafe { read_fields(oqs.inner()) };
     assert_eq!(pk_len, P::PK_BYTES, "{}: PK size mismatch", alg);
@@ -124,13 +119,13 @@ where
     let sk_seed = vec![0xAAu8; P::N];
     let sk_prf = vec![0xBBu8; P::N];
     let pk_seed = vec![0xCCu8; P::N];
-    let (sk, pk) = slh_keygen_internal::<H, P>(&sk_seed, &sk_prf, &pk_seed);
+    let (sk, pk) = slh_keygen_internal::<P::Hash, P>(&sk_seed, &sk_prf, &pk_seed);
     assert_eq!(pk.len(), pk_len);
-    let pk_root = &sk[3 * P::N..4 * P::N];
+    let (sk_seed, sk_prf, pk_seed, pk_root) = split_sk::<P>(&sk).expect("4N-byte SK");
 
     // Our sign (pure mode, empty ctx).
     let msg = b"liboqs interop pure ctx empty";
-    let sig = slh_sign::<H, P>(msg, b"", &sk[..P::N], &sk[P::N..2 * P::N], &sk[2 * P::N..3 * P::N], pk_root, None)
+    let sig = slh_sign::<P::Hash, P>(msg, b"", sk_seed, sk_prf, pk_seed, pk_root, None)
         .expect("our slh_sign returns Some");
     assert_eq!(sig.len(), P::sig_bytes());
     assert!(sig.len() <= sig_max_len);
@@ -153,11 +148,7 @@ where
     );
 }
 
-fn liboqs_to_ours<H, P>(alg: &str)
-where
-    H: slh_dsa::hash::HashFns,
-    P: SlhParam,
-{
+fn liboqs_to_ours<P: SlhParam>(alg: &str) {
     let oqs = OqsSigHandle::new(alg);
     let (pk_len, sk_len, sig_max_len) = unsafe { read_fields(oqs.inner()) };
 
@@ -188,7 +179,7 @@ where
     let pk_seed = &pk[..P::N];
     let pk_root = &pk[P::N..2 * P::N];
     assert!(
-        slh_verify::<H, P>(msg, b"", &sig, pk_seed, pk_root),
+        slh_verify::<P::Hash, P>(msg, b"", &sig, pk_seed, pk_root),
         "{}: our verifier rejected liboqs signature",
         alg
     );
@@ -199,36 +190,36 @@ where
 // ===========================================================================
 
 macro_rules! interop_pair {
-    ($mod_name:ident, $hash:ty, $param:ty, $alg:expr $(, #[$attr:meta])?) => {
+    ($mod_name:ident, $param:ty, $alg:expr $(, #[$attr:meta])?) => {
         mod $mod_name {
             use super::*;
 
             #[test]
             $(#[$attr])?
             fn ours_to_liboqs() {
-                super::ours_to_liboqs::<$hash, $param>($alg);
+                super::ours_to_liboqs::<$param>($alg);
             }
 
             #[test]
             $(#[$attr])?
             fn liboqs_to_ours() {
-                super::liboqs_to_ours::<$hash, $param>($alg);
+                super::liboqs_to_ours::<$param>($alg);
             }
         }
     };
 }
 
-interop_pair!(shake_128f, ShakeHash<16>, SlhDsaShake128f, "SLH_DSA_PURE_SHAKE_128F");
-interop_pair!(shake_192f, ShakeHash<24>, SlhDsaShake192f, "SLH_DSA_PURE_SHAKE_192F");
-interop_pair!(shake_256f, ShakeHash<32>, SlhDsaShake256f, "SLH_DSA_PURE_SHAKE_256F");
-interop_pair!(sha2_128f,  Sha2Hash<16>,  SlhDsaSha2_128f,  "SLH_DSA_PURE_SHA2_128F");
-interop_pair!(sha2_192f,  Sha2Hash<24>,  SlhDsaSha2_192f,  "SLH_DSA_PURE_SHA2_192F");
-interop_pair!(sha2_256f,  Sha2Hash<32>,  SlhDsaSha2_256f,  "SLH_DSA_PURE_SHA2_256F");
+interop_pair!(shake_128f, SlhDsaShake128f, "SLH_DSA_PURE_SHAKE_128F");
+interop_pair!(shake_192f, SlhDsaShake192f, "SLH_DSA_PURE_SHAKE_192F");
+interop_pair!(shake_256f, SlhDsaShake256f, "SLH_DSA_PURE_SHAKE_256F");
+interop_pair!(sha2_128f,   SlhDsaSha2_128f,  "SLH_DSA_PURE_SHA2_128F");
+interop_pair!(sha2_192f,  SlhDsaSha2_192f,  "SLH_DSA_PURE_SHA2_192F");
+interop_pair!(sha2_256f,  SlhDsaSha2_256f,  "SLH_DSA_PURE_SHA2_256F");
 
 // `s` 변종 (2026-11-10 추가 — 이전엔 외부 oracle 은 ACVP 뿐).
-interop_pair!(shake_128s, ShakeHash<16>, SlhDsaShake128s, "SLH_DSA_PURE_SHAKE_128S", #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(shake_192s, ShakeHash<24>, SlhDsaShake192s, "SLH_DSA_PURE_SHAKE_192S", #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(shake_256s, ShakeHash<32>, SlhDsaShake256s, "SLH_DSA_PURE_SHAKE_256S", #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(sha2_128s,  Sha2Hash<16>,  SlhDsaSha2_128s,  "SLH_DSA_PURE_SHA2_128S",  #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(sha2_192s,  Sha2Hash<24>,  SlhDsaSha2_192s,  "SLH_DSA_PURE_SHA2_192S",  #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(sha2_256s,  Sha2Hash<32>,  SlhDsaSha2_256s,  "SLH_DSA_PURE_SHA2_256S",  #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(shake_128s, SlhDsaShake128s, "SLH_DSA_PURE_SHAKE_128S", #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(shake_192s, SlhDsaShake192s, "SLH_DSA_PURE_SHAKE_192S", #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(shake_256s, SlhDsaShake256s, "SLH_DSA_PURE_SHAKE_256S", #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(sha2_128s,  SlhDsaSha2_128s,  "SLH_DSA_PURE_SHA2_128S",  #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(sha2_192s,  SlhDsaSha2_192s,  "SLH_DSA_PURE_SHA2_192S",  #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(sha2_256s,  SlhDsaSha2_256s,  "SLH_DSA_PURE_SHA2_256S",  #[cfg_attr(debug_assertions, ignore)]);
