@@ -94,36 +94,52 @@ fn apply_galois_coeffs<T: Copy>(src: &[T], g: u64, neg: impl Fn(T) -> T, zero: T
     out
 }
 
-/// 다항식 (NTT 도메인) 에 σ_g 적용 — INTT → 계수 permutation → NTT.
-fn apply_galois_poly(params: &RnsBfvParams, p: &RnsPoly, g: u64) -> RnsPoly {
-    let mut coeff = p.clone();
-    coeff.ntt_inverse_assign(&params.ntt_tables);
-    let residues = coeff
-        .residues
-        .iter()
-        .zip(&params.basis.moduli)
-        .map(|(r, m)| apply_galois_coeffs(r, g, |x| m.neg(x), 0u64))
-        .collect();
-    let mut out = RnsPoly { residues };
-    out.ntt_forward_assign(&params.ntt_tables);
-    out
+/// σ_g 의 **NTT 도메인** permutation 표 (PERF-4): `NTT(a(X^g))[i] = NTT(a)[perm[i]]`.
+///
+/// 이 crate 의 forward NTT ([`lattice_math::ntt::ntt_forward`], bit-reversed 출력) 는 index i 에 평가값
+/// `a(ψ^{2·br(i)+1})` 을 둔다. `a(X^g)` 를 같은 점에서 평가하면 `a(ψ^{g·(2·br(i)+1)})` — 지수
+/// `g·(2·br(i)+1) mod 2N` 은 다시 홀수 `2·e + 1` 이므로 원래 NTT 의 index `br(e)` 에 있는 값이다. 부호 처리도,
+/// modulus 도 필요 없고 (모든 prime 에 같은 표), 계수 도메인판 (INTT → 부호 있는 permutation → NTT) 과
+/// bit-exact — 테스트 `ntt_domain_permutation_matches_coefficient_domain`.
+fn galois_ntt_permutation(n: usize, g: u64) -> Vec<u32> {
+    debug_assert!(n.is_power_of_two() && (2..=crate::error::MAX_DEGREE).contains(&n) && g % 2 == 1);
+    let log_n = n.trailing_zeros();
+    let br = |x: u32| x.reverse_bits() >> (32 - log_n);
+    let mask = 2 * n as u64 - 1;
+    // 2N ≤ 2^18, g < 2N → 곱이 2^36 미만.
+    (0..n as u32).map(|i| br(((((2 * br(i) as u64 + 1) * g) & mask) >> 1) as u32)).collect()
+}
+
+/// 다항식 (NTT 도메인) 에 σ_g 적용 — slot permutation 만 (INTT / NTT 없음, 이전엔 다항식마다 2k 회).
+fn apply_galois_poly(p: &RnsPoly, perm: &[u32]) -> RnsPoly {
+    RnsPoly { residues: p.residues.iter().map(|r| perm.iter().map(|&src| r[src as usize]).collect()).collect() }
 }
 
 /// Galois key 집합 — Galois 원소 g 마다 `s(X^g) → s` key-switching key.
 ///
 /// 만드는 길은 [`keygen_galois`] 와, 외부에서 받은 키를 검증하는 [`GaloisKeys::try_from_parts`] 뿐이다.
 /// `Debug` 는 원소 목록과 키의 모양만 출력한다.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GaloisKeys {
     keys: Vec<(u64, KeySwitchKey)>,
+    /// `perms[i]` = `keys[i]` 의 원소 g 에 대한 NTT 도메인 permutation 표 ([`galois_ntt_permutation`]) —
+    /// 회전마다 다시 만들지 않는다. 공개값 (g 와 N 만의 함수).
+    perms: Vec<Vec<u32>>,
+}
+
+impl core::fmt::Debug for GaloisKeys {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GaloisKeys").field("keys", &self.keys).finish()
+    }
 }
 
 impl GaloisKeys {
     /// 외부에서 받은 `(Galois 원소, key)` 목록으로 생성 — `params` 는 키를 만든 level 의 것.
     /// [`Self::validate`] 를 통과해야 한다.
     pub fn try_from_parts(params: &RnsBfvParams, keys: Vec<(u64, KeySwitchKey)>) -> Result<Self, Error> {
-        let gk = Self { keys };
+        let mut gk = Self { keys, perms: Vec::new() };
         gk.validate(params)?;
+        gk.perms = gk.keys.iter().map(|(g, _)| galois_ntt_permutation(params.n, *g)).collect();
         Ok(gk)
     }
 
@@ -143,6 +159,12 @@ impl GaloisKeys {
     /// Galois 원소 g 의 key (없으면 `None` — 이전의 내부 `get` 은 panic 했다).
     pub fn get(&self, g: u64) -> Option<&KeySwitchKey> {
         self.keys.iter().find(|(e, _)| *e == g).map(|(_, k)| k)
+    }
+
+    /// 원소 g 의 key 와 NTT 도메인 permutation 표.
+    fn get_with_permutation(&self, g: u64) -> Option<(&KeySwitchKey, &[u32])> {
+        let i = self.keys.iter().position(|(e, _)| *e == g)?;
+        Some((&self.keys[i].1, &self.perms[i]))
     }
 
     /// 키가 있는 Galois 원소들.
@@ -190,7 +212,8 @@ pub fn try_keygen_galois<R: RngCore + CryptoRng>(
             Ok((g, key))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    Ok(GaloisKeys { keys })
+    let perms = keys.iter().map(|(g, _)| galois_ntt_permutation(params.n, *g)).collect();
+    Ok(GaloisKeys { keys, perms })
 }
 
 /// 2 성분 암호문에 σ_g 적용 + key switch. 입력이 틀리면 panic — `Result` 판은 [`try_apply_galois`].
@@ -209,10 +232,10 @@ pub fn try_apply_galois(
 ) -> Result<RnsCiphertext, Error> {
     ct.validate_dim(params, 2)?;
     check_galois_element(params.n, g)?;
-    let key = gk.get(g).ok_or(Error::MissingGaloisKey(g))?;
+    let (key, perm) = gk.get_with_permutation(g).ok_or(Error::MissingGaloisKey(g))?;
     key.check_compat(params)?;
-    let c0 = apply_galois_poly(params, &ct.components[0], g);
-    let c1 = apply_galois_poly(params, &ct.components[1], g);
+    let c0 = apply_galois_poly(&ct.components[0], perm);
+    let c1 = apply_galois_poly(&ct.components[1], perm);
     let (delta_b, delta_a) = key_switch(params, &c1, key)?;
     let mut c0 = c0;
     c0.add_assign(&delta_b, &params.basis);
@@ -284,6 +307,51 @@ mod tests {
         let sw = enc.decode_matrix(&decrypt(&p, &sk, &rotate_columns(&p, &ct, &gk)));
         let want: Vec<u64> = (0..n).map(|i| slots[(i + row) % n]).collect();
         assert_eq!(sw, want, "rotate_columns swaps the rows");
+    }
+
+    /// PERF-4: NTT 도메인 permutation 이 계수 도메인판 (INTT → 부호 있는 permutation → NTT — 이전 구현) 과
+    /// bit-exact. 모든 홀수 g (작은 N) 와 회전에 쓰는 g (큰 N), 서로 다른 소수에서.
+    #[test]
+    fn ntt_domain_permutation_matches_coefficient_domain() {
+        use lattice_math::sampler::sample_uniform_poly;
+        let u = crate::SecretDist::UniformTernary;
+        let mut rng = ChaCha20Rng::from_seed([0x9B; 32]);
+        let coefficient_domain = |params: &RnsBfvParams, p: &RnsPoly, g: u64| -> RnsPoly {
+            let mut coeff = p.clone();
+            coeff.ntt_inverse_assign(&params.ntt_tables);
+            let residues = coeff
+                .residues
+                .iter()
+                .zip(&params.basis.moduli)
+                .map(|(r, m)| apply_galois_coeffs(r, g, |x| m.neg(x), 0u64))
+                .collect();
+            let mut out = RnsPoly { residues };
+            out.ntt_forward_assign(&params.ntt_tables);
+            out
+        };
+        let small = [
+            RnsBfvParams::new_auto_psi(2, vec![17, 41], 2, u, 1),
+            RnsBfvParams::new_auto_psi(4, vec![17, 41], 2, u, 1),
+            RnsBfvParams::new_auto_psi(16, vec![7681, 65537, 12289], 8, u, 1),
+        ];
+        for p in &small {
+            let poly = RnsPoly { residues: p.basis.primes.iter().map(|&q| sample_uniform_poly(&mut rng, p.n, q)).collect() };
+            for g in (1..2 * p.n as u64).step_by(2) {
+                let perm = galois_ntt_permutation(p.n, g);
+                assert_eq!(apply_galois_poly(&poly, &perm), coefficient_domain(p, &poly, g), "n={} g={g}", p.n);
+            }
+        }
+        let big = RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 65537, u, 21);
+        let poly = RnsPoly { residues: big.basis.primes.iter().map(|&q| sample_uniform_poly(&mut rng, big.n, q)).collect() };
+        for step in [0i64, 1, -1, 5, 511, -511] {
+            let g = galois_elt_from_step(big.n, step);
+            let perm = galois_ntt_permutation(big.n, g);
+            // permutation 이어야 한다 (모든 index 가 정확히 한 번).
+            let mut seen = vec![false; big.n];
+            perm.iter().for_each(|&i| seen[i as usize] = true);
+            assert!(seen.iter().all(|&b| b));
+            assert_eq!(apply_galois_poly(&poly, &perm), coefficient_domain(&big, &poly, g), "step {step}");
+        }
     }
 
     /// BFV-2 회귀: 극단 step 이 hang / wrap 없이 즉시 panic, 정상 step 은 이전 (반복 곱) 구현과 같은 값.
