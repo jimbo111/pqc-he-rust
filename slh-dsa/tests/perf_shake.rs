@@ -4,6 +4,7 @@
 //! cargo test -p slh-dsa --release --test perf_shake -- --ignored --nocapture
 //! RUSTFLAGS="-C target-cpu=x86-64-v3" cargo test -p slh-dsa --release --test perf_shake -- --ignored --nocapture
 //! PERF_SHAKE_S=1 …   # 128s 포함 (느림)
+//! PERF_SHAKE_SHA2=1 … # 대조군: SHA2-128f / 256f (4-way Keccak 과 무관 — 바뀌지 않아야 한다)
 //! ```
 //!
 //! - `sign` = [`slh_dsa::hazmat::slh_sign_internal`] (deterministic, 자체 검증 없음) — 서명 자체의 비용.
@@ -16,7 +17,9 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use slh_dsa::hazmat::{slh_keygen_internal, slh_sign_internal, slh_verify_internal};
-use slh_dsa::params::{SlhDsaShake128f, SlhDsaShake128s, SlhDsaShake192f, SlhDsaShake256f, SlhParam};
+use slh_dsa::params::{
+    SlhDsaSha2_128f, SlhDsaSha2_256f, SlhDsaShake128f, SlhDsaShake128s, SlhDsaShake192f, SlhDsaShake256f, SlhParam,
+};
 
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -73,6 +76,10 @@ fn shake_sign_verify_timing() {
     d ^= run::<SlhDsaShake256f>("SHAKE-256f", 11).rotate_left(2);
     if std::env::var_os("PERF_SHAKE_S").is_some() {
         d ^= run::<SlhDsaShake128s>("SHAKE-128s", 3).rotate_left(3);
+    }
+    if std::env::var_os("PERF_SHAKE_SHA2").is_some() {
+        d ^= run::<SlhDsaSha2_128f>("SHA2-128f", 21).rotate_left(4);
+        d ^= run::<SlhDsaSha2_256f>("SHA2-256f", 11).rotate_left(5);
     }
     println!("output digest {d:016x}");
 }
