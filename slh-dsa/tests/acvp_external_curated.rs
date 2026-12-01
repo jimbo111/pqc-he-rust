@@ -86,7 +86,7 @@ fn acvp_siggen_external_hedged_with_context_fast_variants() {
 
 /// `s` 변종 서명은 release 에서 0.3–1.7 s, debug 에선 수십 배 — debug 에선 건너뛴다 (CI 는 release).
 #[test]
-#[cfg_attr(debug_assertions, ignore)]
+#[cfg_attr(debug_assertions, ignore = "slow s variant in debug builds: run with --release")]
 fn acvp_siggen_external_hedged_with_context_small_variants() {
     assert_eq!(run_siggen(true), 6);
 }

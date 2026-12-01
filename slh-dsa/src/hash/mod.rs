@@ -5,7 +5,8 @@
 //! - **SHAKE 변종** (§11.1): 모든 호출이 `SHAKE256(input, 8n bits)` 의 단일 primitive.
 //! - **SHA-2 변종** (§11.2): SHA-256 + SHA-512 분기. 22-byte compressed ADRS 사용.
 //!
-//! Phase 3 — SHAKE 먼저 구현. SHA-2 는 Phase 3.5 (별도 mod sha2).
+//! 구현: [`shake::ShakeHash`] (`keccak::f1600` 위 직접 sponge) 와 [`sha2::Sha2Hash`] (`compress256` /
+//! `compress512` 위 직접 구동). 파라미터 셋이 어느 쪽을 쓰는지는 [`crate::params::SlhParam::Hash`] 가 정한다.
 
 use alloc::vec::Vec;
 use crate::adrs::Adrs;

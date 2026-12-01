@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "primitive 2N-th root")]
     fn build_rejects_non_primitive_root() {
         // ψ = 1 is not a primitive 2N-th root.
         let _ = NttTables::build(4, TOY_N4_Q, 1);

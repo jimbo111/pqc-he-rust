@@ -217,9 +217,9 @@ interop_pair!(sha2_192f,  SlhDsaSha2_192f,  "SLH_DSA_PURE_SHA2_192F");
 interop_pair!(sha2_256f,  SlhDsaSha2_256f,  "SLH_DSA_PURE_SHA2_256F");
 
 // `s` 변종 (2026-11-10 추가 — 이전엔 외부 oracle 은 ACVP 뿐).
-interop_pair!(shake_128s, SlhDsaShake128s, "SLH_DSA_PURE_SHAKE_128S", #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(shake_192s, SlhDsaShake192s, "SLH_DSA_PURE_SHAKE_192S", #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(shake_256s, SlhDsaShake256s, "SLH_DSA_PURE_SHAKE_256S", #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(sha2_128s,  SlhDsaSha2_128s,  "SLH_DSA_PURE_SHA2_128S",  #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(sha2_192s,  SlhDsaSha2_192s,  "SLH_DSA_PURE_SHA2_192S",  #[cfg_attr(debug_assertions, ignore)]);
-interop_pair!(sha2_256s,  SlhDsaSha2_256s,  "SLH_DSA_PURE_SHA2_256S",  #[cfg_attr(debug_assertions, ignore)]);
+interop_pair!(shake_128s, SlhDsaShake128s, "SLH_DSA_PURE_SHAKE_128S", #[cfg_attr(debug_assertions, ignore = "slow s variant in debug builds: run with --release")]);
+interop_pair!(shake_192s, SlhDsaShake192s, "SLH_DSA_PURE_SHAKE_192S", #[cfg_attr(debug_assertions, ignore = "slow s variant in debug builds: run with --release")]);
+interop_pair!(shake_256s, SlhDsaShake256s, "SLH_DSA_PURE_SHAKE_256S", #[cfg_attr(debug_assertions, ignore = "slow s variant in debug builds: run with --release")]);
+interop_pair!(sha2_128s,  SlhDsaSha2_128s,  "SLH_DSA_PURE_SHA2_128S",  #[cfg_attr(debug_assertions, ignore = "slow s variant in debug builds: run with --release")]);
+interop_pair!(sha2_192s,  SlhDsaSha2_192s,  "SLH_DSA_PURE_SHA2_192S",  #[cfg_attr(debug_assertions, ignore = "slow s variant in debug builds: run with --release")]);
+interop_pair!(sha2_256s,  SlhDsaSha2_256s,  "SLH_DSA_PURE_SHA2_256S",  #[cfg_attr(debug_assertions, ignore = "slow s variant in debug builds: run with --release")]);

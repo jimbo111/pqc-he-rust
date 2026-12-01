@@ -153,8 +153,7 @@ impl<P: SlhParam> SigningKey<P> {
     /// **Deterministic** 서명 (`opt_rand = PK.seed`). RNG 가 없을 때만 — 같은 메시지 재서명이 같은 경로를
     /// 밟아 fault 실험을 재현하기 쉽다 (B12). verify-before-release.
     pub fn sign_deterministic(&self, msg: &[u8], ctx: &[u8]) -> Result<Vec<u8>, Error> {
-        let pk_seed = self.parts().2.to_vec();
-        self.sign_with_randomness(msg, ctx, &pk_seed)
+        self.sign_with_randomness(msg, ctx, self.parts().2)
     }
 
     /// 주어진 `opt_rand` (N bytes) 로 서명 — KAT / ACVP 재현용. verify-before-release.
