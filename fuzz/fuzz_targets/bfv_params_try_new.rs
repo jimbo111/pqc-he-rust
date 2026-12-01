@@ -21,7 +21,7 @@ use bfv::rns_bfv::{
     encrypt::encrypt,
     galois::{apply_galois, galois_elt_from_step, keygen_galois},
     keygen::{keygen, RnsSecretKey},
-    mod_switch::{mod_switch, switch_sk, try_next_level_params},
+    mod_switch::{mod_switch, try_next_level_params},
     ops::hom_mul,
     params::RnsBfvParams,
     relin::{keygen_relin, relinearize},
@@ -177,16 +177,16 @@ fn check_if(what: &str, p: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext,
             decrypt(p, sk, ct),
             want,
             "{what}: wrong plaintext (n={} primes={:?} P={} t={})",
-            p.n,
-            p.basis.primes,
+            p.n(),
+            p.primes(),
             p.special_prime(),
-            p.t
+            p.t()
         );
     }
 }
 
 fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
-    let (n, t) = (p.n, p.t);
+    let (n, t) = (p.n(), p.t());
     let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 0) ^ u64_at(data, 8));
     let (sk, pk) = keygen(&mut rng, p);
     let rk = keygen_relin(&mut rng, p, &sk);
@@ -226,7 +226,7 @@ fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
         assert_eq!(np.special_prime(), p.special_prime());
         c3l = mod_switch(&pp, &np, &c3l);
         crl = mod_switch(&pp, &np, &crl);
-        ss = switch_sk(&ss, &pp, &np);
+        ss = ss.at_level(&np).expect("next level of the same chain");
         pp = np;
         check("mod_switch(mul)", &pp, &ss, &c3l, &prod);
         check("mod_switch(relin)", &pp, &ss, &crl, &prod);
@@ -239,7 +239,7 @@ fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
 fn single_pipeline(p: &BfvParams, data: &[u8]) {
     use bfv::decrypt::{decrypt, invariant_noise_budget};
     use bfv::{encrypt::encrypt, ops::hom_mul, relin};
-    let (n, t) = (p.n, p.t);
+    let (n, t) = (p.n(), p.t());
     let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 4) ^ 0x51);
     let (sk, pk) = bfv::keygen(&mut rng, p);
     let base_bits = 1 + (data.get(20).copied().unwrap_or(0) % 32) as u32;
@@ -248,16 +248,16 @@ fn single_pipeline(p: &BfvParams, data: &[u8]) {
     let m2: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
     let (c1, c2) = (encrypt(&mut rng, p, &pk, &m1), encrypt(&mut rng, p, &pk, &m2));
     if FRESH_MUST_DECRYPT {
-        assert_eq!(decrypt(p, &sk, &c1), m1, "single fresh n={n} q={} t={t}", p.q);
+        assert_eq!(decrypt(p, &sk, &c1), m1, "single fresh n={n} q={} t={t}", p.q());
     }
     let prod = negacyclic(&m1, &m2, t);
     let c3 = hom_mul(p, &c1, &c2);
     if invariant_noise_budget(p, &sk, &c3) >= MIN_BUDGET {
-        assert_eq!(decrypt(p, &sk, &c3), prod, "single mul n={n} q={} t={t}", p.q);
+        assert_eq!(decrypt(p, &sk, &c3), prod, "single mul n={n} q={} t={t}", p.q());
     }
     let cr = relin::relinearize(p, &c3, &rk);
     if invariant_noise_budget(p, &sk, &cr) >= MIN_BUDGET {
-        assert_eq!(decrypt(p, &sk, &cr), prod, "single relin n={n} q={} t={t} w={base_bits}", p.q);
+        assert_eq!(decrypt(p, &sk, &cr), prod, "single relin n={n} q={} t={t} w={base_bits}", p.q());
     }
 }
 
@@ -308,7 +308,7 @@ fuzz_target!(|data: &[u8]| {
     // ---- single-prime + encoder
     let single = BfvParams::try_new_auto_psi(n, primes[0], t, secret, eta);
     if let Ok(p) = &single {
-        let _ = BfvParams::try_new(n, p.q, t, special, secret, eta); // 임의 ψ — Ok / Err 무엇이든
+        let _ = BfvParams::try_new(n, p.q(), t, special, secret, eta); // 임의 ψ — Ok / Err 무엇이든
         if n <= PIPELINE_MAX_N {
             single_pipeline(p, data);
         }
@@ -325,12 +325,12 @@ fuzz_target!(|data: &[u8]| {
             // ψ 지정 생성자: 자동 ψ 는 반드시 통과, 한 개를 망가뜨린 것은 Ok / Err 무엇이든 (panic 만 아니면).
             let auto = RnsBfvParams::try_new_auto_psi(n, primes.clone(), t, secret, eta);
             if let Ok(a) = &auto {
-                let again = RnsBfvParams::try_new(n, primes.clone(), a.psis.clone(), t, secret, eta);
+                let again = RnsBfvParams::try_new(n, primes.clone(), a.psis().to_vec(), t, secret, eta);
                 assert!(again.is_ok(), "auto ψ rejected by try_new");
-                let mut bad = a.psis.clone();
+                let mut bad = a.psis().to_vec();
                 bad[0] = special % primes[0].max(1);
                 let _ = RnsBfvParams::try_new(n, primes.clone(), bad, t, secret, eta);
-                let _ = RnsBfvParams::try_new(n, primes.clone(), a.psis[1..].to_vec(), t, secret, eta);
+                let _ = RnsBfvParams::try_new(n, primes.clone(), a.psis()[1..].to_vec(), t, secret, eta);
             }
             auto
         }
@@ -339,7 +339,7 @@ fuzz_target!(|data: &[u8]| {
     assert!(in_range, "accepted N = {n} outside the supported range");
     // 보안 판정은 key-switching modulus 기준 (BFV-1).
     let bits = |q: u64| 64 - q.leading_zeros();
-    assert_eq!(p.total_modulus_bits(), p.basis.primes.iter().map(|&q| bits(q)).sum::<u32>() + bits(p.special_prime()));
+    assert_eq!(p.total_modulus_bits(), p.primes().iter().map(|&q| bits(q)).sum::<u32>() + bits(p.special_prime()));
     let _ = p.security_level();
 
     if n <= PIPELINE_MAX_N {
@@ -348,7 +348,7 @@ fuzz_target!(|data: &[u8]| {
         // 중간 크기: round trip 만.
         let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 0));
         let (sk, pk) = keygen(&mut rng, &p);
-        let m: Vec<u64> = (0..n as u64).map(|i| i % 2 % p.t).collect();
+        let m: Vec<u64> = (0..n as u64).map(|i| i % 2 % p.t()).collect();
         check_if("fresh (mid n)", &p, &sk, &encrypt(&mut rng, &p, &pk, &m), &m, FRESH_MUST_DECRYPT);
     }
 });

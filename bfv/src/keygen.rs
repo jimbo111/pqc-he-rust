@@ -3,6 +3,7 @@
 //! sk 는 coefficient 도메인 (decrypt 직관성 위해), pk 는 NTT 도메인 (encrypt mul 빠르게).
 
 use alloc::vec::Vec;
+use lattice_math::mod_arith::ct_mask;
 use lattice_math::ntt::ntt_forward;
 use lattice_math::sampler::{sample_cbd_poly, sample_uniform_poly, signed_to_mod};
 use rand_core::{CryptoRng, RngCore};
@@ -16,12 +17,15 @@ extern crate alloc;
 /// 비밀키 — sparse ternary `s ∈ R_q` (coefficient domain) + cached NTT form.
 ///
 /// `Debug` 는 수동 구현으로 계수를 출력하지 않는다 (REVIEW R-08 — derive 시 `{:?}` 로그에 s 전체 유출).
+///
+/// 필드는 비공개 (REF-7): `s_coeff` 와 그 NTT cache `s_ntt` 가 따로 `pub` 이면 한쪽만 바꿔 어긋나게 할 수 있다
+/// (복호는 `s_ntt`, relin keygen 은 `s_ntt` — 조용히 다른 키). 외부 계수는 [`Self::from_coeffs`] 로만 들어온다.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SecretKey {
     /// Coefficient-domain ternary key.
-    pub s_coeff: Vec<u64>,
+    pub(crate) s_coeff: Vec<u64>,
     /// NTT-domain cache for decryption fast path.
-    pub s_ntt: Vec<u64>,
+    pub(crate) s_ntt: Vec<u64>,
 }
 
 impl core::fmt::Debug for SecretKey {
@@ -30,7 +34,8 @@ impl core::fmt::Debug for SecretKey {
     }
 }
 
-/// 공개키 — `(b_ntt, a_ntt)` 둘 다 NTT 도메인.
+/// 공개키 — `(b_ntt, a_ntt)` 둘 다 NTT 도메인. 필드는 공개 (공개 데이터, 직렬화는 호출자 몫) — 외부에서 온 키는
+/// [`PublicKey::validate`] 로 확인된다 (`encrypt` / `try_encrypt` 가 진입부에서 부른다).
 #[derive(Clone, Debug)]
 pub struct PublicKey {
     /// b = -a*s + e (NTT domain).
@@ -47,7 +52,35 @@ impl PublicKey {
     }
 }
 
+/// `c` 가 mod `q` 의 ternary 표현 ({0, 1, q − 1}) 이 **아니면** 0 이 아닌 값. secret 에 분기하지 않는다
+/// (비교 결과를 [`ct_mask`] 로 mask 화).
+pub(crate) fn not_ternary(c: u64, q: u64) -> u64 {
+    !(ct_mask(c == 0) | ct_mask(c == 1) | ct_mask(c == q - 1))
+}
+
 impl SecretKey {
+    /// 외부 계수 (coefficient 도메인, mod q 의 ternary 표현 {0, 1, q − 1}) 로부터 생성. NTT cache 는 여기서
+    /// 만든다. 길이 ≠ N → [`Error::Dimension`], ternary 가 아님 → [`Error::InvalidSecretKey`] (어느 계수가
+    /// 틀렸는지는 알리지 않는다 — 전체를 훑은 뒤 결과 하나만 분기). 입력 벡터는 키로 이동하거나 zeroize 된다.
+    pub fn from_coeffs(params: &BfvParams, coeffs: Vec<u64>) -> Result<Self, Error> {
+        let coeffs = Zeroizing::new(coeffs);
+        if coeffs.len() != params.n {
+            return Err(Error::Dimension { what: "secret key", expected: params.n, got: coeffs.len() });
+        }
+        if coeffs.iter().fold(0u64, |bad, &c| bad | not_ternary(c, params.q)) != 0 {
+            return Err(Error::InvalidSecretKey);
+        }
+        let s_coeff = coeffs.to_vec();
+        let mut s_ntt = s_coeff.clone();
+        ntt_forward(&mut s_ntt, &params.ntt);
+        Ok(SecretKey { s_coeff, s_ntt })
+    }
+
+    /// coefficient 도메인 계수의 사본 (mod q 의 ternary 표현) — drop 시 zeroize. 직렬화 / 외부 oracle 용.
+    pub fn coeffs(&self) -> Zeroizing<Vec<u64>> {
+        Zeroizing::new(self.s_coeff.clone())
+    }
+
     /// 이 params 로 만든 키인지 — **길이만** 본다 (값은 secret 이라 분기하지 않는다).
     pub(crate) fn check_shape(&self, params: &BfvParams) -> Result<(), Error> {
         for len in [self.s_coeff.len(), self.s_ntt.len()] {
@@ -134,10 +167,46 @@ mod tests {
         }
     }
 
+    /// REF-6 / REF-7: 필드를 직접 고치는 대신 검증하는 경로만 남았다.
+    #[test]
+    fn with_secret_dist_revalidates_and_from_coeffs_checks_the_key() {
+        use crate::error::{Error, ParamError};
+        use crate::SecretDist::{SparseTernary, UniformTernary};
+        let p = BfvParams::toy_n1024();
+        // 이전: `params.secret_dist = SparseTernary(1025)` 가 컴파일됐고 keygen 이 sampler 안에서 panic / 오동작.
+        for h in [0usize, 63, 1025] {
+            assert_eq!(p.clone().with_secret_dist(SparseTernary(h)).err(), Some(ParamError::SparseWeight(h)));
+        }
+        let sparse = p.clone().with_secret_dist(SparseTernary(64)).unwrap();
+        assert_eq!((sparse.secret_dist(), sparse.security_level()), (SparseTernary(64), None));
+        assert_eq!(sparse.with_secret_dist(UniformTernary).unwrap().security_level(), Some(256));
+        assert_eq!((p.n(), p.q(), p.t(), p.delta(), p.cbd_eta()), (1024, 12289, 2, 6144, 21));
+        assert_eq!((p.modulus().q, p.ntt_tables().n), (12289, 1024));
+
+        // from_coeffs ↔ coeffs round trip: 같은 키 (같은 복호).
+        let mut rng = ChaCha20Rng::from_seed([0x35; 32]);
+        let (sk, pk) = keygen(&mut rng, &p);
+        let rebuilt = SecretKey::from_coeffs(&p, sk.coeffs().to_vec()).unwrap();
+        assert_eq!((&rebuilt.s_coeff, &rebuilt.s_ntt), (&sk.s_coeff, &sk.s_ntt));
+        let m: Vec<u64> = (0..1024u64).map(|i| i & 1).collect();
+        let ct = crate::encrypt::encrypt(&mut rng, &p, &pk, &m);
+        assert_eq!(crate::decrypt::decrypt(&p, &rebuilt, &ct), m);
+        // ternary 가 아닌 값 / 길이.
+        for bad in [2u64, 12287, 12289, u64::MAX] {
+            let mut c = sk.coeffs().to_vec();
+            c[1023] = bad;
+            assert_eq!(SecretKey::from_coeffs(&p, c).err(), Some(Error::InvalidSecretKey), "coefficient {bad}");
+        }
+        assert_eq!(
+            SecretKey::from_coeffs(&p, vec![0; 1023]).err(),
+            Some(Error::Dimension { what: "secret key", expected: 1024, got: 1023 })
+        );
+        assert!(SecretKey::from_coeffs(&p, vec![12288; 1024]).is_ok(), "all −1 is ternary");
+    }
+
     #[test]
     fn sk_is_sparse_ternary_when_requested() {
-        let mut params = BfvParams::toy_n1024();
-        params.secret_dist = crate::SecretDist::SparseTernary(64);
+        let params = BfvParams::toy_n1024().with_secret_dist(crate::SecretDist::SparseTernary(64)).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x34; 32]);
         let (sk, _) = keygen(&mut rng, &params);
         assert_eq!(sk.s_coeff.iter().filter(|&&c| c != 0).count(), 64);

@@ -45,7 +45,7 @@ extern crate alloc;
 #[derive(Clone, Debug)]
 pub struct HpsContext {
     /// 보조 basis P 의 소수들 (61-bit, `≡ 1 mod 2N`).
-    pub p_primes: Vec<u64>,
+    p_primes: Vec<u64>,
     p_moduli: Vec<Modulus>,
     p_ntt: Vec<NttTables>,
     q_moduli: Vec<Modulus>,
@@ -73,6 +73,11 @@ impl HpsContext {
         let q_bits: u32 = q_primes.iter().map(|&q| 64 - q.leading_zeros()).sum();
         let need_bits = q_bits + (64 - t.leading_zeros()) + n.trailing_zeros() + 3;
         need_bits.div_ceil(Self::P_PRIME_BITS - 1) as usize
+    }
+
+    /// 보조 basis P 의 소수들 (61-bit, `≡ 1 mod 2N`, Q 와 서로 소).
+    pub fn aux_primes(&self) -> &[u64] {
+        &self.p_primes
     }
 
     /// `n`, Q 소수들, 평문 modulus t 로부터 생성.

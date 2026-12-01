@@ -298,6 +298,18 @@ pub fn fresh_noise_bound(n: usize, eta: usize) -> u64 {
     worst.min(tail)
 }
 
+/// secret 분포 검증 — `validate` 와 `with_secret_dist` 가 공유. 다른 파라미터 조건 (Δ, fresh 복호 조건, η) 은
+/// secret 분포에 의존하지 않는다 ([`fresh_noise_bound`] 는 uniform ternary 의 분산을 상한으로 쓴다).
+pub(crate) fn validate_secret_dist(n: usize, secret: SecretDist) -> Result<(), ParamError> {
+    if let SecretDist::SparseTernary(h) = secret {
+        // 너무 가벼운 secret 은 조합 탐색으로 바로 깨진다 (BFV-6) — 하한의 근거는 `MIN_SPARSE_WEIGHT` doc.
+        if h < crate::secret::MIN_SPARSE_WEIGHT.min(n) || h > n {
+            return Err(ParamError::SparseWeight(h));
+        }
+    }
+    Ok(())
+}
+
 /// 공통 검증. `psis = None` 이면 각 소수의 최소 primitive root 를 찾아 돌려준다.
 /// 성공하면 하위 계층의 어떤 assert 도 걸리지 않는다.
 pub(crate) fn validate(
@@ -350,12 +362,7 @@ pub(crate) fn validate(
     if !(1..=32).contains(&eta) || 2 * (eta as u64) >= min_q {
         return Err(ParamError::EtaOutOfRange { eta, min_q });
     }
-    if let SecretDist::SparseTernary(h) = secret {
-        // 너무 가벼운 secret 은 조합 탐색으로 바로 깨진다 (BFV-6) — 하한의 근거는 `MIN_SPARSE_WEIGHT` doc.
-        if h < crate::secret::MIN_SPARSE_WEIGHT.min(n) || h > n {
-            return Err(ParamError::SparseWeight(h));
-        }
-    }
+    validate_secret_dist(n, secret)?;
     // fresh 암호문 복호 조건 `2·(t·B + (t − 1)²) < Q` ([`fresh_noise_bound`]). 좌변 < 2^127 (t < 2^62, B < 2^24)
     // 이므로 Q 가 u128 을 넘으면 자명. η 검사 뒤에 둔다 (B 가 η 에 의존 — η 오류가 먼저 보고되도록).
     let b = fresh_noise_bound(n, eta) as u128;

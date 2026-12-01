@@ -125,15 +125,11 @@ pub fn try_mod_switch(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext
 }
 
 /// Switch secret key correspondingly — drop residues for the dropped prime.
+///
+/// [`RnsSecretKey::at_level`] 의 옛 이름 (`_from` 은 쓰이지 않았다). `to` 가 키의 하위 level 이 아니면 panic.
+#[deprecated(note = "use `RnsSecretKey::at_level(&to)` — it returns a Result and does not recompute the NTT")]
 pub fn switch_sk(sk: &RnsSecretKey, _from: &RnsBfvParams, to: &RnsBfvParams) -> RnsSecretKey {
-    let new_k = to.k();
-    let trim = |p: &RnsPoly| -> RnsPoly {
-        RnsPoly { residues: p.residues[..new_k].to_vec() }
-    };
-    let new_s_coeff = trim(&sk.s_coeff);
-    let mut new_s_ntt = trim(&sk.s_coeff);
-    new_s_ntt.ntt_forward_assign(&to.ntt_tables);
-    RnsSecretKey { s_coeff: new_s_coeff, s_ntt: new_s_ntt }
+    sk.at_level(to).unwrap_or_else(|e| panic!("rns_bfv::switch_sk: {e}"))
 }
 
 #[cfg(test)]
@@ -235,7 +231,7 @@ mod tests {
         let to = next_level_params(&from);
         assert_eq!(to.k(), 1);
         let ct2 = mod_switch(&from, &to, &ct);
-        let sk2 = switch_sk(&sk, &from, &to);
+        let sk2 = sk.at_level(&to).unwrap();
 
         // Decrypt after switch.
         let dec_post = decrypt(&to, &sk2, &ct2);
@@ -254,14 +250,14 @@ mod tests {
 
         let mid = next_level_params(&from);
         let ct_mid = mod_switch(&from, &mid, &ct);
-        let sk_mid = switch_sk(&sk, &from, &mid);
+        let sk_mid = sk.at_level(&mid).unwrap();
         let dec_mid = decrypt(&mid, &sk_mid, &ct_mid);
         assert_eq!(dec_mid, m, "mid-level decrypt");
 
         let low = next_level_params(&mid);
         assert_eq!(low.k(), 1);
         let ct_low = mod_switch(&mid, &low, &ct_mid);
-        let sk_low = switch_sk(&sk_mid, &mid, &low);
+        let sk_low = sk_mid.at_level(&low).unwrap();
         let dec_low = decrypt(&low, &sk_low, &ct_low);
         assert_eq!(dec_low, m, "low-level decrypt");
     }

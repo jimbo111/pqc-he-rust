@@ -8,7 +8,8 @@
 //! 2. `validate` 가 `Err` 인 입력을 받은 `try_*` 는 `Err` (조용히 계산하지 않는다).
 //! 3. `validate` 가 `Ok` 이고 성분 수가 맞으면 `try_*` 는 `Ok` 이고, **결과도 `validate` 를 통과**한다 (범위가
 //!    닫혀 있다 — 오염된 residue 가 생기지 않는다). 이때는 기존 panic API 도 panic 하지 않고 같은 값을 낸다.
-//! 4. 외부 성분으로 키를 만드는 `try_from_parts` 가 `Ok` 면 그 키로 하는 연산은 panic 하지 않는다.
+//! 4. 외부 성분으로 키를 만드는 `try_from_parts` / `RnsSecretKey::from_coeff_residues` / `SecretKey::from_coeffs`
+//!    가 `Ok` 면 그 키로 하는 연산은 panic 하지 않는다. 비밀키는 ternary · 소수 간 일관성이 맞을 때만 `Ok`.
 //!
 //! 입력 인코딩은 `fuzz/README.md`.
 #![no_main]
@@ -22,7 +23,7 @@ use bfv::rns_bfv::{
         try_rotate_rows, GaloisKeys,
     },
     keygen::{keygen, RnsPublicKey, RnsSecretKey},
-    mod_switch::{next_level_params, switch_sk, try_mod_switch},
+    mod_switch::{next_level_params, try_mod_switch},
     ops::{hom_add, hom_mul, try_hom_add, try_hom_mul},
     params::RnsBfvParams,
     relin::{keygen_relin, relinearize, try_relinearize, KeySwitchKey, RnsRelinKey},
@@ -73,8 +74,8 @@ thread_local! {
         let low = next_level_params(&mid);
         let mut rng = ChaCha20Rng::from_seed([0xF3; 32]);
         let (sk, pk) = keygen(&mut rng, &top);
-        let sk_mid = switch_sk(&sk, &top, &mid);
-        let sk_low = switch_sk(&sk_mid, &mid, &low);
+        let sk_mid = sk.at_level(&mid).unwrap();
+        let sk_low = sk_mid.at_level(&low).unwrap();
         let rk = keygen_relin(&mut rng, &top, &sk);
         let gk = keygen_galois(&mut rng, &top, &sk, &[1, -2, 0]);
         let m: Vec<u64> = (0..N as u64).map(|i| (i * 7 + 1) % T).collect();
@@ -404,6 +405,36 @@ fn rns_key_case(b: &mut Bytes) {
             }
             let _ = KeySwitchKey::try_from_parts(&f.other_n, keys);
         }
+        // --- 비밀키 계수 (REF-7): 변형한 residue 로 `from_coeff_residues`.
+        let level = b.idx(3);
+        let lp = &f.levels[level];
+        let mut sk_rows = vec![f.sks[level].coeff_residues().to_vec()];
+        let steps = b.u8() as usize % 3;
+        mutate_polys(b, &mut sk_rows, &PRIMES[..3 - level], steps);
+        if let Some(rows) = sk_rows.pop() {
+            let consistent = rows.len() == 3 - level
+                && rows.iter().all(|r| r.len() == N)
+                && (0..N).all(|j| {
+                    let r0 = rows[0][j];
+                    let q0 = PRIMES[0];
+                    (r0 == 0 || r0 == 1 || r0 == q0 - 1)
+                        && rows.iter().zip(PRIMES).all(|(r, q)| r[j] == if r0 == q0 - 1 { q - 1 } else { r0 })
+                });
+            let r = RnsSecretKey::from_coeff_residues(lp, rows.clone());
+            assert_eq!(r.is_ok(), consistent, "from_coeff_residues vs reference check");
+            if let Ok(sk) = r {
+                assert_eq!(*sk.coeff_residues(), rows);
+                let ct = (0..level).fold(f.ct.clone(), |c, l| try_mod_switch(&f.levels[l], &f.levels[l + 1], &c).unwrap());
+                try_decrypt(lp, &sk, &ct).expect("validated secret key must decrypt without panicking");
+                for (l, to) in f.levels.iter().enumerate() {
+                    assert_eq!(sk.at_level(to).is_ok(), l >= level, "at_level {level} → {l}");
+                }
+                assert!(sk.at_level(&f.other_n).is_err());
+            }
+            // 다른 params 로는 모양부터 맞지 않는다.
+            let _ = RnsSecretKey::from_coeff_residues(&f.other_n, rows);
+        }
+
         // step 목록 (범위 밖 포함) 으로 keygen.
         let steps: Vec<i64> = (0..b.u8() % 4).map(|_| b.u8() as i8 as i64).collect();
         let r = try_keygen_galois(&mut rng, top, &f.sks[0], &steps);
@@ -489,6 +520,22 @@ fn single_case(b: &mut Bytes) {
         let m_ok = m.len() == N && m.iter().all(|&c| c < T);
         let r = try_encrypt(&mut rng, p, &pk, &m);
         assert_eq!(r.is_ok(), m_ok && pk.validate(p).is_ok());
+
+        // 비밀키 계수 (REF-7).
+        let mut coeffs = f.sk.coeffs().to_vec();
+        match b.u8() % 5 {
+            0 => coeffs[b.idx(N)] = pick_value(b, Q1),
+            1 => coeffs.truncate(b.idx(N + 1)),
+            2 => coeffs.push(1),
+            3 => coeffs[b.idx(N)] = 2,
+            _ => {}
+        }
+        let ternary = coeffs.len() == N && coeffs.iter().all(|&c| c == 0 || c == 1 || c == Q1 - 1);
+        let r = bfv::SecretKey::from_coeffs(p, coeffs);
+        assert_eq!(r.is_ok(), ternary, "from_coeffs vs reference check");
+        if let Ok(sk) = r {
+            try_decrypt(p, &sk, &f.ct).expect("validated secret key must decrypt without panicking");
+        }
     });
 }
 

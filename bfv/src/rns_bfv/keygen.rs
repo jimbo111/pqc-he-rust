@@ -1,5 +1,7 @@
 //! Multi-prime BFV keygen.
 
+use alloc::vec::Vec;
+use lattice_math::mod_arith::ct_mask;
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::rns::RnsBasis;
 use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
@@ -13,12 +15,21 @@ extern crate alloc;
 
 /// Multi-prime BFV 비밀키 — sparse ternary `s`, RNS 표현 (coefficient + NTT cache). Drop 시 zeroize.
 /// `Debug` 는 redacted (REVIEW R-08).
+///
+/// 필드는 비공개 (REF-7): `s_coeff` 와 NTT cache `s_ntt` 가 따로 `pub` 이면 한쪽만 바꿔 어긋나게 할 수 있었다.
+/// 외부 계수는 [`Self::from_coeff_residues`] 로만 들어오고 (ternary · 소수 간 일관성 검증), 하위 level 키는
+/// [`Self::at_level`] 로 만든다. 키는 자신을 만든 params 의 소수와 ψ (공개값) 를 기억해, 다른 basis / level 의
+/// params 와 함께 쓰이면 `try_*` 가 [`Error`] 를 낸다.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct RnsSecretKey {
     /// Coefficient-domain ternary key (mod q_i per prime).
-    pub s_coeff: RnsPoly,
+    pub(crate) s_coeff: RnsPoly,
     /// NTT-domain cache.
-    pub s_ntt: RnsPoly,
+    pub(crate) s_ntt: RnsPoly,
+    /// 이 키의 level 의 data prime 들 (공개값).
+    primes: Vec<u64>,
+    /// 소수별 ψ_i — `s_ntt` 가 어느 NTT table 기준인지 (공개값).
+    psis: Vec<u64>,
 }
 
 impl core::fmt::Debug for RnsSecretKey {
@@ -27,7 +38,8 @@ impl core::fmt::Debug for RnsSecretKey {
     }
 }
 
-/// Multi-prime BFV 공개키 `(b, a)` — 둘 다 RNS NTT 도메인.
+/// Multi-prime BFV 공개키 `(b, a)` — 둘 다 RNS NTT 도메인. 필드는 공개 (공개 데이터, 직렬화는 호출자 몫) —
+/// 외부에서 온 키는 [`RnsPublicKey::validate`] 로 확인된다 (`encrypt` / `try_encrypt` 가 진입부에서 부른다).
 #[derive(Clone, Debug)]
 pub struct RnsPublicKey {
     /// b = -(a·s) + e.
@@ -45,16 +57,97 @@ impl RnsPublicKey {
 }
 
 impl RnsSecretKey {
-    /// 이 params (level) 의 키인지 — **행 수와 길이만** 본다 (값은 secret 이라 분기하지 않는다).
+    pub(crate) fn from_polys(params: &RnsBfvParams, s_coeff: RnsPoly, s_ntt: RnsPoly) -> Self {
+        Self { s_coeff, s_ntt, primes: params.basis.primes.clone(), psis: params.psis.clone() }
+    }
+
+    /// 외부 계수로부터 생성 — `residues[i][j]` = 계수 j 의 mod `q_i` 표현 (coefficient 도메인; SEAL 에서 export
+    /// 한 키 등). NTT cache 는 여기서 만든다. 검증:
+    /// - 행 수 = `params.k()` ([`Error::Level`]), 각 행 길이 N ([`Error::Dimension`]);
+    /// - 모든 계수가 ternary 이고 **모든 소수에서 같은 값** (`0`, `1`, `q_i − 1` 중 같은 것) —
+    ///   아니면 [`Error::InvalidSecretKey`]. 어느 계수가 틀렸는지는 알리지 않는다: 전체를 mask 산술로 훑은 뒤
+    ///   결과 하나만 분기한다 (secret 값에 분기하지 않음).
+    ///
+    /// `params.secret_dist()` (weight) 와는 대조하지 않는다 — 외부 키의 분포는 호출자 책임.
+    /// 입력 벡터는 키로 이동하거나 (오류 시) zeroize 된다.
+    pub fn from_coeff_residues(params: &RnsBfvParams, residues: Vec<Vec<u64>>) -> Result<Self, Error> {
+        let residues = Zeroizing::new(residues);
+        let (n, k) = (params.n, params.k());
+        if residues.len() != k {
+            return Err(Error::Level { what: "secret key", expected: k, got: residues.len() });
+        }
+        if let Some(row) = residues.iter().find(|r| r.len() != n) {
+            return Err(Error::Dimension { what: "secret key", expected: n, got: row.len() });
+        }
+        let primes = &params.basis.primes;
+        let q0 = primes[0];
+        let mut bad = 0u64;
+        for j in 0..n {
+            let r0 = residues[0][j];
+            let (is_one, is_neg) = (ct_mask(r0 == 1), ct_mask(r0 == q0 - 1));
+            bad |= crate::keygen::not_ternary(r0, q0);
+            for (row, &q) in residues.iter().zip(primes).skip(1) {
+                // 같은 계수의 mod q 표현: 1 → 1, −1 → q − 1, 0 → 0.
+                let expected = (1 & is_one) | ((q - 1) & is_neg);
+                bad |= row[j] ^ expected;
+            }
+        }
+        if bad != 0 {
+            return Err(Error::InvalidSecretKey);
+        }
+        let s_coeff = RnsPoly::from_residues(residues.to_vec());
+        let mut s_ntt = s_coeff.clone();
+        s_ntt.ntt_forward_assign(&params.ntt_tables);
+        Ok(Self::from_polys(params, s_coeff, s_ntt))
+    }
+
+    /// coefficient 도메인 residue 의 사본 (`[i][j]` = 계수 j mod `q_i`) — drop 시 zeroize.
+    /// 직렬화 / 외부 oracle (SEAL) 로 넘길 때.
+    pub fn coeff_residues(&self) -> Zeroizing<Vec<Vec<u64>>> {
+        Zeroizing::new(self.s_coeff.residues.clone())
+    }
+
+    /// 이 키의 RNS 소수 개수 (level).
+    pub fn k(&self) -> usize {
+        self.primes.len()
+    }
+
+    /// 다항식 차수 N.
+    pub fn n(&self) -> usize {
+        self.s_coeff.residues.first().map_or(0, Vec::len)
+    }
+
+    /// 하위 level `to` 의 키 — 앞 `to.k()` 개 소수의 residue 만 남긴다. `s_ntt` 는 **다시 NTT 하지 않고 잘라낸다**
+    /// (소수별 NTT 는 독립이고 `to` 의 ψ 가 같음을 확인하므로 같은 값).
+    ///
+    /// `to` 가 이 키의 params 체인의 (같거나) 아래 level 이 아니면 — 소수 / ψ 가 prefix 가 아니거나 N 이 다르면 —
+    /// [`Error::KeyMismatch`] / [`Error::Level`] / [`Error::Dimension`].
+    pub fn at_level(&self, to: &RnsBfvParams) -> Result<Self, Error> {
+        let k = to.k();
+        if k > self.k() {
+            return Err(Error::Level { what: "secret key", expected: k, got: self.k() });
+        }
+        if self.n() != to.n {
+            return Err(Error::Dimension { what: "secret key", expected: to.n, got: self.n() });
+        }
+        if self.primes[..k] != to.basis.primes[..] || self.psis[..k] != to.psis[..] {
+            return Err(Error::KeyMismatch("secret key was made for a different basis"));
+        }
+        let trim = |p: &RnsPoly| RnsPoly::from_residues(p.residues[..k].to_vec());
+        Ok(Self::from_polys(to, trim(&self.s_coeff), trim(&self.s_ntt)))
+    }
+
+    /// 이 params (level) 의 키인지 — 공개값 (소수 · ψ · 길이) 만 본다 (값은 secret 이라 분기하지 않는다).
     /// 다른 level 의 키로 복호하면 이전엔 `RnsPoly` 의 assert 가 panic 했다.
     pub(crate) fn check_shape(&self, params: &RnsBfvParams) -> Result<(), Error> {
-        for poly in [&self.s_coeff, &self.s_ntt] {
-            if poly.residues.len() != params.k() {
-                return Err(Error::Level { what: "secret key", expected: params.k(), got: poly.residues.len() });
-            }
-            if let Some(row) = poly.residues.iter().find(|r| r.len() != params.n) {
-                return Err(Error::Dimension { what: "secret key", expected: params.n, got: row.len() });
-            }
+        if self.k() != params.k() {
+            return Err(Error::Level { what: "secret key", expected: params.k(), got: self.k() });
+        }
+        if self.n() != params.n {
+            return Err(Error::Dimension { what: "secret key", expected: params.n, got: self.n() });
+        }
+        if self.primes[..] != params.basis.primes[..] || self.psis[..] != params.psis[..] {
+            return Err(Error::KeyMismatch("secret key was made for a different basis"));
         }
         Ok(())
     }
@@ -100,7 +193,7 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (Rn
     b_ntt.neg_assign(basis); // -a*s
     b_ntt.add_assign(&e_ntt, basis); // -a*s + e
 
-    (RnsSecretKey { s_coeff, s_ntt }, RnsPublicKey { b_ntt, a_ntt })
+    (RnsSecretKey::from_polys(params, s_coeff, s_ntt), RnsPublicKey { b_ntt, a_ntt })
 }
 
 #[cfg(test)]

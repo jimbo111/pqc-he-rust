@@ -459,13 +459,13 @@ mod tests {
 
     #[test]
     fn top_level_key_works_after_mod_switch() {
-        use crate::rns_bfv::mod_switch::{mod_switch, next_level_params, switch_sk};
+        use crate::rns_bfv::mod_switch::{mod_switch, next_level_params};
         let top = params();
         let low = next_level_params(&top);
         let mut rng = ChaCha20Rng::from_seed([0x22; 32]);
         let (sk, pk) = keygen(&mut rng, &top);
         let rk = keygen_relin(&mut rng, &top, &sk);
-        let sk_low = switch_sk(&sk, &top, &low);
+        let sk_low = sk.at_level(&low).unwrap();
 
         let m: Vec<u64> = (0..top.n as u64).map(|i| (i * i + 1) % 2).collect();
         let ct = mod_switch(&top, &low, &encrypt(&mut rng, &top, &pk, &m));

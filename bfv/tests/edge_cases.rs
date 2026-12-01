@@ -57,7 +57,7 @@ fn hom_add_chain_noise_growth() {
     for i in 1..=7 {
         ct_acc = hom_add(&params, &ct_acc, &ct_one);
         let dec = decrypt(&params, &sk, &ct_acc);
-        let expected = (i + 1) % params.t;
+        let expected = (i + 1) % params.t();
         assert_eq!(dec[0], expected, "after {} adds, expected {} got {}", i, expected, dec[0]);
     }
 }
@@ -72,7 +72,7 @@ fn cross_key_decryption_fails() {
     let (sk_a, pk_a) = keygen(&mut rng, &params);
     let (sk_b, _pk_b) = keygen(&mut rng, &params);
 
-    let m: Vec<u64> = (0..params.n as u64).map(|i| (i * 7 + 3) % params.t).collect();
+    let m: Vec<u64> = (0..params.n() as u64).map(|i| (i * 7 + 3) % params.t()).collect();
     let ct = encrypt(&mut rng, &params, &pk_a, &m);
 
     // Correct key
@@ -147,7 +147,7 @@ fn n1024_random_roundtrip_many() {
 
     let mut seed = 0xCAFEu64;
     for _ in 0..5 {
-        let mut m = vec![0u64; params.n];
+        let mut m = vec![0u64; params.n()];
         for c in m.iter_mut() {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             *c = (seed >> 17) & 1; // t=2 binary

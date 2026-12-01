@@ -24,26 +24,33 @@ extern crate alloc;
 /// - [`Self::try_with_special_prime`] — data prime 과 P 를 따로.
 /// - [`Self::try_new`] / [`Self::try_new_auto_psi`] — P 자동: `2^61` 아래 가장 큰 NTT 소수 중 Q 에 없는 것
 ///   (key-switch 잡음 ≤ 1 bit). **61 bit 가 보안 예산에 더해진다**는 점에 주의.
+///
+/// # 필드는 비공개 (REF-6)
+///
+/// 이전엔 대부분 `pub` 이라 생성 뒤에 `params.secret_dist = SparseTernary(N + 1)` 로 검증을 우회하거나 `params.t`
+/// 만 바꿔 `delta_rns` / HPS 사전계산과 어긋나게 할 수 있었다. 읽기는 getter ([`Self::n`], [`Self::t`],
+/// [`Self::basis`] / [`Self::primes`], [`Self::ntt_tables`], …), 바꾸기는 다시 검증하는 생성자
+/// ([`Self::with_secret_dist`], `try_*`) 로만 한다.
 #[derive(Clone, Debug)]
 pub struct RnsBfvParams {
     /// Polynomial degree N (power of 2).
-    pub n: usize,
+    pub(crate) n: usize,
     /// RNS basis for ciphertext modulus Q = ∏ q_i.
-    pub basis: Arc<RnsBasis>,
+    pub(crate) basis: Arc<RnsBasis>,
     /// NTT tables per prime.
-    pub ntt_tables: Arc<Vec<NttTables>>,
+    pub(crate) ntt_tables: Arc<Vec<NttTables>>,
     /// Primitive 2N-th root ψ_i per prime (`ntt_tables[i]` 의 생성 인자). 하위 level params 재구성용.
-    pub psis: Vec<u64>,
+    pub(crate) psis: Vec<u64>,
     /// Plaintext modulus t.
-    pub t: u64,
+    pub(crate) t: u64,
     /// Δ = ⌊Q / t⌋ — encoded as RNS (Δ mod each q_i).
-    pub delta_rns: Vec<u64>,
+    pub(crate) delta_rns: Vec<u64>,
     /// 장기 secret `s` 의 분포 (기본 uniform ternary — 결정 B11). ephemeral `u` 는 항상 uniform (BFV-6).
-    pub secret_dist: SecretDist,
+    pub(crate) secret_dist: SecretDist,
     /// CBD η for error sampler.
-    pub cbd_eta: usize,
+    pub(crate) cbd_eta: usize,
     /// HPS 곱셈 / RNS-native decrypt 사전계산 (보조 basis P 포함).
-    pub hps: Arc<HpsContext>,
+    pub(crate) hps: Arc<HpsContext>,
     /// key-switching special prime P — 생성자만 정할 수 있다 (검증 우회 방지로 비공개, [`Self::special_prime`]).
     special_prime: u64,
     /// P 의 NTT table — 모든 key-switching key 와 하위 level params 가 공유 (키마다 다시 만들지 않음).
@@ -214,6 +221,64 @@ impl RnsBfvParams {
         self.special_prime
     }
 
+    /// Polynomial degree N (power of 2).
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// Plaintext modulus t.
+    pub fn t(&self) -> u64 {
+        self.t
+    }
+
+    /// data level 의 RNS basis (`Q = ∏ q_i`; `basis().primes`, `basis().q_bits()` 등).
+    pub fn basis(&self) -> &RnsBasis {
+        &self.basis
+    }
+
+    /// data prime `q_0, …, q_{k−1}` (`basis().primes` 와 같음).
+    pub fn primes(&self) -> &[u64] {
+        &self.basis.primes
+    }
+
+    /// 소수별 NTT table (`ntt_tables()[i]` ↔ `primes()[i]`).
+    pub fn ntt_tables(&self) -> &[NttTables] {
+        &self.ntt_tables
+    }
+
+    /// 소수별 primitive 2N-th root ψ_i (NTT table 의 생성 인자).
+    pub fn psis(&self) -> &[u64] {
+        &self.psis
+    }
+
+    /// `Δ mod q_i` (Δ = ⌊Q / t⌋).
+    pub fn delta_rns(&self) -> &[u64] {
+        &self.delta_rns
+    }
+
+    /// 장기 secret `s` 의 분포. ephemeral `u` 는 항상 uniform (BFV-6).
+    pub fn secret_dist(&self) -> SecretDist {
+        self.secret_dist
+    }
+
+    /// CBD η (error 분산 η/2).
+    pub fn cbd_eta(&self) -> usize {
+        self.cbd_eta
+    }
+
+    /// HPS 곱셈 / decrypt 사전계산 (저수준 — [`HpsContext`] doc).
+    pub fn hps(&self) -> &HpsContext {
+        &self.hps
+    }
+
+    /// secret 분포만 바꾼 사본 — **다시 검증한다** (`SparseTernary(h)` 의 h 범위 등). table 은 공유.
+    /// 필드를 직접 고치던 `params.secret_dist = …` 의 대체.
+    pub fn with_secret_dist(mut self, secret_dist: SecretDist) -> Result<Self, ParamError> {
+        crate::error::validate_secret_dist(self.n, secret_dist)?;
+        self.secret_dist = secret_dist;
+        Ok(self)
+    }
+
     /// P 의 NTT table (key switching 전용).
     pub(crate) fn special_ntt(&self) -> &NttTables {
         &self.special_ntt
@@ -298,7 +363,7 @@ mod tests {
         }
         // 61 개는 보조 소수 정확히 64 개 → 생성되고 실제로 동작.
         let p = RnsBfvParams::try_new_auto_psi(2, primes[..61].to_vec(), 3, u, 1).expect("k = 61 fits");
-        assert_eq!(p.hps.p_primes.len(), 64);
+        assert_eq!(p.hps.aux_primes().len(), 64);
         use rand_chacha::rand_core::SeedableRng;
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x62; 32]);
         let (sk, pk) = crate::rns_bfv::keygen(&mut rng, &p);

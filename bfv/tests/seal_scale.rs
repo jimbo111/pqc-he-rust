@@ -13,7 +13,7 @@ use bfv::rns_bfv::{
     decrypt::{decrypt, invariant_noise_budget},
     encrypt::encrypt,
     keygen::keygen,
-    mod_switch::{mod_switch, next_level_params, switch_sk},
+    mod_switch::{mod_switch, next_level_params},
     ops::{hom_add, hom_mul},
     relin::{keygen_relin, relinearize},
     params::RnsBfvParams,
@@ -99,9 +99,9 @@ fn mod_switch_chain_at_seal_scale() {
     let m = plaintext(3);
     let c = encrypt(&mut rng, &top, &pk, &m);
 
-    let (c_mid, sk_mid) = (mod_switch(&top, &mid, &c), switch_sk(&sk, &top, &mid));
+    let (c_mid, sk_mid) = (mod_switch(&top, &mid, &c), sk.at_level(&mid).unwrap());
     assert_eq!(decrypt(&mid, &sk_mid, &c_mid), m, "3 → 2 primes");
-    let (c_low, sk_low) = (mod_switch(&mid, &low, &c_mid), switch_sk(&sk_mid, &mid, &low));
+    let (c_low, sk_low) = (mod_switch(&mid, &low, &c_mid), sk_mid.at_level(&low).unwrap());
     assert_eq!(decrypt(&low, &sk_low, &c_low), m, "2 → 1 prime");
 
     // budget 은 prime 을 하나 뗄 때마다 대략 log2(q_ℓ) ≈ 36 비트씩 줄어야 한다.
@@ -152,7 +152,7 @@ fn hps_hom_mul_at_seal_scale() {
 
 /// 상수 평문 3 의 반복 제곱 (곱셈 + RNS relin) — 단계별 budget (fresh 포함). 복호가 틀리거나 budget 0 이면 멈춤.
 fn squaring_budgets(p: &RnsBfvParams, seed: u8) -> Vec<u32> {
-    let n = p.n;
+    let n = p.n();
     let mut rng = ChaCha20Rng::from_seed([seed; 32]);
     let (sk, pk) = keygen(&mut rng, p);
     let rk = keygen_relin(&mut rng, p, &sk);
@@ -217,7 +217,7 @@ fn n8192_depth_beyond_the_old_q_bound() {
     use lattice_math::primes::SEAL_N8192_Q_PRIMES;
     let n = 8192;
     let p = RnsBfvParams::from_coeff_modulus(n, SEAL_N8192_Q_PRIMES.to_vec(), T, SecretDist::UniformTernary, 21);
-    assert!(p.basis.q_total.is_none(), "Q must exceed 2^127");
+    assert!(p.basis().q_total.is_none(), "Q must exceed 2^127");
     assert_eq!((p.k(), p.special_prime()), (4, SEAL_N8192_Q_PRIMES[4]));
     assert_eq!((p.total_modulus_bits(), p.security_level()), (218, Some(128)));
     // BFV-1: 같은 data level 에 자동 61-bit special prime 을 얹으면 235 bit > 218 → 128-bit 주장 불가.

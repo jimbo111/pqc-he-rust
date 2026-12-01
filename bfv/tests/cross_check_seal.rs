@@ -46,7 +46,7 @@ mod live {
         decrypt::{decrypt, invariant_noise_budget},
         encrypt::encrypt,
         keygen::{keygen, RnsSecretKey},
-        mod_switch::{mod_switch, next_level_params, switch_sk},
+        mod_switch::{mod_switch, next_level_params},
         ops::{hom_add, hom_mul},
         params::RnsBfvParams,
         galois::{keygen_galois, rotate_columns, rotate_rows},
@@ -207,10 +207,10 @@ mod live {
 
     /// NTT 도메인 RNS 암호문 → 계수 도메인 residue (prime-major, 성분 연결).
     fn to_raw(p: &RnsBfvParams, ct: &RnsCiphertext) -> Vec<u64> {
-        let mut out = Vec::with_capacity(ct.dim() * p.k() * p.n);
+        let mut out = Vec::with_capacity(ct.dim() * p.k() * p.n());
         for comp in &ct.components {
             let mut c = comp.clone();
-            c.ntt_inverse_assign(&p.ntt_tables);
+            c.ntt_inverse_assign(p.ntt_tables());
             for r in &c.residues {
                 out.extend_from_slice(r);
             }
@@ -219,12 +219,12 @@ mod live {
     }
 
     fn from_raw(p: &RnsBfvParams, raw: &[u64]) -> RnsCiphertext {
-        let (n, k) = (p.n, p.k());
+        let (n, k) = (p.n(), p.k());
         let components = raw
             .chunks(k * n)
             .map(|poly| {
                 let mut c = RnsPoly { residues: poly.chunks(n).map(<[u64]>::to_vec).collect() };
-                c.ntt_forward_assign(&p.ntt_tables);
+                c.ntt_forward_assign(p.ntt_tables());
                 c
             })
             .collect();
@@ -232,14 +232,13 @@ mod live {
     }
 
     fn sk_from_raw(p: &RnsBfvParams, raw: &[u64]) -> RnsSecretKey {
-        let s_coeff = RnsPoly { residues: raw.chunks(p.n).map(<[u64]>::to_vec).collect() };
-        let mut s_ntt = s_coeff.clone();
-        s_ntt.ntt_forward_assign(&p.ntt_tables);
-        RnsSecretKey { s_coeff, s_ntt }
+        // SEAL 이 export 한 계수를 검증된 경로로: ternary + 소수 간 일관성을 `from_coeff_residues` 가 확인한다.
+        RnsSecretKey::from_coeff_residues(p, raw.chunks(p.n()).map(<[u64]>::to_vec).collect())
+            .expect("SEAL secret key must be a consistent ternary polynomial")
     }
 
     fn sk_to_raw(sk: &RnsSecretKey) -> Vec<u64> {
-        sk.s_coeff.residues.concat()
+        sk.coeff_residues().concat()
     }
 
     fn plaintext(n: usize, seed: u64) -> Vec<u64> {
@@ -357,7 +356,7 @@ mod live {
         let low = next_level_params(&top);
         let mut seal = Seal::n4096(5);
         let sk = sk_from_raw(&top, &seal.keygen());
-        let sk_low = switch_sk(&sk, &top, &low);
+        let sk_low = sk.at_level(&low).unwrap();
         let m = plaintext(4096, 50);
         let raw = seal.encrypt(&m);
 
@@ -433,7 +432,7 @@ mod live {
         assert_eq!(primes.len(), total_primes);
         let mut seal = Seal::new(n, &primes, 7);
         let p = params_for(&seal, &primes);
-        assert!(p.basis.q_total.is_none() && p.basis.q_bits() > 127, "data level must exceed 2^127");
+        assert!(p.basis().q_total.is_none() && p.basis().q_bits() > 127, "data level must exceed 2^127");
         // SEAL BFVDefault(N) 은 전체 coeff_modulus (special prime 포함) 가 HE Standard 128-bit 상한과 같다.
         let total_bits: u32 = primes.iter().map(|q| 64 - q.leading_zeros()).sum();
         assert_eq!(p.total_modulus_bits(), total_bits);
@@ -447,7 +446,7 @@ mod live {
         let c1 = from_raw(&p, &raw1);
         assert_eq!(decrypt(&p, &sk, &c1), m1, "SEAL n={n} ct → our decrypt");
         let (theirs, ours) = (seal.noise_budget(&raw1, 2), invariant_noise_budget(&p, &sk, &c1));
-        eprintln!("n={n} fresh: budget SEAL {theirs} / ours {ours} (Q bits {})", p.basis.q_bits());
+        eprintln!("n={n} fresh: budget SEAL {theirs} / ours {ours} (Q bits {})", p.basis().q_bits());
         assert!(theirs.abs_diff(ours) <= 1);
 
         // 우리 쪽에서 SEAL pk 없이 암호화하려면 우리 pk 가 필요 → 같은 sk 로 우리 keygen 대신 SEAL 암호문 사용.

@@ -15,7 +15,7 @@ use bfv::rns_bfv::{
         try_keygen_galois, try_rotate_columns, try_rotate_rows, GaloisKeys,
     },
     keygen::{keygen, RnsPublicKey, RnsSecretKey},
-    mod_switch::{mod_switch, next_level_params, switch_sk, try_mod_switch},
+    mod_switch::{mod_switch, next_level_params, try_mod_switch},
     ops::{hom_add, hom_mul, try_hom_add, try_hom_mul},
     params::RnsBfvParams,
     relin::{keygen_relin, relinearize, try_keygen_relin, try_relinearize, KeySwitchKey, RnsRelinKey},
@@ -244,7 +244,7 @@ fn secret_keys_and_levels_must_match_the_parameters() {
     let mut f = fixture();
     let p = f.p.clone();
     let low = next_level_params(&p);
-    let sk_low = switch_sk(&f.sk, &p, &low);
+    let sk_low = f.sk.at_level(&low).unwrap();
     // 다른 level 의 sk — 이전엔 RnsPoly assert.
     let want = Error::Level { what: "secret key", expected: 3, got: 2 };
     assert_eq!(try_decrypt(&p, &sk_low, &f.ct), Err(want.clone()));
@@ -280,7 +280,7 @@ fn key_switching_keys_must_match_the_parameters() {
     let mut f = fixture();
     let p = f.p.clone();
     let low = next_level_params(&p);
-    let sk_low = switch_sk(&f.sk, &p, &low);
+    let sk_low = f.sk.at_level(&low).unwrap();
     // 하위 level 에서 만든 키를 상위 level 에 쓰면 거부.
     let rk_low = keygen_relin(&mut f.rng, &low, &sk_low);
     let want = Error::KeyMismatch("ciphertext level above the key-switching key level");
@@ -398,7 +398,7 @@ fn galois_inputs_are_validated() {
     assert_eq!(err(vec![(4, k3.clone())]), Some(Error::InvalidGaloisElement(4)), "even");
     assert_eq!(err(vec![(2 * N as u64 + 1, k3.clone())]), Some(Error::InvalidGaloisElement(2 * N as u64 + 1)));
     let low = next_level_params(&p);
-    let sk_low = switch_sk(&f.sk, &p, &low);
+    let sk_low = f.sk.at_level(&low).unwrap();
     let low_key = keygen_galois(&mut f.rng, &low, &sk_low, &[1]).get(3).unwrap().clone();
     assert!(matches!(err(vec![(3, low_key)]), Some(Error::KeyMismatch(_))), "key from a lower level");
 }
