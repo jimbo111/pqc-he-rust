@@ -70,7 +70,7 @@ pub enum ParamError {
         /// 가장 작은 q_i.
         min_q: u64,
     },
-    /// `SparseTernary(h)` 의 h 가 0 이거나 N 초과.
+    /// `SparseTernary(h)` 의 h 가 `[min(64, N), N]` 밖 ([`crate::secret::MIN_SPARSE_WEIGHT`]).
     SparseWeight(usize),
     /// key-switching special prime P 가 소수가 아니거나, 범위 `[3, 2^62)` 밖이거나, `2N ∤ P − 1` 이거나,
     /// data prime 과 겹침 (RNS BFV 전용).
@@ -103,7 +103,11 @@ impl fmt::Display for ParamError {
             ParamError::EtaOutOfRange { eta, min_q } => {
                 write!(f, "CBD η = {eta} out of [1, 32] or too large for smallest prime {min_q}")
             }
-            ParamError::SparseWeight(h) => write!(f, "sparse ternary weight h = {h} must be in 1..=N"),
+            ParamError::SparseWeight(h) => write!(
+                f,
+                "sparse ternary weight h = {h} must be in min({}, N)..=N",
+                crate::secret::MIN_SPARSE_WEIGHT
+            ),
             ParamError::BadSpecialPrime(p) => write!(
                 f,
                 "special prime P = {p} must be a prime in [3, 2^62) with 2N | P − 1 that is not a data prime"
@@ -174,7 +178,8 @@ pub(crate) fn validate(
         return Err(ParamError::EtaOutOfRange { eta, min_q });
     }
     if let SecretDist::SparseTernary(h) = secret {
-        if h == 0 || h > n {
+        // 너무 가벼운 secret 은 조합 탐색으로 바로 깨진다 (BFV-6) — 하한의 근거는 `MIN_SPARSE_WEIGHT` doc.
+        if h < crate::secret::MIN_SPARSE_WEIGHT.min(n) || h > n {
             return Err(ParamError::SparseWeight(h));
         }
     }

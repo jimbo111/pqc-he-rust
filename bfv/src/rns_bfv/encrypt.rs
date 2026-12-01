@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::{signed_to_rns, RnsPublicKey};
 use super::params::RnsBfvParams;
+use crate::secret::SecretDist;
 
 extern crate alloc;
 
@@ -26,9 +27,10 @@ pub fn encrypt<R: RngCore + CryptoRng>(
     let k = params.k();
     let basis = &params.basis;
 
-    // u ← params.secret_dist, e1, e2 ← CBD — signed 로 한 번 뽑아 각 prime 으로 branchless 매핑.
+    // u ← uniform ternary, e1, e2 ← CBD — signed 로 한 번 뽑아 각 prime 으로 branchless 매핑.
     // ephemeral secret (u 노출 → 이 암호문 복호화 가능) → drop 시 zeroize (REVIEW R-07).
-    let u_signed = params.secret_dist.sample_signed(rng, n);
+    // u 는 `params.secret_dist` (장기 secret s 전용) 와 무관하게 항상 uniform (BFV-6 — `crate::secret` doc).
+    let u_signed = SecretDist::UniformTernary.sample_signed(rng, n);
     let e1_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
     let e2_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
     let mut u_ntt = Zeroizing::new(signed_to_rns(&u_signed, basis));
@@ -61,4 +63,37 @@ pub fn encrypt<R: RngCore + CryptoRng>(
     c1.add_assign(&e2_ntt, basis);
 
     RnsCiphertext { components: vec![c0, c1] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand_chacha::rand_core::SeedableRng;
+    use rand_chacha::ChaCha20Rng;
+
+    /// BFV-6 회귀 (RNS): pk = (B, 0) → `c0 = B·u + e1`, 첫 residue 에서 `u` 를 복원해 weight 를 본다.
+    #[test]
+    fn ephemeral_u_is_uniform_even_for_sparse_secret_params() {
+        let n = 1024;
+        let primes = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
+        let p = RnsBfvParams::new_auto_psi(n, primes, 2, SecretDist::SparseTernary(64), 21);
+        let big = 1u64 << 20;
+        let pk = RnsPublicKey {
+            b_ntt: RnsPoly { residues: vec![vec![big; n]; 2] },
+            a_ntt: RnsPoly { residues: vec![vec![0; n]; 2] },
+        };
+        let mut rng = ChaCha20Rng::from_seed([0x67; 32]);
+        let ct = encrypt(&mut rng, &p, &pk, &vec![0u64; n]);
+        let mut c0 = ct.components[0].clone();
+        c0.ntt_inverse_assign(&p.ntt_tables);
+        let q0 = p.basis.primes[0];
+        let weight = c0.residues[0]
+            .iter()
+            .filter(|&&c| {
+                let centered = if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 };
+                (centered + (big as i64) / 2).div_euclid(big as i64) != 0
+            })
+            .count();
+        assert!((weight as i64 - 683).abs() < 90, "ephemeral weight {weight} (sparse would be 64)");
+    }
 }

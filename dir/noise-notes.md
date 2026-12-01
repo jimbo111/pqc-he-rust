@@ -36,7 +36,7 @@ SEAL `Decryptor::invariant_noise_budget` 와 같은 정의 → SEAL cross-check 
 
 | 연산 | noise | budget 소모 (비트) |
 |---|---|---|
-| **Fresh** (public-key enc) | `v = −e·u + e₁ + e₂·s` → `‖v‖∞ ≤ η·(2h + 1)` (u, s 모두 weight h) | budget ≈ `log₂q − log₂(t·η·(2h+1)) − 1` (최악) — 전형은 ~5 비트 더 좋음 |
+| **Fresh** (public-key enc) | `v = −e·u + e₁ + e₂·s` → `‖v‖∞ ≤ η·(h_u + h + 1)` (s 는 weight h, **u 는 항상 uniform — h_u ≈ 2N/3**, 2026-12-01 BFV-6) | budget ≈ `log₂q − log₂(t·η·(2h+1)) − 1` (최악) — 전형은 ~5 비트 더 좋음 |
 | **HomAdd** | `v₁ + v₂` | ≤ 1 |
 | **HomMul** (tensor + `t/q` scale) | `≈ t·(1 + ‖s‖₁)·(‖v₁‖ + ‖v₂‖)` + 반올림 `≈ t·‖s‖₁²` | ≈ `log₂(t·(h+1)·2)` — h=64, t=2 이면 ≈ 8 |
 | **Relin** (single-prime, base 2^w) | `Σᵢ dᵢ·eᵢ`, `‖dᵢ‖∞ < 2^w` → 전형 `≈ √N·2^w·η·√k` | 첫 곱셈 직후엔 이것이 지배적 — w 를 줄이면 회복 (§3.2) |
@@ -76,6 +76,11 @@ log₂q ≳ fresh 비용 + d · (log₂(t·(h+1)) + 1) + relin 비용
 | 4096 | 50 | 2 | sparse64 | 2^4 | 40 | 40 | 31 | 22 | 13 | 4 | 0 | 4 |
 | 4096 | 50 | 257 | uniform | 2^16 | 31 | 30 | 12 | 0 | | | | 1 |
 | 4096 | 50 | 257 | sparse64 | 2^4 | 33 | 33 | 17 | 1 | 0 | | | 2 |
+
+> 2026-12-01 (BFV-6): 암호화의 ephemeral `u` 는 이제 sparse 파라미터에서도 uniform ternary 다. 위 표의
+> **sparse64 행의 fresh / +add 값은 그 전 (u 도 sparse) 측정**이라 지금은 uniform 행과 거의 같다 (≈ −2 bit).
+> 곱셈당 소모 (‖s‖₁ 이 지배) 와 depth 는 최대 1 단계 차이 — 필요하면 재측정할 것. `SparseTernary(h)` 는
+> `h ≥ min(64, N)` 만 허용.
 
 읽는 법:
 - **uniform 의 비용**: fresh −2 bit, 곱셈당 +1–2 bit → 같은 파라미터에서 depth 약 −1. 보안 표가 적용되는

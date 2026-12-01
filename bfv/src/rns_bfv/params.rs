@@ -38,7 +38,7 @@ pub struct RnsBfvParams {
     pub t: u64,
     /// Δ = ⌊Q / t⌋ — encoded as RNS (Δ mod each q_i).
     pub delta_rns: Vec<u64>,
-    /// secret `s` / ephemeral `u` 분포 (기본 uniform ternary — 결정 B11).
+    /// 장기 secret `s` 의 분포 (기본 uniform ternary — 결정 B11). ephemeral `u` 는 항상 uniform (BFV-6).
     pub secret_dist: SecretDist,
     /// CBD η for error sampler.
     pub cbd_eta: usize,
