@@ -3,12 +3,13 @@
 //! - [`sample_ternary_uniform_signed`] / [`sample_ternary_uniform`]: 각 계수 독립 균등 {−1, 0, 1}.
 //!   HE Standard 보안 표와 SEAL 이 전제하는 분포 (결정 B11 기본값). **constant-time** —
 //!   byte 를 뽑아 255 를 버리고 (확률 1/256, 출력과 독립) `mod 3` 후 branchless 매핑.
-//! - [`sample_ternary_hw`]: 정확히 h 개만 ±1 인 sparse 벡터 (Fisher-Yates). ⚠️ 위치가 secret
-//!   의존 메모리 접근 → variable-time. HE Standard 표가 적용되지 않음. opt-in 전용.
+//! - [`sample_ternary_hw`]: 정확히 h 개만 ±1 인 sparse 벡터 (Fisher-Yates, index 는 rejection sampling —
+//!   bias 없음). ⚠️ 위치가 secret 의존 메모리 접근 → variable-time. HE Standard 표가 적용되지 않음. opt-in 전용.
 
 use alloc::vec;
 use alloc::vec::Vec;
 use rand_core::RngCore;
+use zeroize::Zeroizing;
 
 extern crate alloc;
 
@@ -47,25 +48,44 @@ pub fn sample_ternary_uniform<R: RngCore>(rng: &mut R, n: usize, q: u64) -> Vec<
     out
 }
 
+/// `[0, bound)` 균등 index — **rejection sampling** (modulo bias 없음). `bound ≥ 1`.
+///
+/// `bound` 이상을 덮는 최소 2^b − 1 mask 로 자른 뒤 범위 밖이면 다시 뽑는다 (기대 시도 < 2 회).
+/// 거부된 값은 버려지고 채택된 값과 독립이라, 시도 횟수는 결과를 누출하지 않는다.
+fn uniform_index<R: RngCore>(rng: &mut R, bound: usize) -> usize {
+    debug_assert!(bound >= 1);
+    // bound − 1 의 최상위 bit 까지 덮는 mask (bound = 1 → 0).
+    let mask = u64::MAX.checked_shr((bound as u64 - 1).leading_zeros()).unwrap_or(0);
+    loop {
+        let r = rng.next_u64() & mask;
+        if r < bound as u64 {
+            return r as usize;
+        }
+    }
+}
+
 /// Ternary `s ∈ {-1, 0, +1}^N` with exactly `h` non-zero positions. Returned in mod-q form.
 ///
-/// ⚠️ variable-time (secret 위치 의존) — opt-in sparse secret 전용.
+/// ⚠️ variable-time (secret 위치 의존 메모리 접근) — opt-in sparse secret 전용.
+///
+/// - 위치 선택은 Fisher-Yates + rejection sampling index (이전 `next_u32() % (n − i)` 는 modulo bias —
+///   REVIEW BFV-6).
+/// - 위치 목록 (secret 의 support) 은 반환 전에 zeroize. **반환 벡터는 secret — 호출자가 zeroize** 해야 한다.
 pub fn sample_ternary_hw<R: RngCore>(rng: &mut R, n: usize, h: usize, q: u64) -> Vec<u64> {
     assert!(h <= n, "hamming weight {} exceeds polynomial degree {}", h, n);
     let mut s = vec![0u64; n];
 
     // Fisher-Yates shuffle 으로 h 개 위치 선택.
-    let mut positions: Vec<usize> = (0..n).collect();
+    let mut positions: Zeroizing<Vec<usize>> = Zeroizing::new((0..n).collect());
     for i in 0..h {
-        let r_byte = rng.next_u32() as usize;
-        let pick = i + (r_byte % (n - i));
+        let pick = i + uniform_index(rng, n - i);
         positions.swap(i, pick);
     }
 
-    // 첫 h positions 에 ±1 할당 (random sign).
-    for i in 0..h {
-        let bit = (rng.next_u32() & 1) as u64;
-        s[positions[i]] = if bit == 1 { 1 } else { q - 1 };
+    // 첫 h positions 에 ±1 할당 (random sign) — 부호는 branchless 선택 (1 또는 q − 1).
+    for &pos in &positions[..h] {
+        let neg = crate::mod_arith::ct_mask(rng.next_u32() & 1 == 0);
+        s[pos] = 1 ^ ((1 ^ (q - 1)) & neg);
     }
     s
 }
@@ -90,6 +110,78 @@ mod tests {
         let m = sample_ternary_uniform(&mut ChaCha20Rng::from_seed([9u8; 32]), 30_000, q);
         for (x, y) in s.iter().zip(&m) {
             assert_eq!(crate::sampler::signed_to_mod(*x, q), *y);
+        }
+    }
+
+    /// 대본대로 값을 내는 RNG — index 추출 방식을 결정적으로 구분하기 위한 것.
+    struct ScriptRng(alloc::collections::VecDeque<u64>);
+    impl RngCore for ScriptRng {
+        fn next_u32(&mut self) -> u32 {
+            self.next_u64() as u32
+        }
+        fn next_u64(&mut self) -> u64 {
+            self.0.pop_front().expect("script exhausted")
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            for chunk in dest.chunks_mut(8) {
+                let v = self.next_u64().to_le_bytes();
+                chunk.copy_from_slice(&v[..chunk.len()]);
+            }
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    /// 회귀 (BFV-6): 범위 밖 난수는 **버려야** 한다. n = 3, h = 1 → bound 3, mask 3.
+    /// 대본 [3, 1, sign]: rejection 은 3 을 버리고 1 을 골라 위치 1; 이전 `% 3` 은 3 → 0 (위치 0, bias 의 원인).
+    #[test]
+    fn hw_index_rejects_out_of_range_draws_instead_of_reducing() {
+        let q = 7681u64;
+        let mut rng = ScriptRng([3u64, 1, 1].into_iter().collect());
+        let s = sample_ternary_hw(&mut rng, 3, 1, q);
+        assert_eq!(s, vec![0, 1, 0], "out-of-range draw must be rejected, not reduced mod bound");
+        assert!(rng.0.is_empty(), "exactly: rejected draw, accepted draw, sign");
+        // 부호 bit 0 → −1 (q − 1).
+        let mut rng = ScriptRng([2u64, 0].into_iter().collect());
+        assert_eq!(sample_ternary_hw(&mut rng, 3, 1, q), vec![0, 0, q - 1]);
+    }
+
+    /// `uniform_index` 의 범위 + 균등성 (χ², 2 의 거듭제곱이 아닌 bound 포함).
+    #[test]
+    fn uniform_index_is_in_range_and_uniform() {
+        let mut rng = ChaCha20Rng::from_seed([0x31; 32]);
+        for bound in [1usize, 2, 3, 5, 7, 12, 100, 257] {
+            let draws = 2000 * bound;
+            let mut counts = vec![0u32; bound];
+            for _ in 0..draws {
+                counts[uniform_index(&mut rng, bound)] += 1; // 범위 밖이면 여기서 panic
+            }
+            let e = 2000f64;
+            let chi2: f64 = counts.iter().map(|&c| (c as f64 - e) * (c as f64 - e) / e).sum();
+            // 자유도 bound − 1; 평균 df, 표준편차 √(2df) → df + 5·√(2df) + 5 는 넉넉한 상한.
+            let df = (bound - 1) as f64;
+            assert!(chi2 <= df + 5.0 * (2.0 * df).sqrt() + 5.0, "bound={bound}: χ² = {chi2:.1}");
+        }
+        // 큰 bound (mask 가 u64 전체) 도 범위 안.
+        assert!(uniform_index(&mut rng, usize::MAX) < usize::MAX);
+    }
+
+    /// 모든 위치가 같은 확률로 support 에 들어가는지 (n = 6, h = 2 → 각 위치 1/3).
+    #[test]
+    fn hw_support_positions_are_uniform() {
+        let mut rng = ChaCha20Rng::from_seed([0x32; 32]);
+        let (n, h, trials) = (6usize, 2usize, 30_000usize);
+        let mut hits = vec![0u32; n];
+        for _ in 0..trials {
+            for (c, &v) in hits.iter_mut().zip(&sample_ternary_hw(&mut rng, n, h, 3)) {
+                *c += (v != 0) as u32;
+            }
+        }
+        // 기대 10_000, σ = √(30000·(1/3)·(2/3)) ≈ 82 → ±5σ.
+        for (i, &c) in hits.iter().enumerate() {
+            assert!((c as f64 - 10_000.0).abs() < 410.0, "position {i}: {c}");
         }
     }
 
