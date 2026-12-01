@@ -44,6 +44,9 @@ fn seal_prefix_not_set() {
 }
 
 #[cfg(seal_linked)]
+mod common;
+
+#[cfg(seal_linked)]
 mod live {
     use bfv::encoder::BatchEncoder;
     use bfv::rns_bfv::{
@@ -231,7 +234,7 @@ mod live {
     }
 
     fn params() -> RnsBfvParams {
-        let p = RnsBfvParams::from_coeff_modulus(4096, SEAL_N4096_Q_PRIMES.to_vec(), T, SecretDist::UniformTernary, 21);
+        let p = crate::common::seal_n4096_params(T);
         assert_eq!((p.k(), p.total_modulus_bits(), p.security_level()), (2, 109, Some(128)));
         p
     }
@@ -274,23 +277,6 @@ mod live {
                 (x >> 33) % T
             })
             .collect()
-    }
-
-    fn negacyclic_mul_mod_t(a: &[u64], b: &[u64]) -> Vec<u64> {
-        let n = a.len();
-        let mut out = vec![0u64; n];
-        for (i, &x) in a.iter().enumerate() {
-            for (j, &y) in b.iter().enumerate() {
-                let prod = x * y % T;
-                let k = i + j;
-                if k < n {
-                    out[k] = (out[k] + prod) % T;
-                } else {
-                    out[k - n] = (out[k - n] + T - prod) % T;
-                }
-            }
-        }
-        out
     }
 
     #[test]
@@ -340,7 +326,7 @@ mod live {
         let sum: Vec<u64> = m1.iter().zip(&m2).map(|(a, b)| (a + b) % T).collect();
         assert_eq!(seal.decrypt(&to_raw(&p, &hom_add(&p, &c1, &c2)), 2), sum, "our HomAdd");
 
-        let prod = negacyclic_mul_mod_t(&m1, &m2);
+        let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
         let ours3 = hom_mul(&p, &c1, &c2);
         let raw3 = to_raw(&p, &ours3);
         assert_eq!(seal.decrypt(&raw3, 3), prod, "our HPS HomMul (3 components) → SEAL decrypt");
@@ -362,7 +348,7 @@ mod live {
         let sk = sk_from_raw(&p, &seal.keygen());
         let (m1, m2) = (plaintext(4096, 30), plaintext(4096, 31));
         let (r1, r2) = (seal.encrypt(&m1), seal.encrypt(&m2));
-        let prod = negacyclic_mul_mod_t(&m1, &m2);
+        let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
         let three = seal.multiply(&r1, &r2, false);
         assert_eq!(decrypt(&p, &sk, &from_raw(&p, &three)), prod, "SEAL multiply (3 comp) → our decrypt");
         let two = seal.multiply(&r1, &r2, true);
@@ -478,7 +464,7 @@ mod live {
         let c2 = from_raw(&p, &seal.encrypt(&m2));
         let prod = relinearize(&p, &hom_mul(&p, &c1, &c2), &rk);
         let raw = to_raw(&p, &prod);
-        let want = negacyclic_mul_mod_t(&m1, &m2);
+        let want = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
         assert_eq!(seal.decrypt(&raw, 2), want, "our n={n} HomMul + relin → SEAL decrypt");
         assert_eq!(decrypt(&p, &sk, &prod), want);
         let seal_prod = seal.multiply(&raw1, &to_raw(&p, &c2), true);
