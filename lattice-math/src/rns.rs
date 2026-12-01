@@ -3,7 +3,7 @@
 //! Represents `x ∈ [0, Q)` (Q = ∏q_i) as `(x mod q_1, x mod q_2, ..., x mod q_k)`.
 //!
 //! - [`RnsBasis`] holds primes + precomputed `M_i = Q/q_i` factors.
-//! - [`RnsBasis::to_rns`] / [`RnsBasis::from_rns_u128`] — exact for small Q ≤ 2^128.
+//! - [`RnsBasis::to_rns`] / [`RnsBasis::from_rns_u128`] — exact, **Q < 2^127 전용** (`q_total` 이 `Some`).
 //! - [`RnsBasis::fast_bconv`] — approximate basis extension (`x + αQ`, α ∈ [0, k)).
 //! - [`BaseConverter`] — **exact centered** basis extension (HPS float 보정). basis 곱 크기 제한 없음 —
 //!   BFV HPS HomMul / RNS-native decrypt 의 primitive (REVIEW R-22, R-29).
@@ -202,7 +202,8 @@ impl RnsBasis {
 
     /// FastBconv: `(residues mod q_i)` in self basis → approximate `(residues mod p_j)` in target basis.
     ///
-    /// HPS variant 의 핵심 primitive — 단, 현재 `bfv` HomMul 은 lifted-CRT 경로를 써서 아직 미사용.
+    /// 보정 없는 근사판 — `bfv` 는 이것을 쓰지 않는다 (HPS HomMul / decrypt / mod switch 는 오차 `δ·Q` 를
+    /// f64 보정으로 제거하는 [`BaseConverter`] 를 쓴다). 참고·테스트용으로 남긴 스칼라 구현.
     /// 출력 = `x + δ·Q_src` (mod p_j), `δ ∈ [0, k)`. (real CRT reconstruction 후 mod p_j 가 exact, FastBconv 는 그 근사.)
     pub fn fast_bconv(&self, target: &RnsBasis, residues: &[u64]) -> Vec<u64> {
         assert_eq!(residues.len(), self.primes.len());

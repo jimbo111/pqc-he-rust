@@ -25,7 +25,8 @@ impl Poly {
         Self { coeffs: vec![0u64; n] }
     }
 
-    /// `coeffs.len() == n` assert.
+    /// 계수 벡터를 그대로 감싼다 (길이 = N). **검사 없음** — 길이가 차수와 맞는지, 각 계수가 `[0, q)` 인지는
+    /// 호출자 책임 (이 타입은 `n` / `q` 를 모른다).
     pub fn from_coeffs(coeffs: Vec<u64>) -> Self {
         Self { coeffs }
     }

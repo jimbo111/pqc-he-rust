@@ -4,7 +4,7 @@
 //! NTT 변환은 prime 별 독립적으로.
 //!
 //! HomAdd / pointwise mul 등 trivially RNS (per-prime).
-//! Reconstruction to lifted integer requires CRT (제공: u128 for Q < 2^128).
+//! Reconstruction to lifted integer requires CRT (제공: u128 for Q < 2^127 — `RnsBasis::q_total` 이 `Some` 일 때만).
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -38,10 +38,19 @@ impl RnsPoly {
         self.residues.len()
     }
 
-    /// Convert a single coefficient-domain polynomial (mod single prime) into RnsPoly
-    /// over given basis. Caller must ensure each `p[j] < basis.primes[i]` per i.
+    /// k 개 prime 의 residue 벡터 전체 (`residues[i][j]` = 계수 j mod prime i) 로부터 생성.
+    ///
+    /// 호출자가 보장할 것: 모든 벡터의 길이가 같고 (N), `residues[i][j] < basis.primes[i]`.
+    pub fn from_residues(residues: Vec<Vec<u64>>) -> Self {
+        debug_assert!(residues.windows(2).all(|w| w[0].len() == w[1].len()), "residue vectors must share length N");
+        Self { residues }
+    }
+
+    /// [`Self::from_residues`] 의 옛 이름 — **deprecated alias**. 이름과 달리 "단일 prime 다항식" 이 아니라
+    /// k 개 residue 벡터 전체를 받는다. 새 코드는 `from_residues` 를 쓸 것.
+    /// (`#[deprecated]` 속성은 `bfv` 의 호출부를 옮긴 뒤에 붙인다 — 지금 붙이면 `-D warnings` 게이트가 깨진다.)
     pub fn from_single_prime(coeffs_per_prime: Vec<Vec<u64>>) -> Self {
-        Self { residues: coeffs_per_prime }
+        Self::from_residues(coeffs_per_prime)
     }
 
     /// Lift each coefficient from RNS to u128 via exact CRT. **Q < 2^127 전용** (`basis.q_total` 이 `Some`).
@@ -83,8 +92,11 @@ impl RnsPoly {
         }
     }
 
-    /// `self -= other`.
+    /// `self -= other`. 길이 (k, N) 가 다르면 panic — 이전엔 더 긴 `other` 가 조용히 잘렸다 (REVIEW REF-11).
     pub fn sub_assign(&mut self, other: &Self, basis: &RnsBasis) {
+        assert_eq!(self.k(), basis.primes.len());
+        assert_eq!(self.k(), other.k());
+        assert_eq!(self.n(), other.n());
         for i in 0..self.k() {
             let m = &basis.moduli[i];
             for j in 0..self.n() {
@@ -93,8 +105,11 @@ impl RnsPoly {
         }
     }
 
-    /// Pointwise mul (assumes both already in NTT domain per prime).
+    /// Pointwise mul (assumes both already in NTT domain per prime). 길이 (k, N) 가 다르면 panic.
     pub fn pointwise_mul_assign(&mut self, other: &Self, basis: &RnsBasis) {
+        assert_eq!(self.k(), basis.primes.len());
+        assert_eq!(self.k(), other.k());
+        assert_eq!(self.n(), other.n());
         for i in 0..self.k() {
             let m = &basis.moduli[i];
             for j in 0..self.n() {
@@ -103,8 +118,9 @@ impl RnsPoly {
         }
     }
 
-    /// Negate self per-prime.
+    /// Negate self per-prime. `k` 가 basis 와 다르면 panic.
     pub fn neg_assign(&mut self, basis: &RnsBasis) {
+        assert_eq!(self.k(), basis.primes.len());
         for i in 0..self.k() {
             let m = &basis.moduli[i];
             for j in 0..self.n() {
@@ -167,6 +183,43 @@ mod tests {
         c.add_assign(&b, &basis);
         let lifted = c.to_lifted_u128(&basis);
         assert_eq!(lifted, vec![101u128, 202, 303, 404]);
+    }
+
+    /// 회귀 (REF-11): 더 긴 `other` (N 또는 k) 는 조용히 잘리지 않고 panic 해야 한다.
+    #[test]
+    fn length_mismatch_panics_in_every_binary_op() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let basis = small_basis();
+        let k = basis.primes.len();
+        let short = RnsPoly::zero(4, k);
+        let longer_n = RnsPoly::zero(8, k);
+        let more_k = RnsPoly::zero(4, k + 1);
+        type Op = fn(&mut RnsPoly, &RnsPoly, &RnsBasis);
+        let ops: [(&str, Op); 3] = [
+            ("add", RnsPoly::add_assign),
+            ("sub", RnsPoly::sub_assign),
+            ("mul", RnsPoly::pointwise_mul_assign),
+        ];
+        for (name, op) in ops {
+            for other in [&longer_n, &more_k] {
+                let mut a = short.clone();
+                let r = catch_unwind(AssertUnwindSafe(|| op(&mut a, other, &basis)));
+                assert!(r.is_err(), "{name}: longer other must panic, not be truncated");
+            }
+            // self 가 basis 보다 prime 이 적은 경우도.
+            let mut a = RnsPoly::zero(4, k - 1);
+            let other = a.clone();
+            assert!(catch_unwind(AssertUnwindSafe(|| op(&mut a, &other, &basis))).is_err(), "{name}: k < basis");
+        }
+        let mut a = RnsPoly::zero(4, k - 1);
+        assert!(catch_unwind(AssertUnwindSafe(|| a.neg_assign(&basis))).is_err(), "neg: k < basis");
+    }
+
+    #[test]
+    fn from_residues_and_legacy_alias_agree() {
+        let r = vec![vec![1u64, 2], vec![3, 4], vec![5, 6]];
+        assert_eq!(RnsPoly::from_residues(r.clone()), RnsPoly::from_single_prime(r.clone()));
+        assert_eq!(RnsPoly::from_residues(r.clone()).residues, r);
     }
 
     #[test]
