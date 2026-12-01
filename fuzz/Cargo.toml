@@ -47,3 +47,10 @@ path = "fuzz_targets/bfv_ct_malformed.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "bfv_enc_differential"
+path = "fuzz_targets/bfv_enc_differential.rs"
+test = false
+doc = false
+bench = false
