@@ -24,8 +24,12 @@ budget = bits(q) − bits(max_j |[t·m̃_j]_q|) − 1        (0 이하는 0)
 
 SEAL `Decryptor::invariant_noise_budget` 와 같은 정의 → SEAL cross-check 시 숫자를 직접 비교 가능.
 
-- **budget > 0 ⇒ 복호화 정확** (테스트 `noise_budget_tracks_decryption_correctness` 가 고정).
+- **잡음이 아직 Q/2 를 넘지 않았다면** budget > 0 ⇒ 복호화 정확 (테스트 `noise_budget_tracks_decryption_correctness`
+  가 고정).
 - budget = 0 이어도 우연히 맞을 수 있다 — 역은 성립 안 함.
+- ⚠️ budget 은 `[t·m̃]_q` 의 centered 크기라 **이미 넘친 (wrap 한) 암호문도 확률 ≈ 2^−B 로 "budget ≥ B" 로 보인다**
+  (2026-12-01, fuzz 확장 중 확인: q = 17, t = 8 은 fresh 부터 budget 1 인데 복호가 틀림). 정상 회로의 여유를 재는
+  진단값이지 임의 암호문의 정확성 증명이 아니다 — 자동 검사에는 넉넉한 하한 (fuzz target 은 30 bit) 을 둘 것.
 
 ---
 
@@ -188,6 +192,9 @@ relin 은 0 bit.
 ## 4. 파라미터 고르는 순서 (현재 코드 기준)
 
 1. 필요한 곱셈 depth d 와 평문 modulus t 를 정한다 (batching 이면 t 소수, t ≡ 1 mod 2N).
+   **t² 은 Q 보다 충분히 작아야 한다**: 복호 조건은 `|t·v − (Q mod t)·m| < Q/2` 이고 둘째 항이 t² 까지 커진다.
+   파라미터 검증은 `Δ = ⌊Q/t⌋ ≥ 2` 만 보므로 `t ≈ 2^61, Q ≈ 2^89` 같은 조합은 생성은 되지만 fresh 암호문도 복호가
+   틀린다 (2026-12-01 fuzz 로 확인 — budget 0).
 2. §2 식으로 필요한 log q 를 어림 → 보안 표 (HE Standard, 결정 B11 이후 `security_level()`) 로 최소 N 결정.
    RNS 변종은 **special prime 까지 합친 비트 수**가 표 안이어야 한다 (§3.5) — data level 에 쓸 수 있는 건
    `상한 − bits(P)`.

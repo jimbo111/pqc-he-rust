@@ -66,7 +66,10 @@ pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> 
 /// budget = bits(q) − bits(max_j |[t·m̃_j]_q|) − 1      (음수면 0 으로 clamp)
 /// ```
 ///
-/// budget > 0 이면 복호화가 정확함이 보장된다. 0 이면 실패했거나 직전. 곱셈마다 대략
+/// **잡음이 아직 `q/2` 를 넘지 않은** 암호문에서는 budget > 0 ⇔ 복호화 정확이고, 0 이면 실패했거나 직전이다.
+/// 주의: budget 은 `[t·m̃]_q` 의 centered 크기라 **이미 잡음이 넘친 (wrap 한) 암호문도 확률 ≈ 2^−B 로
+/// "budget ≥ B" 로 보인다** — 작은 q 에서는 흔하다 (q = 17, t = 8 은 fresh 부터 budget 1 인데 복호가 틀림).
+/// 즉 budget 은 정상 회로의 여유를 재는 진단값이지, 임의 암호문의 정확성 증명이 아니다. 곱셈마다 대략
 /// `log2(t·N·‖s‖)` 비트씩 소모 — `dir/noise-notes.md` 참조 (REVIEW R-20).
 pub fn invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> u32 {
     let m_tilde = phase(params, sk, ct);
