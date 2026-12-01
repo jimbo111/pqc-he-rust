@@ -10,6 +10,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 use crate::mod_arith::Modulus;
 
@@ -135,9 +136,12 @@ impl RnsBasis {
     }
 
     /// Garner mixed-radix 재구성: residue → `x ∈ [0, Q)` 의 limbs.
-    fn reconstruct(&self, residues: &[u64]) -> Vec<u64> {
+    ///
+    /// decrypt 의 noise 진단에서 `x` 는 **정확한 phase** (secret) — mixed-radix digit `v` 와 결과 limb 를
+    /// `Zeroizing` 으로 감싸고, 재할당 (지워지지 않는 옛 buffer) 이 없도록 용량을 미리 잡는다 (REVIEW BFV-5 / REF-3).
+    fn reconstruct(&self, residues: &[u64]) -> Zeroizing<Vec<u64>> {
         let k = self.primes.len();
-        let mut v = vec![0u64; k];
+        let mut v = Zeroizing::new(vec![0u64; k]);
         for i in 0..k {
             let m = &self.moduli[i];
             // (v_0 + v_1 q_0 + … + v_{i−1} q_0⋯q_{i−2}) mod q_i (Horner).
@@ -147,22 +151,29 @@ impl RnsBasis {
             }
             v[i] = m.mul(m.sub(residues[i] % m.q, acc), self.garner_inv[i]);
         }
-        let mut x = vec![v[k - 1]];
+        // x < Q < 2^(62k) → limb ≤ k 개. +1 은 `mul_add` 의 carry push 여유 (재할당 방지).
+        let mut x = Zeroizing::new(Vec::with_capacity(k + 1));
+        x.push(v[k - 1]);
         for i in (0..k - 1).rev() {
             big::mul_add(&mut x, self.primes[i], v[i]);
         }
+        debug_assert!(x.len() <= k);
         big::trim(&mut x);
         x
     }
 
     /// residue 가 나타내는 값의 **centered** 대표값 `x̄ ∈ (−Q/2, Q/2]` 의 `|x̄|` bit 수 — Q 크기 무관 (정확).
+    ///
+    /// ⚠️ **진단용 — constant-time 이 아니다.** Garner 재구성의 limb 수·비교·`bits` 가 값에 의존한다.
+    /// noise budget 측정 (`invariant_noise_budget`) 같은 진단 경로에서만 쓰고, 복호 경로에 넣지 말 것.
+    /// 중간값 (mixed-radix digit, 재구성한 `x`, `Q − x`) 은 반환 전에 zeroize 한다.
     pub fn centered_abs_bits(&self, residues: &[u64]) -> u32 {
         assert_eq!(residues.len(), self.primes.len());
         let x = self.reconstruct(residues);
-        let mut two_x = x.clone();
-        big::mul_add(&mut two_x, 2, 0);
-        if big::cmp(&two_x, &self.q_limbs) == core::cmp::Ordering::Greater {
-            big::bits(&big::sub(&self.q_limbs, &x))
+        // 2x > Q ⇔ x > Q − x. (`2x` 를 따로 만들지 않는다 — secret 사본 하나 줄임.)
+        let neg = Zeroizing::new(big::sub(&self.q_limbs, &x));
+        if big::cmp(&x, &neg) == core::cmp::Ordering::Greater {
+            big::bits(&neg)
         } else {
             big::bits(&x)
         }
@@ -535,6 +546,20 @@ mod tests {
             assert_eq!(b.centered_abs_bits(&b.to_rns(x)), 128 - c.leading_zeros(), "x={x}");
         }
         assert_eq!(b.q_bits(), 128 - q.leading_zeros());
+    }
+
+    /// `2x > Q` 판정을 `x > Q − x` 로 바꾼 뒤에도 모든 x 에서 u128 기준과 같은지 (작은 basis 전수 + 홀수/짝수 Q).
+    #[test]
+    fn centered_bits_exhaustive_small_bases() {
+        for primes in [vec![3u64, 5, 7], vec![2, 3, 5], vec![13], vec![113, 127]] {
+            let b = RnsBasis::new(primes);
+            let q = b.q_total.unwrap();
+            for x in 0..q {
+                // centered 대표값 (−Q/2, Q/2]: 2x > Q 이면 −(Q − x).
+                let c = if 2 * x > q { q - x } else { x };
+                assert_eq!(b.centered_abs_bits(&b.to_rns(x)), 128 - c.leading_zeros(), "Q={q} x={x}");
+            }
+        }
     }
 
     /// 40 개 (> 이전 한도 16) 원본 소수 — 주기적 reduce 경로 포함, 작은 centered 값이 정확히 옮겨지는지.
