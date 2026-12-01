@@ -326,6 +326,8 @@ impl BaseConverter {
                 output[j].as_mut()[c] = mb.sub(s, mb.mul(v, self.a_mod_b[j]));
             }
         }
+        // y = [x·(A/a_i)^{-1}]_{a_i} 는 입력에서 유도된 값 — decrypt 경로에선 phase (secret). 호출당 한 번 지운다.
+        zeroize::Zeroize::zeroize(&mut y);
     }
 }
 

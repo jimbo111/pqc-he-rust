@@ -11,17 +11,23 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use rand_core::RngCore;
+use zeroize::{Zeroize, Zeroizing};
 
 extern crate alloc;
 
 /// CBD(η) — n signed samples in `[−η, η]`. Constant-time (popcount 차이, 분기 없음). `η ≤ 32`.
+///
+/// 반환값은 secret (오차 / secret key 계수) — **호출자가 zeroize** 해야 한다. 내부의 난수 byte buffer 는
+/// 반환 전에 지운다 (REVIEW REF-3 / BFV-11).
 pub fn sample_cbd_signed<R: RngCore>(rng: &mut R, n: usize, eta: usize) -> Vec<i64> {
     assert!((1..=32).contains(&eta), "η must be in [1, 32]");
     let mut out = vec![0i64; n];
+    // 2η bits = a (η bits) || b (η bits).
+    let need_bytes = (2 * eta).div_ceil(8);
+    // 난수 byte = sample 을 그대로 결정하는 secret. loop 밖에 두고 끝에서 한 번 지운다
+    // (need_bytes 밖의 byte 는 항상 0 이라 매번 초기화할 필요 없음).
+    let mut buf = [0u8; 8];
     for c in out.iter_mut() {
-        // 2η bits = a (η bits) || b (η bits).
-        let need_bytes = (2 * eta).div_ceil(8);
-        let mut buf = [0u8; 8];
         rng.fill_bytes(&mut buf[..need_bytes]);
         let raw = u64::from_le_bytes(buf);
         let mask = (1u64 << eta) - 1;
@@ -31,6 +37,7 @@ pub fn sample_cbd_signed<R: RngCore>(rng: &mut R, n: usize, eta: usize) -> Vec<i
         let b_pop = b.count_ones() as i64;
         *c = a_pop - b_pop; // ∈ [-η, η]
     }
+    buf.zeroize();
     out
 }
 
@@ -40,10 +47,9 @@ pub fn sample_cbd_signed<R: RngCore>(rng: &mut R, n: usize, eta: usize) -> Vec<i
 /// 보강). 이제 [`crate::sampler::signed_to_mod`] 로 branchless 매핑.
 pub fn sample_cbd_poly<R: RngCore>(rng: &mut R, n: usize, eta: usize, q: u64) -> Vec<u64> {
     assert!(2 * (eta as u64) < q, "CBD η = {eta} too large for q = {q}");
-    let mut signed = sample_cbd_signed(rng, n, eta);
-    let out = signed.iter().map(|&x| crate::sampler::signed_to_mod(x, q)).collect();
-    signed.fill(0);
-    out
+    // `fill(0)` 은 직후 drop 되는 buffer 에 대한 dead store 라 지워질 수 있다 → `Zeroizing` (volatile write).
+    let signed = Zeroizing::new(sample_cbd_signed(rng, n, eta));
+    signed.iter().map(|&x| crate::sampler::signed_to_mod(x, q)).collect()
 }
 
 #[cfg(test)]
@@ -54,6 +60,29 @@ mod tests {
 
     fn signed_value(c: u64, q: u64) -> i64 {
         if c > q / 2 { (c as i64) - q as i64 } else { c as i64 }
+    }
+
+    /// zeroize 리팩터 (buffer 를 loop 밖으로, `Zeroizing`) 가 출력·RNG 소비를 바꾸지 않았는지:
+    /// 고정 seed 값 pin + mod-q 판 == signed 판의 사상.
+    #[test]
+    fn cbd_fixed_seed_output_is_pinned_and_poly_matches_signed() {
+        for eta in [1usize, 2, 3, 4, 21, 32] {
+            let q = 12289u64;
+            let signed = sample_cbd_signed(&mut ChaCha20Rng::from_seed([0x5A; 32]), 257, eta);
+            let poly = sample_cbd_poly(&mut ChaCha20Rng::from_seed([0x5A; 32]), 257, eta, q);
+            for (x, y) in signed.iter().zip(&poly) {
+                assert_eq!(crate::sampler::signed_to_mod(*x, q), *y, "η={eta}");
+            }
+            // 참조 구현 (sample 마다 새 buffer) 과 같은 stream.
+            let mut rng = ChaCha20Rng::from_seed([0x5A; 32]);
+            for &x in &signed {
+                let mut buf = [0u8; 8];
+                rng.fill_bytes(&mut buf[..(2 * eta).div_ceil(8)]);
+                let raw = u64::from_le_bytes(buf);
+                let mask = (1u64 << eta) - 1;
+                assert_eq!(x, (raw & mask).count_ones() as i64 - ((raw >> eta) & mask).count_ones() as i64);
+            }
+        }
     }
 
     #[test]
