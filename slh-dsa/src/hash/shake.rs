@@ -143,6 +143,8 @@ fn shake256(out_bytes: usize, parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
+impl<const N: usize> super::sealed::Sealed for ShakeHash<N> {}
+
 impl<const N: usize> HashFns for ShakeHash<N> {
     const N: usize = N;
     /// SHAKE 는 `PK.seed` 바이트 그대로 — 16–32 byte 흡수는 permutation 을 일으키지 않아,

@@ -326,6 +326,8 @@ impl<const N: usize> Sha2Hash<N> {
     const WIDE: bool = N > 16;
 }
 
+impl<const N: usize> super::sealed::Sealed for Sha2Hash<N> {}
+
 impl<const N: usize> HashFns for Sha2Hash<N> {
     const N: usize = N;
     type Ctx = Sha2Ctx;
