@@ -23,13 +23,22 @@ extern crate alloc;
 /// 값은 Garner mixed-radix 재구성 ([`Self::centered_abs_bits`], [`Self::q_bits`]) 으로 다룬다.
 #[derive(Clone, Debug)]
 pub struct RnsBasis {
-    /// Prime moduli (각 ≥ 2). 모두 pairwise coprime 가정.
+    /// Prime moduli — 서로 다른 소수 (생성 시 검사).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::primes`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
+    /// `moduli` / `m_i_inv` / private Garner 상수 · `Q` limb 가 모두 이 목록에서 계산된다.
     pub primes: Vec<u64>,
     /// `Modulus` wrapper per prime.
+    ///
+    /// **Getter 를 쓸 것** ([`Self::moduli`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub moduli: Vec<Modulus>,
     /// `Q = ∏ primes` — **Q < 2^127 일 때만 `Some`** (u128 CRT 경로용).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::q_total`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub q_total: Option<u128>,
     /// `M_i^{-1} mod q_i` (`M_i = Q / q_i`, 각 prime 내).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::m_i_inv`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     pub m_i_inv: Vec<u64>,
     /// Garner 상수 `(q_0 ⋯ q_{i−1})^{-1} mod q_i` (i ≥ 1; `[0]` 은 1).
     garner_inv: Vec<u64>,
@@ -128,6 +137,42 @@ impl RnsBasis {
             big::mul_add(&mut q_limbs, p, 0);
         }
         Self { primes, moduli, q_total, m_i_inv, garner_inv, q_limbs }
+    }
+
+    /// basis 의 소수 목록 `q_0, …, q_{k−1}`.
+    #[inline]
+    pub fn primes(&self) -> &[u64] {
+        &self.primes
+    }
+
+    /// 소수별 [`Modulus`] (`primes()` 와 같은 순서).
+    #[inline]
+    pub fn moduli(&self) -> &[Modulus] {
+        &self.moduli
+    }
+
+    /// basis 크기 k (소수 개수, ≥ 1).
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.primes.len()
+    }
+
+    /// 항상 `false` — basis 는 소수를 1 개 이상 갖는다 (`len` 과 짝을 맞추기 위한 것).
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.primes.is_empty()
+    }
+
+    /// `Q = ∏ q_i` — **Q < 2^127 일 때만 `Some`** (u128 CRT 경로용). 큰 Q 는 [`Self::q_bits`].
+    #[inline]
+    pub fn q_total(&self) -> Option<u128> {
+        self.q_total
+    }
+
+    /// `(Q/q_i)^{-1} mod q_i` (`primes()` 와 같은 순서).
+    #[inline]
+    pub fn m_i_inv(&self) -> &[u64] {
+        &self.m_i_inv
     }
 
     /// Q 의 정확한 bit 수.
@@ -391,6 +436,25 @@ mod tests {
     fn small_basis() -> RnsBasis {
         // 3 small NTT-friendly primes (just for arithmetic; pairwise coprime).
         RnsBasis::new(vec![113, 127, 131])
+    }
+
+    #[test]
+    fn getters_match_construction() {
+        let b = small_basis();
+        assert_eq!(b.primes(), &[113, 127, 131]);
+        assert_eq!((b.len(), b.is_empty()), (3, false));
+        assert_eq!(b.q_total(), Some(113 * 127 * 131));
+        assert_eq!(b.q_bits(), 128 - (113u128 * 127 * 131).leading_zeros());
+        for ((m, &p), &inv) in b.moduli().iter().zip(b.primes()).zip(b.m_i_inv()) {
+            assert_eq!(m.q(), p);
+            // (Q/q_i) · (Q/q_i)^{-1} ≡ 1 (mod q_i).
+            let hat = (b.q_total().unwrap() / p as u128 % p as u128) as u64;
+            assert_eq!(m.mul(hat, inv), 1);
+        }
+        // Q ≥ 2^127 이면 q_total 은 None, q_bits 는 정확.
+        let big = RnsBasis::new(vec![(1 << 61) - 1, (1 << 62) - 57, 2305843009213693921]);
+        assert_eq!(big.q_total(), None);
+        assert!(big.q_bits() > 127);
     }
 
     #[test]

@@ -38,6 +38,9 @@ fn csub(x: u64, q: u64) -> u64 {
 #[derive(Clone, Copy, Debug)]
 pub struct Modulus {
     /// 소수 q, `2 ≤ q < 2^62` (생성 시 검사).
+    ///
+    /// **Getter 를 쓸 것** ([`Self::q`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
+    /// Barrett 상수 (`mu_hi`, `mu_lo`) 가 이 값에서 계산되므로, 생성 뒤에 바꾸면 모든 곱셈이 조용히 틀린다.
     pub q: u64,
     /// Barrett 상수 `μ = ⌊(2^128 − 1)/q⌋` 의 상위 64 bit.
     mu_hi: u64,
@@ -55,6 +58,12 @@ impl Modulus {
         assert!(q < Self::MAX_Q, "modulus must be < 2^62 (add / NTT butterfly overflow headroom)");
         let mu = u128::MAX / q as u128;
         Self { q, mu_hi: (mu >> 64) as u64, mu_lo: mu as u64 }
+    }
+
+    /// modulus `q` (`2 ≤ q < 2^62`).
+    #[inline(always)]
+    pub const fn q(&self) -> u64 {
+        self.q
     }
 
     /// `x mod q` for **any** `x < 2^128` — Barrett, 나눗셈 없음.
@@ -173,6 +182,7 @@ mod tests {
     fn accepts_largest_allowed_modulus_and_add_is_exact() {
         let q = Modulus::MAX_Q - 57; // 2^62 − 57 (prime)
         let m = Modulus::new(q);
+        assert_eq!(m.q(), q);
         assert_eq!(m.add(q - 1, q - 1), q - 2);
         assert_eq!(m.sub(0, q - 1), 1);
     }
