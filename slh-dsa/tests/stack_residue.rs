@@ -12,7 +12,7 @@
 //! - needle 을 **byte 그대로** 찾는다. `sha2::compress256` software fallback 의 byte-swap 된 message
 //!   schedule 같은 변형된 사본은 잡지 못한다 (SHA-NI 가 있으면 레지스터에만 있음).
 //!
-//! 수정 전 (RustCrypto hasher 객체): `prf_alone` 2 hit, `hmac_midstates` inner 1 + outer 1 hit,
+//! 수정 전 (RustCrypto hasher 객체): `prf_alone` 2 hit, `prf_msg` 의 HMAC midstate inner 1 + outer 1 hit,
 //! `sign_sha2_128f` 1 hit (1697 B 아래). 수정 후: 모두 0.
 #![cfg(all(not(debug_assertions), target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 
@@ -105,10 +105,13 @@ fn prf_alone_leaves_no_sk_seed() {
         let ctx = H::ctx(&pattern(H::N, 0x77, 7, 0x42));
         poison();
         let out = deeper(|| H::prf(&ctx, black_box(&sk_seed), &Adrs::new()));
-        let (hits, untouched) = scan(&[&sk_seed]);
+        // SHA-2 블록은 `ADRSc (22 B) ‖ SK.seed` — software SHA-256 의 message schedule 은 블록을 big-endian
+        // u32 로 읽어 둔다. SK.seed[2..14] 가 word 6..9 에 정렬되므로 4 bytes 씩 뒤집힌 형태도 찾는다.
+        let swapped: Vec<u8> = sk_seed[2..14].chunks(4).flat_map(|w| w.iter().rev().copied()).collect();
+        let (hits, untouched) = scan(&[&sk_seed, &swapped]);
         black_box(out);
         assert!(untouched > DEPTH / 2);
-        assert_eq!(hits[0], 0, "{name}: SK.seed left on the stack by PRF");
+        assert_eq!(hits, [0, 0], "{name}: [SK.seed, byte-swapped SK.seed words] left on the stack by PRF");
     }
     on_big_stack(|| {
         check::<Sha2Hash<16>>("SHA2 n=16");
@@ -116,6 +119,52 @@ fn prf_alone_leaves_no_sk_seed() {
         check::<Sha2Hash<32>>("SHA2 n=32");
         check::<ShakeHash<16>>("SHAKE n=16");
         check::<ShakeHash<32>>("SHAKE n=32");
+    });
+}
+
+/// `K' ⊕ pad` 한 블록을 흡수한 SHA-256 / SHA-512 state 를 메모리 표현 (native-endian word) 그대로.
+fn hmac_midstates(key: &[u8], wide: bool) -> (Vec<u8>, Vec<u8>) {
+    let mid = |pad: u8| -> Vec<u8> {
+        if wide {
+            let mut block = [pad; 128];
+            key.iter().zip(block.iter_mut()).for_each(|(k, b)| *b ^= k);
+            let mut st: [u64; 8] = [
+                0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+                0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+            ];
+            sha2::compress512(&mut st, &[block.into()]);
+            st.iter().flat_map(|w| w.to_ne_bytes()).collect()
+        } else {
+            let mut block = [pad; 64];
+            key.iter().zip(block.iter_mut()).for_each(|(k, b)| *b ^= k);
+            let mut st: [u32; 8] =
+                [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+            sha2::compress256(&mut st, &[block.into()]);
+            st.iter().flat_map(|w| w.to_ne_bytes()).collect()
+        }
+    };
+    (mid(0x36), mid(0x5c))
+}
+
+/// SLH-3: `PRF_msg` (SHA-2 = HMAC) 단독 호출 후 `SK.prf` 도, key 와 동등한 HMAC inner / outer midstate 도
+/// stack 에 남지 않는다. (midstate 는 8 word 전체가 아니라 앞 16 bytes 만 일치해도 잡는다.)
+#[test]
+fn prf_msg_leaves_no_key_or_hmac_midstate() {
+    fn check<H: HashFns>(name: &str, wide: bool) {
+        let sk_prf = pattern(H::N, 0x3D, 5, 0x1B);
+        let (inner, outer) = hmac_midstates(&sk_prf, wide);
+        poison();
+        let out = deeper(|| H::prf_msg(black_box(&sk_prf), &[1u8; 16], b"msg"));
+        let (hits, untouched) = scan(&[&sk_prf, &inner[..16], &outer[..16]]);
+        black_box(out);
+        assert!(untouched > DEPTH / 2);
+        assert_eq!(hits, [0, 0, 0], "{name}: PRF_msg left [SK.prf, HMAC inner midstate, outer midstate] on the stack");
+    }
+    on_big_stack(|| {
+        check::<Sha2Hash<16>>("SHA2 n=16 (HMAC-SHA-256)", false);
+        check::<Sha2Hash<24>>("SHA2 n=24 (HMAC-SHA-512)", true);
+        check::<Sha2Hash<32>>("SHA2 n=32 (HMAC-SHA-512)", true);
+        check::<ShakeHash<16>>("SHAKE n=16", false);
     });
 }
 

@@ -12,7 +12,7 @@
 //!
 //! ## 압축 함수 직접 호출 (audit SLH-1 / PERF-1)
 //!
-//! F / H / T_l / PRF 는 RustCrypto hasher 객체 (`Sha256::clone()` + `update` + `finalize`) 가 아니라
+//! 이 모듈의 모든 해시 (F / H / T_l / PRF, HMAC, MGF1) 는 RustCrypto hasher 객체 (`Sha256::clone()` + `update` + `finalize`) 가 아니라
 //! `sha2::compress256` / `compress512` 를 **raw word state** 위에서 직접 부른다:
 //!
 //! - hasher 는 64-byte 블록 버퍼 (`ADRSc ‖ SK.seed`) 와 digest 임시값을 stack 에 남기고 drop 시 지우지
@@ -24,17 +24,20 @@
 //!   `(64 + 22 + n)·8` bit big-endian 으로 손으로 채운다.
 //! - WOTS+ chain 은 블록을 chain 당 한 번 만들고 step 마다 hash address 4 bytes 와 M 만 덮어쓴다
 //!   ([`HashFns::chain_inplace`]).
+//! - HMAC (`PRF_msg`) 의 inner / outer midstate 는 `SK.prf` 와 동등한 값이다 — 같은 엔진 위에서 state 와
+//!   key 블록을 zeroize 하고, 압축 함수가 자기 frame 에 남긴 입력 state 사본은 `scrub_stack` 으로 덮는다
+//!   (audit SLH-3). RustCrypto `sha2` / `hmac` hasher 는 test oracle 로만 쓴다.
 //!
-//! 한계: `compress256` / `compress512` 내부 (SHA-NI 는 레지스터, software fallback 은 message schedule
-//! 배열) 는 우리가 지울 수 없다 — SHA-NI / ARMv8-SHA2 가 없는 CPU 에서는 word 단위로 byte-swap 된
-//! 형태의 블록이 stack 에 남을 수 있다.
+//! 한계: `compress256` / `compress512` 내부 frame 은 우리 소유가 아니다. x86-64 에서 실측한 바로는
+//! SHA-NI 와 software (`sha2/force-soft`) SHA-256 모두 블록 사본 (원형 · word byte-swap 형) 을 남기지
+//! 않았고, AVX2 SHA-512 는 입력 state 를 남겨 HMAC 뒤에 `scrub_stack` 으로 덮는다. 다른 backend / 컴파일러
+//! 에서는 다를 수 있다 — `tests/stack_residue.rs` 가 release 빌드에서 확인한다.
 //!
 //! Padding: SHA 압축 함수의 block size 만큼 zero-pad — SHA-256: 64 bytes, SHA-512: 128 bytes.
 
 use alloc::vec::Vec;
 use sha2::digest::generic_array::typenum::{U128, U64};
 use sha2::digest::generic_array::GenericArray;
-use sha2::{Digest, Sha256, Sha512};
 use zeroize::Zeroize;
 
 use super::HashFns;
@@ -59,6 +62,8 @@ macro_rules! sha2_engine {
             pub(super) type State = [$word; 8];
             const WORD: usize = core::mem::size_of::<$word>();
             const BLOCK: usize = $block;
+            /// digest 길이 (bytes).
+            const OUT: usize = 8 * WORD;
             /// FIPS 180-4 초기값.
             pub(super) const IV: State = $iv;
 
@@ -135,6 +140,75 @@ macro_rules! sha2_engine {
                     self.st.zeroize();
                     self.block.zeroize();
                 }
+            }
+
+            /// HMAC (RFC 2104) — `HMAC(K, parts…)` 의 앞 `out.len()` bytes.
+            ///
+            /// `K' ⊕ ipad` / `K' ⊕ opad` 를 흡수한 inner / outer **midstate 는 key 와 동등**하다 (그것만으로
+            /// 임의 메시지의 MAC 을 계산할 수 있다). RustCrypto hasher 로 만들면 두 midstate 가 stack 에
+            /// 남았다 (audit SLH-3). 여기서는 state 가 [`Stream`] 안의 word 배열이고 drop 시 zeroize 되며,
+            /// key 블록은 버퍼 복사 없이 바로 압축된다. inner digest 와 key 블록도 지운다 (REVIEW R-14).
+            pub(super) fn hmac_into(key: &[u8], parts: &[&[u8]], out: &mut [u8]) {
+                // K' = K (len ≤ block) 또는 H(K).
+                let mut kblock = [0u8; BLOCK];
+                if key.len() <= BLOCK {
+                    kblock[..key.len()].copy_from_slice(key);
+                } else {
+                    let mut s = Stream::resume(&IV, 0);
+                    s.update(key);
+                    s.finish(&mut kblock[..OUT]);
+                }
+                for b in kblock.iter_mut() {
+                    *b ^= 0x36;
+                }
+                let mut inner_h = [0u8; OUT];
+                {
+                    let mut inner = Stream::resume(&IV, 0);
+                    inner.update(&kblock);
+                    for p in parts {
+                        inner.update(p);
+                    }
+                    inner.finish(&mut inner_h);
+                }
+                for b in kblock.iter_mut() {
+                    *b ^= 0x36 ^ 0x5c;
+                }
+                {
+                    let mut outer = Stream::resume(&IV, 0);
+                    outer.update(&kblock);
+                    outer.update(&inner_h);
+                    outer.finish(out);
+                }
+                kblock.zeroize();
+                inner_h.zeroize();
+                // 압축 함수 내부 frame: AVX2 SHA-512 backend 는 입력 state (= outer midstate) 를 stack 에
+                // spill 한 채 반환한다 (stack probe 로 확인). 그 영역을 덮는다 — 서명당 1 회, 4 KiB.
+                crate::hash::scrub_stack::<512>();
+            }
+
+            /// MGF1 (RFC 8017 §B.2.1) — seed = `seed_parts` 의 연접. 출력 `out_len` bytes.
+            pub(super) fn mgf1(seed_parts: &[&[u8]], out_len: usize) -> Vec<u8> {
+                let mut out = alloc::vec![0u8; out_len];
+                for (counter, chunk) in out.chunks_mut(OUT).enumerate() {
+                    let mut s = Stream::resume(&IV, 0);
+                    for p in seed_parts {
+                        s.update(p);
+                    }
+                    s.update(&(counter as u32).to_be_bytes());
+                    s.finish(chunk);
+                }
+                out
+            }
+
+            /// `H_msg` (FIPS 205 §11.2): `MGF1(R ‖ PK.seed ‖ Hash(R ‖ PK.seed ‖ PK.root ‖ M), m)`.
+            pub(super) fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
+                let mut inner_h = [0u8; OUT];
+                let mut s = Stream::resume(&IV, 0);
+                for p in [r, pk_seed, pk_root, msg] {
+                    s.update(p);
+                }
+                s.finish(&mut inner_h);
+                mgf1(&[r, pk_seed, &inner_h], out_bytes)
             }
 
             /// `mid` (블록 1 개 흡수 후) 에서 이어서 `parts` 를 해시, 앞 `out.len()` bytes.
@@ -245,129 +319,16 @@ fn sha512_trunc(ctx: &Sha2Ctx, parts: &[&[u8]], n: usize) -> Vec<u8> {
 
 /// HMAC-SHA-256, output n bytes 절단.
 fn hmac_sha256_trunc(key: &[u8], parts: &[&[u8]], n: usize) -> Vec<u8> {
-    use sha2::Sha256;
-    // RFC 2104: HMAC(K, M) = H((K' xor opad) || H((K' xor ipad) || M))
-    // K' = K (if len ≤ block) else H(K). 16-byte K 는 block(64) 이하 → 그대로.
-    let block_size = 64usize;
-    let mut k_prime = [0u8; 64];
-    if key.len() <= block_size {
-        k_prime[..key.len()].copy_from_slice(key);
-    } else {
-        let kh = Sha256::digest(key);
-        k_prime[..kh.len()].copy_from_slice(&kh);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..block_size {
-        ipad[i] ^= k_prime[i];
-        opad[i] ^= k_prime[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad.as_slice()); // by-value 는 key 블록 stack 사본을 만듦
-    for p in parts {
-        inner.update(p);
-    }
-    let inner_h = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(opad.as_slice());
-    outer.update(inner_h);
-    // K' = SK.prf 를 담은 stack 버퍼 — 사용 후 즉시 zeroize (REVIEW R-14).
-    k_prime.zeroize();
-    ipad.zeroize();
-    opad.zeroize();
-    outer.finalize()[..n].to_vec()
+    let mut out = alloc::vec![0u8; n];
+    s256::hmac_into(key, parts, &mut out);
+    out
 }
 
 /// HMAC-SHA-512, output n bytes 절단.
 fn hmac_sha512_trunc(key: &[u8], parts: &[&[u8]], n: usize) -> Vec<u8> {
-    let block_size = 128usize;
-    let mut k_prime = [0u8; 128];
-    if key.len() <= block_size {
-        k_prime[..key.len()].copy_from_slice(key);
-    } else {
-        let kh = Sha512::digest(key);
-        k_prime[..kh.len()].copy_from_slice(&kh);
-    }
-    let mut ipad = [0x36u8; 128];
-    let mut opad = [0x5cu8; 128];
-    for i in 0..block_size {
-        ipad[i] ^= k_prime[i];
-        opad[i] ^= k_prime[i];
-    }
-    let mut inner = Sha512::new();
-    inner.update(ipad.as_slice()); // by-value 는 key 블록 stack 사본을 만듦
-    for p in parts {
-        inner.update(p);
-    }
-    let inner_h = inner.finalize();
-    let mut outer = Sha512::new();
-    outer.update(opad.as_slice());
-    outer.update(inner_h);
-    // K' = SK.prf 를 담은 stack 버퍼 — 사용 후 즉시 zeroize (REVIEW R-14).
-    k_prime.zeroize();
-    ipad.zeroize();
-    opad.zeroize();
-    outer.finalize()[..n].to_vec()
-}
-
-/// MGF1 with SHA-256 — RFC 8017 §B.2.1. 출력 `out_len` bytes.
-fn mgf1_sha256(seed: &[u8], out_len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(out_len);
-    let mut counter: u32 = 0;
-    while out.len() < out_len {
-        let mut h = Sha256::new();
-        h.update(seed);
-        h.update(counter.to_be_bytes());
-        out.extend_from_slice(&h.finalize());
-        counter += 1;
-    }
-    out.truncate(out_len);
+    let mut out = alloc::vec![0u8; n];
+    s512::hmac_into(key, parts, &mut out);
     out
-}
-
-/// MGF1 with SHA-512.
-fn mgf1_sha512(seed: &[u8], out_len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(out_len);
-    let mut counter: u32 = 0;
-    while out.len() < out_len {
-        let mut h = Sha512::new();
-        h.update(seed);
-        h.update(counter.to_be_bytes());
-        out.extend_from_slice(&h.finalize());
-        counter += 1;
-    }
-    out.truncate(out_len);
-    out
-}
-
-/// `H_msg` (FIPS 205 §11.2.1): `MGF1-SHA-256(R ‖ PK.seed ‖ SHA-256(R ‖ PK.seed ‖ PK.root ‖ M), m)`.
-fn h_msg_256(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
-    let mut inner = Sha256::new();
-    inner.update(r);
-    inner.update(pk_seed);
-    inner.update(pk_root);
-    inner.update(msg);
-    let inner_h = inner.finalize();
-    let mut seed = Vec::with_capacity(r.len() + pk_seed.len() + inner_h.len());
-    seed.extend_from_slice(r);
-    seed.extend_from_slice(pk_seed);
-    seed.extend_from_slice(&inner_h);
-    mgf1_sha256(&seed, out_bytes)
-}
-
-/// `H_msg` (FIPS 205 §11.2.2) — SHA-512 판.
-fn h_msg_512(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
-    let mut inner = Sha512::new();
-    inner.update(r);
-    inner.update(pk_seed);
-    inner.update(pk_root);
-    inner.update(msg);
-    let inner_h = inner.finalize();
-    let mut seed = Vec::with_capacity(r.len() + pk_seed.len() + inner_h.len());
-    seed.extend_from_slice(r);
-    seed.extend_from_slice(pk_seed);
-    seed.extend_from_slice(&inner_h);
-    mgf1_sha512(&seed, out_bytes)
 }
 
 // ===========================================================================
@@ -437,9 +398,9 @@ impl<const N: usize> HashFns for Sha2Hash<N> {
 
     fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8> {
         if Self::WIDE {
-            h_msg_512(r, pk_seed, pk_root, msg, out_bytes)
+            s512::h_msg(r, pk_seed, pk_root, msg, out_bytes)
         } else {
-            h_msg_256(r, pk_seed, pk_root, msg, out_bytes)
+            s256::h_msg(r, pk_seed, pk_root, msg, out_bytes)
         }
     }
 }
@@ -448,6 +409,7 @@ impl<const N: usize> HashFns for Sha2Hash<N> {
 mod tests {
     use super::*;
     use cross_test_harness::hex;
+    use sha2::{Digest, Sha256, Sha512};
 
     #[test]
     fn sha2_n16_output_lengths() {
@@ -652,5 +614,50 @@ mod tests {
         check::<16>(&mut seed);
         check::<24>(&mut seed);
         check::<32>(&mut seed);
+    }
+
+    /// MGF1 / H_msg 가 RustCrypto hasher 로 정의식을 그대로 계산한 값과 같다 (출력 길이가 digest 배수가
+    /// 아닌 경우, counter ≥ 1 포함).
+    #[test]
+    fn mgf1_and_h_msg_match_rustcrypto_oracle() {
+        let mut seed = 0x0F0E_0D0C_0B0A_0908u64;
+        let (r, pk_seed, pk_root) = (lcg_bytes(&mut seed, 32), lcg_bytes(&mut seed, 32), lcg_bytes(&mut seed, 32));
+        let msg = lcg_bytes(&mut seed, 333);
+        fn mgf1_ref<D: Digest>(mgf_seed: &[u8], len: usize) -> Vec<u8> {
+            let mut out = Vec::new();
+            let mut counter = 0u32;
+            while out.len() < len {
+                let mut h = D::new();
+                h.update(mgf_seed);
+                h.update(counter.to_be_bytes());
+                out.extend_from_slice(&h.finalize());
+                counter += 1;
+            }
+            out.truncate(len);
+            out
+        }
+        fn h_msg_ref<D: Digest>(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], len: usize) -> Vec<u8> {
+            let mut h = D::new();
+            for p in [r, pk_seed, pk_root, msg] {
+                h.update(p);
+            }
+            let mut mgf_seed = [r, pk_seed].concat();
+            mgf_seed.extend_from_slice(&h.finalize());
+            mgf1_ref::<D>(&mgf_seed, len)
+        }
+        for len in [0usize, 1, 30, 32, 33, 34, 47, 49, 64, 65, 100, 200] {
+            assert_eq!(s256::mgf1(&[&msg[..7], &msg[7..50]], len), mgf1_ref::<Sha256>(&msg[..50], len), "mgf1-256 {len}");
+            assert_eq!(s512::mgf1(&[&msg[..7], &msg[7..50]], len), mgf1_ref::<Sha512>(&msg[..50], len), "mgf1-512 {len}");
+        }
+        for (n, m) in [(16usize, 30usize), (16, 34), (24, 39), (24, 42), (32, 47), (32, 49)] {
+            let (r, s, t) = (&r[..n], &pk_seed[..n], &pk_root[..n]);
+            let got = match n {
+                16 => Sha2Hash::<16>::h_msg(r, s, t, &msg, m),
+                24 => Sha2Hash::<24>::h_msg(r, s, t, &msg, m),
+                _ => Sha2Hash::<32>::h_msg(r, s, t, &msg, m),
+            };
+            let want = if n == 16 { h_msg_ref::<Sha256>(r, s, t, &msg, m) } else { h_msg_ref::<Sha512>(r, s, t, &msg, m) };
+            assert_eq!(got, want, "H_msg n={n} m={m}");
+        }
     }
 }

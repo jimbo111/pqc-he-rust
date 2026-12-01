@@ -81,6 +81,20 @@ pub trait HashFns {
     fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8>;
 }
 
+/// 현재 frame **아래** stack `8·W` bytes 를 0 으로 덮는다 (volatile write).
+///
+/// `sha2::compress256` / `compress512` 같은 외부 함수가 자기 frame 에 spill 한 값 (입력 state 의 사본,
+/// software fallback 의 message schedule) 은 우리가 직접 지울 수 없다. 그 함수들이 반환한 직후 같은 깊이에서
+/// 이 함수를 부르면 같은 stack 영역이 이 함수의 `pad` 로 재사용되어 덮인다 — libsodium `sodium_stackzero`
+/// 와 같은 기법. `W` 는 지우려는 callee frame 들의 합보다 넉넉하게 잡는다. best-effort: callee 가 caller 에
+/// inline 되면 그 지역 변수는 caller frame 에 있어 덮이지 않는다 (target-feature 함수는 inline 되지 않는다).
+#[inline(never)]
+pub(crate) fn scrub_stack<const W: usize>() {
+    let mut pad = [0u64; W];
+    zeroize::Zeroize::zeroize(&mut pad);
+    core::hint::black_box(&pad);
+}
+
 /// `H_msg` 출력 길이 계산 (FIPS 205 §10.2 의 m 값).
 ///
 /// `m = ⌈(K*A + 7) / 8⌉ + ⌈((H - H/D) + 7) / 8⌉ + ⌈(H/D + 7) / 8⌉`
