@@ -47,8 +47,8 @@ pub struct PublicKey {
 impl PublicKey {
     /// 모양·범위 검증 (BFV-3): `b`, `a` 둘 다 길이 N, residue `< q`.
     pub fn validate(&self, params: &BfvParams) -> Result<(), Error> {
-        check_rows("public key b", core::slice::from_ref(&self.b_ntt), &[params.q], params.n)?;
-        check_rows("public key a", core::slice::from_ref(&self.a_ntt), &[params.q], params.n)
+        check_rows("public key b", core::slice::from_ref(&self.b_ntt), &[params.q()], params.n())?;
+        check_rows("public key a", core::slice::from_ref(&self.a_ntt), &[params.q()], params.n())
     }
 }
 
@@ -64,15 +64,15 @@ impl SecretKey {
     /// 틀렸는지는 알리지 않는다 — 전체를 훑은 뒤 결과 하나만 분기). 입력 벡터는 키로 이동하거나 zeroize 된다.
     pub fn from_coeffs(params: &BfvParams, coeffs: Vec<u64>) -> Result<Self, Error> {
         let coeffs = Zeroizing::new(coeffs);
-        if coeffs.len() != params.n {
-            return Err(Error::Dimension { what: "secret key", expected: params.n, got: coeffs.len() });
+        if coeffs.len() != params.n() {
+            return Err(Error::Dimension { what: "secret key", expected: params.n(), got: coeffs.len() });
         }
-        if coeffs.iter().fold(0u64, |bad, &c| bad | not_ternary(c, params.q)) != 0 {
+        if coeffs.iter().fold(0u64, |bad, &c| bad | not_ternary(c, params.q())) != 0 {
             return Err(Error::InvalidSecretKey);
         }
         let s_coeff = coeffs.to_vec();
         let mut s_ntt = s_coeff.clone();
-        ntt_forward(&mut s_ntt, &params.ntt);
+        ntt_forward(&mut s_ntt, params.ntt_tables());
         Ok(SecretKey { s_coeff, s_ntt })
     }
 
@@ -84,8 +84,8 @@ impl SecretKey {
     /// 이 params 로 만든 키인지 — **길이만** 본다 (값은 secret 이라 분기하지 않는다).
     pub(crate) fn check_shape(&self, params: &BfvParams) -> Result<(), Error> {
         for len in [self.s_coeff.len(), self.s_ntt.len()] {
-            if len != params.n {
-                return Err(Error::Dimension { what: "secret key", expected: params.n, got: len });
+            if len != params.n() {
+                return Err(Error::Dimension { what: "secret key", expected: params.n(), got: len });
             }
         }
         Ok(())
@@ -94,25 +94,25 @@ impl SecretKey {
 
 /// BFV keygen. Returns `(sk, pk)`.
 pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &BfvParams) -> (SecretKey, PublicKey) {
-    let n = params.n;
+    let n = params.n();
 
     // 1. s ← params.secret_dist (기본 uniform ternary, CT). s_coeff / s_ntt 는 SecretKey 로 이동
     //    (ZeroizeOnDrop) — signed 중간값만 Zeroizing.
-    let s_signed = params.secret_dist.sample_signed(rng, n);
-    let s_coeff: Vec<u64> = s_signed.iter().map(|&x| signed_to_mod(x, params.q)).collect();
+    let s_signed = params.secret_dist().sample_signed(rng, n);
+    let s_coeff: Vec<u64> = s_signed.iter().map(|&x| signed_to_mod(x, params.q())).collect();
     let mut s_ntt = s_coeff.clone();
-    ntt_forward(&mut s_ntt, &params.ntt);
+    ntt_forward(&mut s_ntt, params.ntt_tables());
 
     // 2. a ← uniform R_q
-    let a_coeff = sample_uniform_poly(rng, n, params.q);
+    let a_coeff = sample_uniform_poly(rng, n, params.q());
 
     // 3. e ← CBD error
     // e 는 s 만큼 민감: b = −a·s + e 이므로 e 를 알면 NTT 도메인에서 s = (e − b)/a.
     // → drop 시 zeroize (REVIEW R-07).
-    let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
+    let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta()));
 
     // 4. b = -a*s + e (NTT domain pointwise) — RNS 판과 같은 prime 별 kernel.
-    let (b_ntt, a_ntt) = crate::kernel::public_key_row(a_coeff, &s_ntt, &e_signed, &params.ntt);
+    let (b_ntt, a_ntt) = crate::kernel::public_key_row(a_coeff, &s_ntt, &e_signed, params.ntt_tables());
 
     (SecretKey { s_coeff, s_ntt }, PublicKey { b_ntt, a_ntt })
 }
@@ -145,10 +145,10 @@ mod tests {
     #[test]
     fn sk_is_uniform_ternary_by_default() {
         let params = BfvParams::toy_n1024();
-        assert_eq!(params.secret_dist, crate::SecretDist::UniformTernary);
+        assert_eq!(params.secret_dist(), crate::SecretDist::UniformTernary);
         let mut rng = ChaCha20Rng::from_seed([0x33; 32]);
         let (sk, _) = keygen(&mut rng, &params);
-        let q = params.q;
+        let q = params.q();
         assert!(sk.s_coeff.iter().all(|&c| c == 0 || c == 1 || c == q - 1));
         // 균등 ternary: 0 / 1 / −1 각 ≈ N/3 = 341 (σ ≈ 15) → ±6σ.
         for v in [0, 1, q - 1] {
@@ -163,7 +163,7 @@ mod tests {
         use crate::error::{Error, ParamError};
         use crate::SecretDist::{SparseTernary, UniformTernary};
         let p = BfvParams::toy_n1024();
-        // 이전: `params.secret_dist = SparseTernary(1025)` 가 컴파일됐고 keygen 이 sampler 안에서 panic / 오동작.
+        // 이전: `params.secret_dist() = SparseTernary(1025)` 가 컴파일됐고 keygen 이 sampler 안에서 panic / 오동작.
         for h in [0usize, 63, 1025] {
             assert_eq!(p.clone().with_secret_dist(SparseTernary(h)).err(), Some(ParamError::SparseWeight(h)));
         }
@@ -200,7 +200,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([0x34; 32]);
         let (sk, _) = keygen(&mut rng, &params);
         assert_eq!(sk.s_coeff.iter().filter(|&&c| c != 0).count(), 64);
-        assert!(sk.s_coeff.iter().all(|&c| c == 0 || c == 1 || c == params.q - 1));
+        assert!(sk.s_coeff.iter().all(|&c| c == 0 || c == 1 || c == params.q() - 1));
     }
 
     #[test]
@@ -212,17 +212,17 @@ mod tests {
         let (sk, pk) = keygen(&mut rng, &params);
 
         // Compute (b + a*s)_ntt
-        let mut t: Vec<u64> = (0..params.n)
-            .map(|i| params.modulus.add(pk.b_ntt[i], params.modulus.mul(pk.a_ntt[i], sk.s_ntt[i])))
+        let mut t: Vec<u64> = (0..params.n())
+            .map(|i| params.modulus().add(pk.b_ntt[i], params.modulus().mul(pk.a_ntt[i], sk.s_ntt[i])))
             .collect();
-        ntt_inverse(&mut t, &params.ntt);
+        ntt_inverse(&mut t, params.ntt_tables());
 
         // |t|_∞ should be ≤ cbd_eta (since e ∈ [-η, η]).
         let max_abs: u64 = t.iter().map(|&c| {
-            if c > params.q / 2 { params.q - c } else { c }
+            if c > params.q() / 2 { params.q() - c } else { c }
         }).max().unwrap();
         assert!(
-            max_abs <= params.cbd_eta as u64,
+            max_abs <= params.cbd_eta() as u64,
             "(b + a*s) should equal small error e, got max_abs={}",
             max_abs
         );

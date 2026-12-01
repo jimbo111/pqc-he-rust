@@ -219,7 +219,7 @@ mod tests {
         // 65537 ≡ 1 mod 8 ✓. gcd(17, 65537) = 1 ✓.
         let q = 65537u64;
         let params = BfvParams::new_auto_psi(4, q, 17, crate::SecretDist::UniformTernary, 1);
-        let plain_mod = Modulus::new(params.t);
+        let plain_mod = Modulus::new(params.t());
         let encoder = n4_t17_encoder();
         let mut rng = ChaCha20Rng::from_seed([0xAB; 32]);
         let (sk, pk) = keygen(&mut rng, &params);

@@ -44,18 +44,18 @@ pub fn try_encrypt<R: RngCore + CryptoRng>(
     pk: &PublicKey,
     m_coeff: &[u64],
 ) -> Result<Ciphertext, Error> {
-    check_plaintext(m_coeff, params.n, params.t)?;
+    check_plaintext(m_coeff, params.n(), params.t())?;
     pk.validate(params)?;
 
-    let n = params.n;
+    let n = params.n();
 
     // Sample u (ternary), e1, e2 (CBD). 모두 ephemeral secret — u 를 알면 이 암호문이 복호화됨
     // (c0 − b·u − e1 = Δm). → 전부 drop 시 zeroize (REVIEW R-07).
-    // u 는 `params.secret_dist` 와 무관하게 **항상 uniform ternary** (BFV-6): sparse 는 장기 secret s 의
+    // u 는 `params.secret_dist()` 와 무관하게 **항상 uniform ternary** (BFV-6): sparse 는 장기 secret s 의
     // noise 를 줄이려는 opt-in 이고, u 까지 sparse 면 암호문마다 sparse-secret RLWE 표본 (a, a·u + e2) 이 된다.
     let u_signed = SecretDist::UniformTernary.sample_signed(rng, n);
-    let e1_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
-    let e2_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
+    let e1_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta()));
+    let e2_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta()));
 
     // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 — RNS 판과 같은 prime 별 kernel.
     let (c0_ntt, c1_ntt) = crate::kernel::encrypt_row(
@@ -63,10 +63,10 @@ pub fn try_encrypt<R: RngCore + CryptoRng>(
         &e1_signed,
         &e2_signed,
         m_coeff,
-        params.delta,
+        params.delta(),
         &pk.b_ntt,
         &pk.a_ntt,
-        &params.ntt,
+        params.ntt_tables(),
     );
 
     Ok(Ciphertext { components_ntt: vec![c0_ntt, c1_ntt] })
@@ -91,11 +91,11 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([0x66; 32]);
         let ct = encrypt(&mut rng, &p, &pk, &vec![0u64; n]);
         let mut c0 = ct.components_ntt[0].clone();
-        ntt_inverse(&mut c0, &p.ntt);
+        ntt_inverse(&mut c0, p.ntt_tables());
         let u: Vec<i64> = c0
             .iter()
             .map(|&c| {
-                let centered = if c > p.q / 2 { c as i64 - p.q as i64 } else { c as i64 };
+                let centered = if c > p.q() / 2 { c as i64 - p.q() as i64 } else { c as i64 };
                 (centered + (big as i64) / 2).div_euclid(big as i64)
             })
             .collect();

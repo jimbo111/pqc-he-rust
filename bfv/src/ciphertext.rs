@@ -33,7 +33,7 @@ impl Ciphertext {
     pub fn validate(&self, params: &BfvParams) -> Result<(), Error> {
         check_dim(self.dim(), 2, MAX_CIPHERTEXT_COMPONENTS)?;
         self.components_ntt.iter().try_for_each(|c| {
-            check_rows("ciphertext component", core::slice::from_ref(c), &[params.q], params.n)
+            check_rows("ciphertext component", core::slice::from_ref(c), &[params.q()], params.n())
         })
     }
 

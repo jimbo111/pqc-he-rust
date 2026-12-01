@@ -29,8 +29,8 @@ pub fn try_hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Result
     a.validate(params)?;
     b.validate(params)?;
     let max_dim = a.dim().max(b.dim());
-    let n = params.n;
-    let m = &params.modulus;
+    let n = params.n();
+    let m = params.modulus();
 
     let mut out = Vec::with_capacity(max_dim);
     for i in 0..max_dim {
@@ -63,7 +63,7 @@ pub fn try_hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Result
     b.validate_dim(params, 2)?;
     // k = 1 인 RNS — 성분을 복사하지 않고 한 행짜리 slice 로 넘긴다.
     let row = core::slice::from_ref::<Vec<u64>>;
-    let out = params.hps.hom_mul_rows(
+    let out = params.hps().hom_mul_rows(
         [row(&a.components_ntt[0]), row(&a.components_ntt[1])],
         [row(&b.components_ntt[0]), row(&b.components_ntt[1])],
     );
@@ -93,30 +93,30 @@ mod tests {
     fn hom_mul_lifted_reference(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
         assert_eq!(a.dim(), 2, "HomMul requires 2-component inputs");
         assert_eq!(b.dim(), 2);
-        assert_eq!(a.n(), params.n);
-        assert_eq!(b.n(), params.n);
+        assert_eq!(a.n(), params.n());
+        assert_eq!(b.n(), params.n());
 
-        let n = params.n;
-        let bound_ok = (params.t as u128)
+        let n = params.n();
+        let bound_ok = (params.t() as u128)
             .checked_mul(n as u128)
-            .and_then(|x| x.checked_mul(params.q as u128))
-            .and_then(|x| x.checked_mul(params.q as u128))
-            .and_then(|x| x.checked_add(params.q as u128))
+            .and_then(|x| x.checked_mul(params.q() as u128))
+            .and_then(|x| x.checked_mul(params.q() as u128))
+            .and_then(|x| x.checked_add(params.q() as u128))
             .is_some();
         assert!(
             bound_ok,
             "hom_mul: t·N·q² + q must be < 2^128 for the lifted-i128 tensor (t={}, N={}, q={})",
-            params.t, n, params.q
+            params.t(), n, params.q()
         );
-        let q = params.q as i128;
-        let t = params.t as i128;
-        let modulus = &params.modulus;
+        let q = params.q() as i128;
+        let t = params.t() as i128;
+        let modulus = params.modulus();
 
         // 1. INTT to coeff domain, centered lift to (−q/2, q/2].
-        let half = params.q / 2;
+        let half = params.q() / 2;
         let intt = |c_ntt: &[u64]| -> Vec<i128> {
             let mut tmp = c_ntt.to_vec();
-            ntt_inverse(&mut tmp, &params.ntt);
+            ntt_inverse(&mut tmp, params.ntt_tables());
             tmp.into_iter()
                 .map(|c| if c > half { c as i128 - q } else { c as i128 })
                 .collect()
@@ -164,9 +164,9 @@ mod tests {
         let _ = modulus; // silence unused warning at this scope
 
         // 4. NTT back.
-        ntt_forward(&mut c0, &params.ntt);
-        ntt_forward(&mut c1, &params.ntt);
-        ntt_forward(&mut c2, &params.ntt);
+        ntt_forward(&mut c0, params.ntt_tables());
+        ntt_forward(&mut c1, params.ntt_tables());
+        ntt_forward(&mut c2, params.ntt_tables());
 
         Ciphertext { components_ntt: vec![c0, c1, c2] }
     }
@@ -279,7 +279,7 @@ mod tests {
         use lattice_math::poly::Poly;
 
         let params = BfvParams::toy_n4();
-        let plain_mod = Modulus::new(params.t);
+        let plain_mod = Modulus::new(params.t());
         let mut rng = ChaCha20Rng::from_seed([0x77; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
 
@@ -289,11 +289,11 @@ mod tests {
             let mut m2 = vec![0u64; 4];
             for c in m1.iter_mut() {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *c = (seed >> 17) % params.t;
+                *c = (seed >> 17) % params.t();
             }
             for c in m2.iter_mut() {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *c = (seed >> 17) % params.t;
+                *c = (seed >> 17) % params.t();
             }
             // expected = schoolbook negacyclic mul in mod t
             let expected = Poly::from_coeffs(m1.clone())
@@ -314,18 +314,18 @@ mod tests {
     #[test]
     fn hps_matches_lifted_reference_single_prime() {
         for p in [BfvParams::toy_n4(), BfvParams::toy_n1024(), BfvParams::toy_n1024_q50()] {
-            let mut rng = ChaCha20Rng::from_seed([p.n as u8 ^ 0x3C; 32]);
+            let mut rng = ChaCha20Rng::from_seed([p.n() as u8 ^ 0x3C; 32]);
             let (_sk, pk) = keygen(&mut rng, &p);
             for trial in 0..3u64 {
-                let m1: Vec<u64> = (0..p.n as u64).map(|i| (i * 5 + trial) % p.t).collect();
-                let m2: Vec<u64> = (0..p.n as u64).map(|i| (i + 2 * trial) % p.t).collect();
+                let m1: Vec<u64> = (0..p.n() as u64).map(|i| (i * 5 + trial) % p.t()).collect();
+                let m2: Vec<u64> = (0..p.n() as u64).map(|i| (i + 2 * trial) % p.t()).collect();
                 let c1 = encrypt(&mut rng, &p, &pk, &m1);
                 let c2 = encrypt(&mut rng, &p, &pk, &m2);
                 assert_eq!(
                     hom_mul(&p, &c1, &c2).components_ntt,
                     hom_mul_lifted_reference(&p, &c1, &c2).components_ntt,
                     "n={} trial={trial}",
-                    p.n
+                    p.n()
                 );
             }
         }
