@@ -210,7 +210,7 @@ mod tests {
     use rand_chacha::ChaCha20Rng;
 
     fn test_params() -> RnsBfvParams {
-        RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1)
+        RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1).unwrap()
     }
 
     #[test]

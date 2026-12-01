@@ -12,12 +12,12 @@
 mod common;
 
 use bfv::rns_bfv::{
-    decrypt::{decrypt, invariant_noise_budget},
-    encrypt::encrypt,
+    decrypt::{try_decrypt, try_invariant_noise_budget},
+    encrypt::try_encrypt,
     keygen::keygen,
-    mod_switch::{mod_switch, next_level_params},
-    ops::{hom_add, hom_mul},
-    relin::{keygen_relin, relinearize},
+    mod_switch::{try_mod_switch, try_next_level_params},
+    ops::{try_hom_add, try_hom_mul},
+    relin::{try_keygen_relin, try_relinearize},
     params::RnsBfvParams,
 };
 use bfv::SecretDist;
@@ -39,7 +39,7 @@ fn seal_params() -> RnsBfvParams {
 fn wide_params() -> RnsBfvParams {
     let primes = SEAL_N4096_Q_PRIMES.to_vec();
     let psis = primes.iter().map(|&q| find_primitive_2n_root(N, q)).collect();
-    RnsBfvParams::new(N, primes, psis, T, SecretDist::UniformTernary, 21)
+    RnsBfvParams::try_new(N, primes, psis, T, SecretDist::UniformTernary, 21).unwrap()
 }
 
 fn plaintext(seed: u64) -> Vec<u64> {
@@ -55,7 +55,7 @@ fn security_level_counts_the_special_prime() {
     assert_eq!(seal.total_modulus_bits(), 109);
     assert_eq!(seal.security_level(), Some(128));
     // 하위 level 도 같은 P: 36 + 37 = 73 bit ≤ 75 → 192.
-    let low = next_level_params(&seal);
+    let low = try_next_level_params(&seal).unwrap();
     assert_eq!(low.special_prime(), seal.special_prime());
     assert_eq!((low.total_modulus_bits(), low.security_level()), (73, Some(192)));
 
@@ -63,14 +63,14 @@ fn security_level_counts_the_special_prime() {
     assert_eq!(wide.special_prime() >> 60, 1, "auto special prime is 61-bit");
     assert_eq!(wide.total_modulus_bits(), 109 + 61);
     assert_eq!(wide.security_level(), None, "109-bit data + 61-bit special prime exceeds the n=4096 table");
-    let mid = next_level_params(&wide); // 72 + 61 = 133
+    let mid = try_next_level_params(&wide).unwrap(); // 72 + 61 = 133
     assert_eq!(mid.security_level(), None);
-    assert_eq!(next_level_params(&mid).security_level(), Some(128)); // 36 + 61 = 97 ≤ 109
+    assert_eq!(try_next_level_params(&mid).unwrap().security_level(), Some(128)); // 36 + 61 = 97 ≤ 109
     // 키의 실제 modulus 가 판정에 쓴 값과 같다.
     let mut rng = ChaCha20Rng::from_seed([0x5D; 32]);
     for p in [&seal, &wide] {
         let (sk, _) = keygen(&mut rng, p);
-        let rk = keygen_relin(&mut rng, p, &sk);
+        let rk = try_keygen_relin(&mut rng, p, &sk).unwrap();
         assert_eq!(rk.special_prime(), p.special_prime());
         assert_eq!(rk.keys()[0].0.k(), p.k() + 1, "key residues live over Q·P");
     }
@@ -83,38 +83,38 @@ fn encrypt_decrypt_and_add_at_seal_scale() {
     let (sk, pk) = keygen(&mut rng, &p);
 
     let (m1, m2) = (plaintext(1), plaintext(2));
-    let c1 = encrypt(&mut rng, &p, &pk, &m1);
-    let c2 = encrypt(&mut rng, &p, &pk, &m2);
-    assert_eq!(decrypt(&p, &sk, &c1), m1);
-    let fresh = invariant_noise_budget(&p, &sk, &c1);
+    let c1 = try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+    let c2 = try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
+    assert_eq!(try_decrypt(&p, &sk, &c1).unwrap(), m1);
+    let fresh = try_invariant_noise_budget(&p, &sk, &c1).unwrap();
     eprintln!("n=4096 109-bit data: fresh budget {fresh}");
     assert!(fresh > 60, "fresh budget at Q≈2^109 = {fresh}");
 
     let sum: Vec<u64> = m1.iter().zip(&m2).map(|(a, b)| (a + b) % T).collect();
-    assert_eq!(decrypt(&p, &sk, &hom_add(&p, &c1, &c2)), sum);
+    assert_eq!(try_decrypt(&p, &sk, &try_hom_add(&p, &c1, &c2).unwrap()).unwrap(), sum);
 }
 
 #[test]
 fn mod_switch_chain_at_seal_scale() {
     // REVIEW R-06 이전엔 Q·Q' ≥ 2^128 로 첫 단계에서 assert.
     let top = wide_params();
-    let mid = next_level_params(&top);
-    let low = next_level_params(&mid);
+    let mid = try_next_level_params(&top).unwrap();
+    let low = try_next_level_params(&mid).unwrap();
     let mut rng = ChaCha20Rng::from_seed([0x5F; 32]);
     let (sk, pk) = keygen(&mut rng, &top);
     let m = plaintext(3);
-    let c = encrypt(&mut rng, &top, &pk, &m);
+    let c = try_encrypt(&mut rng, &top, &pk, &m).unwrap();
 
-    let (c_mid, sk_mid) = (mod_switch(&top, &mid, &c), sk.at_level(&mid).unwrap());
-    assert_eq!(decrypt(&mid, &sk_mid, &c_mid), m, "3 → 2 primes");
-    let (c_low, sk_low) = (mod_switch(&mid, &low, &c_mid), sk_mid.at_level(&low).unwrap());
-    assert_eq!(decrypt(&low, &sk_low, &c_low), m, "2 → 1 prime");
+    let (c_mid, sk_mid) = (try_mod_switch(&top, &mid, &c).unwrap(), sk.at_level(&mid).unwrap());
+    assert_eq!(try_decrypt(&mid, &sk_mid, &c_mid).unwrap(), m, "3 → 2 primes");
+    let (c_low, sk_low) = (try_mod_switch(&mid, &low, &c_mid).unwrap(), sk_mid.at_level(&low).unwrap());
+    assert_eq!(try_decrypt(&low, &sk_low, &c_low).unwrap(), m, "2 → 1 prime");
 
     // budget 은 prime 을 하나 뗄 때마다 대략 log2(q_ℓ) ≈ 36 비트씩 줄어야 한다.
     let b = [
-        invariant_noise_budget(&top, &sk, &c),
-        invariant_noise_budget(&mid, &sk_mid, &c_mid),
-        invariant_noise_budget(&low, &sk_low, &c_low),
+        try_invariant_noise_budget(&top, &sk, &c).unwrap(),
+        try_invariant_noise_budget(&mid, &sk_mid, &c_mid).unwrap(),
+        try_invariant_noise_budget(&low, &sk_low, &c_low).unwrap(),
     ];
     eprintln!("mod switch chain (3 → 2 → 1 prime) budgets: {b:?}");
     assert!(b[0] > b[1] && b[1] > b[2] && b[2] > 0, "budgets {b:?}");
@@ -127,13 +127,13 @@ fn hps_hom_mul_at_seal_scale() {
     let mut rng = ChaCha20Rng::from_seed([0x60; 32]);
     let (sk, pk) = keygen(&mut rng, &p);
     let (m1, m2) = (plaintext(4), plaintext(9));
-    let c1 = encrypt(&mut rng, &p, &pk, &m1);
-    let c2 = encrypt(&mut rng, &p, &pk, &m2);
-    let prod = hom_mul(&p, &c1, &c2);
+    let c1 = try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+    let c2 = try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
+    let prod = try_hom_mul(&p, &c1, &c2).unwrap();
     assert_eq!(prod.dim(), 3, "relinearization 없음 (R-21) → 3 성분");
-    assert_eq!(decrypt(&p, &sk, &prod), negacyclic_mul_mod_t(&m1, &m2, T));
+    assert_eq!(try_decrypt(&p, &sk, &prod).unwrap(), negacyclic_mul_mod_t(&m1, &m2, T));
     // fresh ≈ 79 bit, t = 2^16 에서 곱셈 1 회 ≈ log2(t·N·‖s‖) ≈ 16 + 12 + 12 → 약 40 bit 남아야 한다.
-    let budget = invariant_noise_budget(&p, &sk, &prod);
+    let budget = try_invariant_noise_budget(&p, &sk, &prod).unwrap();
     eprintln!("n=4096 109-bit data: budget after one HPS mul {budget}");
     assert!((25..=60).contains(&budget), "budget after one mul = {budget}");
 }
@@ -143,19 +143,19 @@ fn squaring_budgets(p: &RnsBfvParams, seed: u8) -> Vec<u32> {
     let n = p.n();
     let mut rng = ChaCha20Rng::from_seed([seed; 32]);
     let (sk, pk) = keygen(&mut rng, p);
-    let rk = keygen_relin(&mut rng, p, &sk);
+    let rk = try_keygen_relin(&mut rng, p, &sk).unwrap();
     let mut m = vec![0u64; n];
     m[0] = 3;
-    let mut ct = encrypt(&mut rng, p, &pk, &m);
+    let mut ct = try_encrypt(&mut rng, p, &pk, &m).unwrap();
     let mut expect = 3u64;
-    let mut budgets = vec![invariant_noise_budget(p, &sk, &ct)];
+    let mut budgets = vec![try_invariant_noise_budget(p, &sk, &ct).unwrap()];
     loop {
-        let next = relinearize(p, &hom_mul(p, &ct, &ct), &rk);
+        let next = try_relinearize(p, &try_hom_mul(p, &ct, &ct).unwrap(), &rk).unwrap();
         expect = expect * expect % T;
-        let b = invariant_noise_budget(p, &sk, &next);
+        let b = try_invariant_noise_budget(p, &sk, &next).unwrap();
         let mut want = vec![0u64; n];
         want[0] = expect;
-        if b == 0 || decrypt(p, &sk, &next) != want {
+        if b == 0 || try_decrypt(p, &sk, &next).unwrap() != want {
             break;
         }
         budgets.push(b);
@@ -183,16 +183,16 @@ fn depth_with_relinearization_at_seal_scale() {
 fn batched_slotwise_multiply_at_seal_scale() {
     use bfv::encoder::BatchEncoder;
     let p = seal_params();
-    let enc = BatchEncoder::new(N, T, find_primitive_2n_root(N, T));
+    let enc = BatchEncoder::try_new(N, T, find_primitive_2n_root(N, T)).unwrap();
     let mut rng = ChaCha20Rng::from_seed([0x62; 32]);
     let (sk, pk) = keygen(&mut rng, &p);
-    let rk = keygen_relin(&mut rng, &p, &sk);
+    let rk = try_keygen_relin(&mut rng, &p, &sk).unwrap();
     let x: Vec<u64> = (0..N as u64).map(|i| (i * 31 + 7) % T).collect();
     let y: Vec<u64> = (0..N as u64).map(|i| (i * i + 3) % T).collect();
-    let cx = encrypt(&mut rng, &p, &pk, &enc.encode(&x));
-    let cy = encrypt(&mut rng, &p, &pk, &enc.encode(&y));
-    let prod = relinearize(&p, &hom_mul(&p, &cx, &cy), &rk);
-    let got = enc.decode(&decrypt(&p, &sk, &prod));
+    let cx = try_encrypt(&mut rng, &p, &pk, &enc.try_encode(&x).unwrap()).unwrap();
+    let cy = try_encrypt(&mut rng, &p, &pk, &enc.try_encode(&y).unwrap()).unwrap();
+    let prod = try_relinearize(&p, &try_hom_mul(&p, &cx, &cy).unwrap(), &rk).unwrap();
+    let got = enc.try_decode(&try_decrypt(&p, &sk, &prod).unwrap()).unwrap();
     let want: Vec<u64> = x.iter().zip(&y).map(|(a, b)| a * b % T).collect();
     assert_eq!(got, want);
 }
@@ -209,7 +209,7 @@ fn n8192_depth_beyond_the_old_q_bound() {
     assert_eq!((p.k(), p.special_prime()), (4, SEAL_N8192_Q_PRIMES[4]));
     assert_eq!((p.total_modulus_bits(), p.security_level()), (218, Some(128)));
     // BFV-1: 같은 data level 에 자동 61-bit special prime 을 얹으면 235 bit > 218 → 128-bit 주장 불가.
-    let auto = RnsBfvParams::new_auto_psi(n, SEAL_N8192_Q_PRIMES[..4].to_vec(), T, SecretDist::UniformTernary, 21);
+    let auto = RnsBfvParams::try_new_auto_psi(n, SEAL_N8192_Q_PRIMES[..4].to_vec(), T, SecretDist::UniformTernary, 21).unwrap();
     assert_eq!((auto.total_modulus_bits(), auto.security_level()), (235, None));
 
     let budgets = squaring_budgets(&p, 0x81);

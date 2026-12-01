@@ -7,7 +7,6 @@
 
 use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::NttTables;
-use lattice_math::primes::find_primitive_2n_root;
 
 use crate::error::ParamError;
 use crate::error_dist::ErrorDist;
@@ -118,6 +117,7 @@ impl BfvParams {
     }
 
     /// 생성자 — [`Self::try_new`] 가 `Err` 면 그 메시지로 panic.
+    #[deprecated(since = "0.2.0", note = "use try_new: returns bfv::ParamError instead of panicking on invalid input")]
     pub fn new(
         n: usize,
         q: u64,
@@ -140,10 +140,11 @@ impl BfvParams {
 
     /// 토이 parameter set — n=4, q=7681, t=8. correctness 테스트용. **보안 없음** (`security_level() == None`).
     pub fn toy_n4() -> Self {
-        Self::new(4, 7681, 8, 1925, SecretDist::UniformTernary, 1)
+        Self::try_new(4, 7681, 8, 1925, SecretDist::UniformTernary, 1).expect("preset parameters are valid")
     }
 
     /// Auto-search primitive 2n-th root variant of `new`.
+    #[deprecated(since = "0.2.0", note = "use try_new_auto_psi: returns bfv::ParamError instead of panicking on invalid input")]
     pub fn new_auto_psi(n: usize, q: u64, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
         Self::try_new_auto_psi(n, q, t, secret_dist, eta).unwrap_or_else(|e| panic!("BfvParams: {e}"))
     }
@@ -155,7 +156,7 @@ impl BfvParams {
     /// 테스트 `toy_n1024_has_no_room_for_a_multiplication`). 덧셈 / round-trip 전용.
     /// 곱셈이 필요하면 [`BfvParams::toy_n1024_q50`].
     pub fn toy_n1024() -> Self {
-        Self::new(1024, 12289, 2, find_primitive_2n_root(1024, 12289), SecretDist::UniformTernary, 21)
+        Self::try_new_auto_psi(1024, 12289, 2, SecretDist::UniformTernary, 21).expect("preset parameters are valid")
     }
 
     /// n=1024, q = 50-bit prime, t=2 — **곱셈 depth 실험용** (REVIEW R-18).
@@ -168,7 +169,7 @@ impl BfvParams {
     /// q 를 키웠으므로 correctness / noise 실험에만 쓸 것.
     pub fn toy_n1024_q50() -> Self {
         let q = lattice_math::primes::N1024_Q50;
-        Self::new(1024, q, 2, find_primitive_2n_root(1024, q), SecretDist::UniformTernary, 21)
+        Self::try_new_auto_psi(1024, q, 2, SecretDist::UniformTernary, 21).expect("preset parameters are valid")
     }
 }
 
@@ -178,25 +179,25 @@ mod tests {
 
     #[test]
     fn toy_n1024_q50_supports_depth_three() {
-        use crate::{decrypt::decrypt, encrypt::encrypt, keygen::keygen, ops::hom_mul, relin::*};
+        use crate::{decrypt::try_decrypt, encrypt::try_encrypt, keygen::keygen, ops::try_hom_mul, relin::*};
         use rand_chacha::rand_core::SeedableRng;
         let p = BfvParams::toy_n1024_q50();
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x18; 32]);
         let (sk, pk) = keygen(&mut rng, &p);
-        let rk = keygen_relin(&mut rng, &p, &sk, 16);
+        let rk = try_keygen_relin(&mut rng, &p, &sk, 16).unwrap();
         let mut x = vec![0u64; p.n()];
         x[0] = 1;
         x[1] = 1; // 1 + X → (1 + X)^4 mod (X^1024 + 1, 2) = 1 + X^4  (C(4,k) 홀수: k = 0, 4)
-        let mut ct = encrypt(&mut rng, &p, &pk, &x);
+        let mut ct = try_encrypt(&mut rng, &p, &pk, &x).unwrap();
         for _ in 0..3 {
-            let f = encrypt(&mut rng, &p, &pk, &x);
-            ct = relinearize(&p, &hom_mul(&p, &ct, &f), &rk);
+            let f = try_encrypt(&mut rng, &p, &pk, &x).unwrap();
+            ct = try_relinearize(&p, &try_hom_mul(&p, &ct, &f).unwrap(), &rk).unwrap();
         }
         let mut want = vec![0u64; p.n()];
         for k in [0, 4] {
             want[k] = 1;
         }
-        assert_eq!(decrypt(&p, &sk, &ct), want);
+        assert_eq!(try_decrypt(&p, &sk, &ct).unwrap(), want);
     }
 
     #[test]
@@ -207,7 +208,7 @@ mod tests {
         // toy_n1024: q = 12289 (14 bit ≤ 14), uniform, η = 21 → 256-bit (B5 이후).
         assert_eq!(BfvParams::toy_n1024().security_level(), Some(256));
         // 같은 파라미터라도 η = 20 (σ ≈ 3.16 < 3.19) 이면 표 적용 불가.
-        let p = BfvParams::new_auto_psi(1024, 12289, 2, SecretDist::UniformTernary, 20);
+        let p = BfvParams::try_new_auto_psi(1024, 12289, 2, SecretDist::UniformTernary, 20).unwrap();
         assert_eq!(p.security_level(), None);
     }
 
@@ -245,6 +246,8 @@ mod tests {
         assert!(BfvParams::try_new_auto_psi(4, 7681, 8, SecretDist::SparseTernary(4), 1).is_ok());
     }
 
+    // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+    #[allow(deprecated)]
     #[test]
     #[should_panic(expected = "Δ = ⌊q/t⌋ must be ≥ 2")]
     fn rejects_t_not_smaller_than_q() {
@@ -268,7 +271,7 @@ mod tests {
         assert_eq!(p.q(), 12289);
         assert_eq!(p.t(), 2);
         // ψ^1024 ≡ -1, ψ^2048 ≡ 1 (mod 12289) — NttTables::build 도 assert 하지만 명시 재검증.
-        let psi = find_primitive_2n_root(1024, 12289);
+        let psi = lattice_math::primes::find_primitive_2n_root(1024, 12289);
         assert_eq!(p.modulus().pow(psi, 1024), 12289 - 1);
         assert_eq!(p.modulus().pow(psi, 2048), 1);
     }

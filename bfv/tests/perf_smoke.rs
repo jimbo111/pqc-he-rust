@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use bfv::{decrypt::decrypt, encrypt::encrypt, keygen::keygen, ops::hom_add, params::BfvParams};
+use bfv::{decrypt::try_decrypt, encrypt::try_encrypt, keygen::keygen, ops::try_hom_add, params::BfvParams};
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
@@ -22,17 +22,17 @@ fn perf_smoke_n1024_binary() {
     let m_b: Vec<u64> = (0..params.n()).map(|i| ((i + 1) as u64) & 1).collect();
 
     let t0 = Instant::now();
-    let ct_a = encrypt(&mut rng, &params, &pk, &m_a);
+    let ct_a = try_encrypt(&mut rng, &params, &pk, &m_a).unwrap();
     let dt_encrypt = t0.elapsed();
 
-    let ct_b = encrypt(&mut rng, &params, &pk, &m_b);
+    let ct_b = try_encrypt(&mut rng, &params, &pk, &m_b).unwrap();
 
     let t0 = Instant::now();
-    let ct_sum = hom_add(&params, &ct_a, &ct_b);
+    let ct_sum = try_hom_add(&params, &ct_a, &ct_b).unwrap();
     let dt_homadd = t0.elapsed();
 
     let t0 = Instant::now();
-    let dec = decrypt(&params, &sk, &ct_sum);
+    let dec = try_decrypt(&params, &sk, &ct_sum).unwrap();
     let dt_decrypt = t0.elapsed();
 
     println!("\n=== BFV perf (n={}, q={}, t={}) ===", params.n(), params.q(), params.t());

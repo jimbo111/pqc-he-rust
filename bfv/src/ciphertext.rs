@@ -12,7 +12,7 @@ extern crate alloc;
 /// Ciphertext = (c_0, c_1, ...) — NTT 도메인 components.
 ///
 /// 필드는 공개 (암호문은 공개 데이터이고 직렬화는 호출자 몫) — 그래서 **외부에서 온 암호문은 모양·범위가
-/// 보장되지 않는다**. 모든 연산이 진입부에서 [`Self::validate`] 를 부른다 (`try_*` 는 `Err`, 기존 이름은 panic).
+/// 보장되지 않는다**. 모든 연산이 진입부에서 [`Self::validate`] 를 부른다 (`try_*` 는 `Err`, deprecated 인 기존 이름은 panic).
 #[derive(Clone, Debug)]
 pub struct Ciphertext {
     /// Length 2 (post-encrypt) 또는 3 (post-HomMul, pre-relin).

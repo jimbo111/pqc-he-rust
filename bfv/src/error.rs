@@ -9,8 +9,9 @@
 //! - 각 타입에 `validate(&self, params) -> Result<(), Error>` 가 있다 (`Ciphertext`, `RnsCiphertext`, `PublicKey`,
 //!   `RnsPublicKey`, `RelinKey`, `KeySwitchKey`, `GaloisKeys`).
 //! - 연산마다 `try_*` 판이 있어 입력을 검증하고 `Err` 를 돌려준다 — **외부 입력에는 `try_*` 를 쓸 것.**
-//! - 기존 이름 (`decrypt`, `hom_add`, …) 은 같은 검증을 하고 `Err` 면 그 메시지로 panic 하는 얇은 wrapper 다
-//!   (결정 A3: panic API 는 호환을 위해 유지). 즉 어느 쪽을 쓰든 "조용히 틀린 결과" 는 없다.
+//! - 기존 이름 (`decrypt`, `hom_add`, …) 은 같은 검증을 하고 `Err` 면 그 메시지로 panic 하는 얇은 wrapper 다 —
+//!   **deprecated** (결정 A3, 2026-12-01 "Result 우선": 삭제하지 않고 경고로 `try_*` 를 안내; 목록은 crate doc 의
+//!   "오류 처리"). 즉 어느 쪽을 쓰든 "조용히 틀린 결과" 는 없다.
 //!
 //! 검증은 모양과 범위만 본다 — 암호문이 "정직하게 만들어졌는지" 는 알 수 없다 (BFV 는 malleable, crate doc 의
 //! 보안 모델 참조).
@@ -20,9 +21,9 @@
 //! `Σ bits(q_i) + bits(t) + log₂N + 3 ≤ 3840`), 차수는 N ≤ 2^17 ([`MAX_DEGREE`]).
 //! [`crate::params::BfvParams::try_new`] / [`crate::rns_bfv::RnsBfvParams::try_new`] 는
 //! 하위 계층 (`NttTables`, `Modulus`, `RnsBasis`, `BaseConverter`) 이 assert 로 막을 조건까지 **미리** 검사해
-//! `Err` 로 돌려준다. `new` 는 같은 검사를 하고 메시지와 함께 panic 하는 얇은 wrapper (기존 호출부 호환).
+//! `Err` 로 돌려준다. `new` 는 같은 검사를 하고 메시지와 함께 panic 하는 얇은 wrapper (deprecated — 기존 호출부 호환).
 //!
-//! 연산 함수의 입력 오류 (성분 수 불일치 등) 는 [`Error`] — `try_*` 는 `Err`, 기존 이름은 그 메시지로 panic.
+//! 연산 함수의 입력 오류 (성분 수 불일치 등) 는 [`Error`] — `try_*` 는 `Err`, 기존 이름 (deprecated) 은 그 메시지로 panic.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -336,16 +337,18 @@ pub(crate) fn validate_secret_dist(n: usize, secret: SecretDist) -> Result<(), P
     Ok(())
 }
 
-/// 공통 검증. `psis = None` 이면 각 소수의 최소 primitive root 를 찾아 돌려준다.
-/// 성공하면 하위 계층의 어떤 assert 도 걸리지 않는다.
-pub(crate) fn validate(
+/// 산술 계층 (NTT · `Modulus` · RNS basis · HPS 보조 basis) 이 성립하는 조건 — BFV 의 복호 조건 (Δ, fresh noise)
+/// 과 분포는 보지 않는다. [`validate`] 의 앞부분이자 [`HpsContext::try_new`] 의 검증 전체.
+/// 성공하면 `∏ primes` 를 돌려준다 (u128 을 넘으면 `None`).
+///
+/// `psis_len` = 호출자가 넘긴 ψ 의 개수 (없으면 `None`) — 소수 개수와 다르면 [`ParamError::LengthMismatch`]
+/// (오류 보고 순서를 [`validate`] 가 하나로 있던 때와 같게 유지하려고 여기서 본다).
+pub(crate) fn validate_arithmetic(
     n: usize,
     primes: &[u64],
-    psis: Option<&[u64]>,
+    psis_len: Option<usize>,
     t: u64,
-    secret: SecretDist,
-    error: &ErrorDist,
-) -> Result<Vec<u64>, ParamError> {
+) -> Result<Option<u128>, ParamError> {
     if n < 2 || !n.is_power_of_two() {
         return Err(ParamError::DegreeNotPowerOfTwo(n));
     }
@@ -356,10 +359,9 @@ pub(crate) fn validate(
     if primes.is_empty() || primes.len() > BaseConverter::MAX_FROM {
         return Err(ParamError::PrimeCount(primes.len()));
     }
-    if psis.is_some_and(|p| p.len() != primes.len()) {
+    if psis_len.is_some_and(|len| len != primes.len()) {
         return Err(ParamError::LengthMismatch);
     }
-    // Q 크기 제한 없음 (2026-11-10). u128 에 들어가면 Δ ≥ 2 를 정확히 검사, 아니면 Q ≥ 2^128 > 2t 이므로 자명.
     let mut product: Option<u128> = Some(1);
     for (i, &q) in primes.iter().enumerate() {
         if !(3..Modulus::MAX_Q).contains(&q) || !is_prime_u64(q) {
@@ -376,13 +378,29 @@ pub(crate) fn validate(
     if !(2..Modulus::MAX_Q).contains(&t) || primes.iter().any(|&q| gcd(t, q) != 1) {
         return Err(ParamError::BadPlaintextModulus(t));
     }
-    if product.is_some_and(|p| p / (t as u128) < 2) {
-        return Err(ParamError::DeltaTooSmall { t });
-    }
     // HPS 보조 basis P (> 2·t·N·Q) 도 `BaseConverter` 의 source 가 된다 (P → Q). 큰 소수 62 개 이상이면
-    // 보조 소수가 64 개를 넘어 `BaseConverter::new` 가 assert 로 멈췄다 (BFV-2).
+    // 보조 소수가 64 개를 넘어 `BaseConverter::new` 가 assert 로 멈췄다 (BFV-2). 아래 [`validate`] 의 Δ 검사보다
+    // 앞이지만 둘이 함께 걸리는 입력은 없다 (보조 소수가 넘치려면 Q ≥ 2^3000 ≫ 2t).
     if HpsContext::aux_prime_count(n, primes, t) > BaseConverter::MAX_FROM {
         return Err(ParamError::PrimeCount(primes.len()));
+    }
+    Ok(product)
+}
+
+/// 공통 검증. `psis = None` 이면 각 소수의 최소 primitive root 를 찾아 돌려준다.
+/// 성공하면 하위 계층의 어떤 assert 도 걸리지 않는다.
+pub(crate) fn validate(
+    n: usize,
+    primes: &[u64],
+    psis: Option<&[u64]>,
+    t: u64,
+    secret: SecretDist,
+    error: &ErrorDist,
+) -> Result<Vec<u64>, ParamError> {
+    // Q 크기 제한 없음 (2026-11-10). u128 에 들어가면 Δ ≥ 2 를 정확히 검사, 아니면 Q ≥ 2^128 > 2t 이므로 자명.
+    let product = validate_arithmetic(n, primes, psis.map(<[u64]>::len), t)?;
+    if product.is_some_and(|p| p / (t as u128) < 2) {
+        return Err(ParamError::DeltaTooSmall { t });
     }
     let min_q = *primes.iter().min().expect("non-empty");
     // 오차 분포: CBD 는 η ∈ [1, 32] 과 2η < min q_i, Gaussian 은 2·(tail bound) < min q_i.

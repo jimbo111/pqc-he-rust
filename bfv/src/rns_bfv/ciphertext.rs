@@ -12,7 +12,7 @@ extern crate alloc;
 /// RNS ciphertext — typically 2 components (post-encrypt) or 3 (post-HomMul, pre-relin).
 ///
 /// `components` 는 공개 필드다 (암호문은 공개 데이터, 직렬화는 호출자 몫). 그래서 외부에서 온 암호문은 모양·범위가
-/// 보장되지 않는다 — 모든 연산이 진입부에서 [`Self::validate`] 를 부른다 (`try_*` 는 `Err`, 기존 이름은 panic).
+/// 보장되지 않는다 — 모든 연산이 진입부에서 [`Self::validate`] 를 부른다 (`try_*` 는 `Err`, deprecated 인 기존 이름은 panic).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RnsCiphertext {
     /// `components[i]` is the i-th polynomial, stored in RNS NTT-domain.

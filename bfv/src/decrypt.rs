@@ -20,6 +20,7 @@ extern crate alloc;
 /// ([`crate::rns_bfv::hps`] 모듈 doc — RNS decrypt 와 같은 성질, 테스트 `hps_decrypt_matches_u128_reference`).
 ///
 /// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_decrypt`].
+#[deprecated(since = "0.2.0", note = "use try_decrypt: returns bfv::Error instead of panicking on invalid input")]
 pub fn decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Vec<u64> {
     try_decrypt(params, sk, ct).unwrap_or_else(|e| panic!("bfv::decrypt: {e}"))
 }
@@ -52,6 +53,7 @@ pub fn try_decrypt(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Resul
 /// `log2(t·N·‖s‖)` 비트씩 소모 — `dir/noise-notes.md` 참조 (REVIEW R-20).
 ///
 /// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_invariant_noise_budget`].
+#[deprecated(since = "0.2.0", note = "use try_invariant_noise_budget: returns bfv::Error instead of panicking on invalid input")]
 pub fn invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> u32 {
     try_invariant_noise_budget(params, sk, ct).unwrap_or_else(|e| panic!("bfv::invariant_noise_budget: {e}"))
 }
@@ -66,7 +68,7 @@ pub fn try_invariant_noise_budget(params: &BfvParams, sk: &SecretKey, ct: &Ciphe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encrypt::encrypt;
+    use crate::encrypt::try_encrypt;
     use crate::keygen::keygen;
     use lattice_math::rns_poly::RnsPoly;
     use rand_chacha::rand_core::SeedableRng;
@@ -87,8 +89,8 @@ mod tests {
             vec![3, 1, 4, 1],
         ];
         for m in plaintexts {
-            let ct = encrypt(&mut rng, &params, &pk, m);
-            let decoded = decrypt(&params, &sk, &ct);
+            let ct = try_encrypt(&mut rng, &params, &pk, m).unwrap();
+            let decoded = try_decrypt(&params, &sk, &ct).unwrap();
             assert_eq!(&decoded, m, "decrypt(encrypt({:?})) = {:?}", m, decoded);
         }
     }
@@ -106,8 +108,8 @@ mod tests {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 *c = (seed >> 17) % params.t();
             }
-            let ct = encrypt(&mut rng, &params, &pk, &m);
-            let decoded = decrypt(&params, &sk, &ct);
+            let ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+            let decoded = try_decrypt(&params, &sk, &ct).unwrap();
             assert_eq!(decoded, m);
         }
     }
@@ -152,16 +154,16 @@ mod tests {
             // 반올림 산술 자체는 t 가 q 에 가까워도 정의된다 → `HpsContext` 를 직접 쓴다. 그런 (q, t) 는 이제
             // `BfvParams` 로는 만들 수 없다 (`PlaintextModulusTooLarge` — fresh 암호문도 복호 불가). 만들 수 있는
             // 조합에서는 `decrypt` (phase 계산 + 같은 반올림) 가 같은 값을 내는지도 본다.
-            let hps = crate::rns_bfv::hps::HpsContext::new(n, &[q], t);
+            let hps = crate::rns_bfv::hps::HpsContext::try_new(n, &[q], t).unwrap();
             let with_params = BfvParams::try_new_auto_psi(n, q, t, u, 1).ok().map(|p| {
                 let (sk, _) = keygen(&mut rng, &p);
                 (p, sk)
             });
             through_params += with_params.is_some() as usize;
             let decrypt = |phase: &[u64]| -> Vec<u64> {
-                let got = hps.decrypt_scale(&RnsPoly::from_residues(vec![phase.to_vec()]));
+                let got = hps.try_decrypt_scale(&RnsPoly::from_residues(vec![phase.to_vec()])).unwrap();
                 if let Some((p, sk)) = &with_params {
-                    assert_eq!(super::decrypt(p, sk, &ct_with_phase(p, phase)), got, "q={q} t={t}");
+                    assert_eq!(super::try_decrypt(p, sk, &ct_with_phase(p, phase)).unwrap(), got, "q={q} t={t}");
                 }
                 got
             };
@@ -207,7 +209,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([0xDA; 32]);
         let n = 64usize;
         for (bits, t) in [(13u32, 2u64), (30, 257), (50, 2), (50, 65537), (62, 65537)] {
-            let p = BfvParams::new_auto_psi(n, ntt_prime(bits, n), t, crate::SecretDist::UniformTernary, 1);
+            let p = BfvParams::try_new_auto_psi(n, ntt_prime(bits, n), t, crate::SecretDist::UniformTernary, 1).unwrap();
             let (sk, _) = keygen(&mut rng, &p);
             let (q, t) = (p.q() as u128, t as u128);
             for shift in [0u32, 4, 16, 32, 48, 62] {
@@ -216,7 +218,7 @@ mod tests {
                 let norm = phase.iter().map(|&c| (t * c as u128) % q).map(|v| if v > q / 2 { q - v } else { v }).max().unwrap();
                 let bits = |x: u128| 128 - x.leading_zeros();
                 let want = bits(q).saturating_sub(bits(norm)).saturating_sub(1);
-                assert_eq!(invariant_noise_budget(&p, &sk, &ct_with_phase(&p, &phase)), want, "q={q} t={t} shift={shift}");
+                assert_eq!(try_invariant_noise_budget(&p, &sk, &ct_with_phase(&p, &phase)).unwrap(), want, "q={q} t={t} shift={shift}");
             }
         }
     }
@@ -228,26 +230,26 @@ mod tests {
 
     #[test]
     fn noise_budget_tracks_decryption_correctness() {
-        use crate::ops::hom_mul;
-        use crate::relin::{keygen_relin, relinearize};
+        use crate::ops::try_hom_mul;
+        use crate::relin::{try_keygen_relin, try_relinearize};
         let n = 1024;
         let q = ntt_prime(40, n);
-        let params = BfvParams::new_auto_psi(n, q, 2, crate::SecretDist::UniformTernary, 21);
+        let params = BfvParams::try_new_auto_psi(n, q, 2, crate::SecretDist::UniformTernary, 21).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x0B; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let rk = keygen_relin(&mut rng, &params, &sk, 16);
+        let rk = try_keygen_relin(&mut rng, &params, &sk, 16).unwrap();
         let mut one = vec![0u64; n];
         one[0] = 1;
 
-        let mut ct = encrypt(&mut rng, &params, &pk, &one);
-        let mut prev = invariant_noise_budget(&params, &sk, &ct);
+        let mut ct = try_encrypt(&mut rng, &params, &pk, &one).unwrap();
+        let mut prev = try_invariant_noise_budget(&params, &sk, &ct).unwrap();
         assert!(prev > 0, "fresh ciphertext must have budget");
         let mut saw_exhaustion = false;
         for _ in 0..8 {
-            let f = encrypt(&mut rng, &params, &pk, &one);
-            ct = relinearize(&params, &hom_mul(&params, &ct, &f), &rk);
-            let b = invariant_noise_budget(&params, &sk, &ct);
-            let correct = decrypt(&params, &sk, &ct) == one;
+            let f = try_encrypt(&mut rng, &params, &pk, &one).unwrap();
+            ct = try_relinearize(&params, &try_hom_mul(&params, &ct, &f).unwrap(), &rk).unwrap();
+            let b = try_invariant_noise_budget(&params, &sk, &ct).unwrap();
+            let correct = try_decrypt(&params, &sk, &ct).unwrap() == one;
             // 정상 회로 (잡음이 q/2 를 넘기 전) 에서는 budget > 0 ⇒ 정확 — 이 q ≈ 2^40 에서 wrap 한 암호문이
             // 우연히 budget > 0 으로 보일 확률은 무시할 만하다. (역은 아님: 0 이어도 운 좋게 맞을 수 있음.)
             if b > 0 {
@@ -265,15 +267,15 @@ mod tests {
     #[test]
     fn toy_n1024_has_no_room_for_a_multiplication() {
         // REVIEW R-18: 이 preset 은 곱셈 0 회 — budget 으로 확인.
-        use crate::ops::hom_mul;
+        use crate::ops::try_hom_mul;
         let params = BfvParams::toy_n1024();
         let mut rng = ChaCha20Rng::from_seed([0x0C; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
         let m = vec![1u64; params.n()];
-        let ct = encrypt(&mut rng, &params, &pk, &m);
-        assert!(invariant_noise_budget(&params, &sk, &ct) > 0);
-        let prod = hom_mul(&params, &ct, &ct);
-        assert_eq!(invariant_noise_budget(&params, &sk, &prod), 0);
+        let ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+        assert!(try_invariant_noise_budget(&params, &sk, &ct).unwrap() > 0);
+        let prod = try_hom_mul(&params, &ct, &ct).unwrap();
+        assert_eq!(try_invariant_noise_budget(&params, &sk, &prod).unwrap(), 0);
     }
 
     #[test]
@@ -285,8 +287,8 @@ mod tests {
 
         for trial in 0..3 {
             let m: Vec<u64> = (0..params.n()).map(|i| ((i + trial) as u64) & 1).collect();
-            let ct = encrypt(&mut rng, &params, &pk, &m);
-            let decoded = decrypt(&params, &sk, &ct);
+            let ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+            let decoded = try_decrypt(&params, &sk, &ct).unwrap();
             assert_eq!(decoded, m, "trial {} failed", trial);
         }
     }

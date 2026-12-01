@@ -13,7 +13,7 @@
 //! ```
 //! use bfv::{rns_bfv::RnsBfvParams, ErrorDist, SecretDist};
 //! let primes = lattice_math::primes::SEAL_N4096_Q_PRIMES.to_vec();
-//! let cbd = RnsBfvParams::from_coeff_modulus(4096, primes, 65537, SecretDist::UniformTernary, 21);
+//! let cbd = RnsBfvParams::try_from_coeff_modulus(4096, primes, 65537, SecretDist::UniformTernary, 21).unwrap();
 //! let gauss = cbd.clone().with_error_dist(ErrorDist::gaussian_he_standard()).unwrap();
 //! assert_eq!(gauss.error_dist().max_abs(), 44);
 //! assert_eq!((cbd.security_level(), gauss.security_level()), (Some(128), Some(128)));

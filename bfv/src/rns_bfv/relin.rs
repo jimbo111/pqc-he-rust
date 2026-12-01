@@ -240,6 +240,7 @@ pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
 }
 
 /// Relin key 생성 (top-level `params`) — `s² → s`. `sk` 가 다른 level 의 것이면 panic ([`try_keygen_relin`]).
+#[deprecated(since = "0.2.0", note = "use try_keygen_relin: returns bfv::Error instead of panicking on invalid input")]
 pub fn keygen_relin<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey) -> RnsRelinKey {
     try_keygen_relin(rng, params, sk).unwrap_or_else(|e| panic!("rns_bfv::keygen_relin: {e}"))
 }
@@ -332,6 +333,7 @@ const LAZY_TERMS: usize = 15;
 ///
 /// 입력이 3 성분이 아니거나, 암호문이 검증을 통과하지 못하거나, 키가 params 와 맞지 않으면 panic —
 /// `Result` 판은 [`try_relinearize`].
+#[deprecated(since = "0.2.0", note = "use try_relinearize: returns bfv::Error instead of panicking on invalid input")]
 pub fn relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinKey) -> RnsCiphertext {
     try_relinearize(params, ct, rk).unwrap_or_else(|e| panic!("rns_bfv::relinearize: {e}"))
 }
@@ -352,16 +354,16 @@ pub fn try_relinearize(params: &RnsBfvParams, ct: &RnsCiphertext, rk: &RnsRelinK
 mod tests {
     use super::*;
     use lattice_math::mod_arith::Modulus;
-    use crate::rns_bfv::decrypt::{decrypt, invariant_noise_budget};
-    use crate::rns_bfv::encrypt::encrypt;
+    use crate::rns_bfv::decrypt::{try_decrypt, try_invariant_noise_budget};
+    use crate::rns_bfv::encrypt::try_encrypt;
     use crate::rns_bfv::keygen::keygen;
-    use crate::rns_bfv::ops::hom_mul;
+    use crate::rns_bfv::ops::try_hom_mul;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
     fn params() -> RnsBfvParams {
         // n = 1024, 2 × 50-bit-ish NTT primes, t = 2.
-        RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 2, crate::SecretDist::UniformTernary, 21)
+        RnsBfvParams::try_new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 2, crate::SecretDist::UniformTernary, 21).unwrap()
     }
 
     #[test]
@@ -369,25 +371,25 @@ mod tests {
         let p = params();
         let mut rng = ChaCha20Rng::from_seed([0x21; 32]);
         let (sk, pk) = keygen(&mut rng, &p);
-        let rk = keygen_relin(&mut rng, &p, &sk);
+        let rk = try_keygen_relin(&mut rng, &p, &sk).unwrap();
 
         // m = 1 + X → 제곱 반복: (1+X)^(2^d)  (t = 2 에서 Frobenius: 1 + X^(2^d)).
         let mut m = vec![0u64; p.n];
         m[0] = 1;
         m[1] = 1;
-        let mut ct = encrypt(&mut rng, &p, &pk, &m);
-        let mut budgets = vec![invariant_noise_budget(&p, &sk, &ct)];
+        let mut ct = try_encrypt(&mut rng, &p, &pk, &m).unwrap();
+        let mut budgets = vec![try_invariant_noise_budget(&p, &sk, &ct).unwrap()];
         for d in 1..=4 {
-            let prod = hom_mul(&p, &ct, &ct);
-            let before = invariant_noise_budget(&p, &sk, &prod);
-            ct = relinearize(&p, &prod, &rk);
-            let after = invariant_noise_budget(&p, &sk, &ct);
+            let prod = try_hom_mul(&p, &ct, &ct).unwrap();
+            let before = try_invariant_noise_budget(&p, &sk, &prod).unwrap();
+            ct = try_relinearize(&p, &prod, &rk).unwrap();
+            let after = try_invariant_noise_budget(&p, &sk, &ct).unwrap();
             assert_eq!(ct.dim(), 2);
             assert!(before - after <= 1, "relin cost {} bits at depth {d}", before - after);
             let mut expect = vec![0u64; p.n];
             expect[0] = 1;
             expect[1 << d] = 1;
-            assert_eq!(decrypt(&p, &sk, &ct), expect, "depth {d}");
+            assert_eq!(try_decrypt(&p, &sk, &ct).unwrap(), expect, "depth {d}");
             budgets.push(after);
         }
         assert!(budgets.windows(2).all(|w| w[0] > w[1]), "budgets {budgets:?}");
@@ -402,19 +404,19 @@ mod tests {
     fn relin_cost(p: &RnsBfvParams, seed: u8) -> u32 {
         let mut rng = ChaCha20Rng::from_seed([seed; 32]);
         let (sk, pk) = keygen(&mut rng, p);
-        let rk = keygen_relin(&mut rng, p, &sk);
+        let rk = try_keygen_relin(&mut rng, p, &sk).unwrap();
         assert_eq!(rk.special_prime, p.special_prime());
         let mut m = vec![0u64; p.n];
         m[0] = 1;
         m[1] = 1;
-        let ct = encrypt(&mut rng, p, &pk, &m);
-        let prod = hom_mul(p, &ct, &ct);
-        let out = relinearize(p, &prod, &rk);
+        let ct = try_encrypt(&mut rng, p, &pk, &m).unwrap();
+        let prod = try_hom_mul(p, &ct, &ct).unwrap();
+        let out = try_relinearize(p, &prod, &rk).unwrap();
         let mut want = vec![0u64; p.n];
         want[0] = 1;
         want[2] = 1;
-        assert_eq!(decrypt(p, &sk, &out), want);
-        invariant_noise_budget(p, &sk, &prod) - invariant_noise_budget(p, &sk, &out)
+        assert_eq!(try_decrypt(p, &sk, &out).unwrap(), want);
+        try_invariant_noise_budget(p, &sk, &prod).unwrap() - try_invariant_noise_budget(p, &sk, &out).unwrap()
     }
 
     /// BFV-1 / BFV-2: data prime 이 special prime **이상**이어도 (이전엔 `keygen_relin` 이 assert 로 panic —
@@ -426,16 +428,16 @@ mod tests {
         let top61 = ntt_primes_below(n, 61, 2);
         let top62 = ntt_primes_below(n, 62, 1);
         // (a) 가장 큰 61-bit NTT 소수가 data prime → 자동 P 는 그 다음 것 (q_0 > P).
-        let a = RnsBfvParams::new_auto_psi(n, vec![top61[0]], 2, u, 21);
+        let a = RnsBfvParams::try_new_auto_psi(n, vec![top61[0]], 2, u, 21).unwrap();
         assert_eq!(a.special_prime(), top61[1]);
         // (b) 62-bit data prime → q_0 ≈ 2·P.
-        let b = RnsBfvParams::new_auto_psi(n, top62.clone(), 2, u, 21);
+        let b = RnsBfvParams::try_new_auto_psi(n, top62.clone(), 2, u, 21).unwrap();
         assert!(b.basis.primes()[0] > b.special_prime());
         // (c) 50-bit data prime 2 개에 30-bit special prime — P ≪ q_i.
         let small_p = ntt_primes_below(n, 30, 1)[0];
         let data = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
-        let c = RnsBfvParams::new_with_special_prime(n, data.clone(), small_p, 2, u, 21);
-        let reference = RnsBfvParams::new_auto_psi(n, data, 2, u, 21);
+        let c = RnsBfvParams::try_with_special_prime(n, data.clone(), small_p, 2, u, 21).unwrap();
+        let reference = RnsBfvParams::try_new_auto_psi(n, data, 2, u, 21).unwrap();
         let costs = [relin_cost(&a, 0x31), relin_cost(&b, 0x32), relin_cost(&c, 0x33), relin_cost(&reference, 0x33)];
         std::eprintln!("relin cost (bits): q0>P {} / q0≈2P {} / 30-bit P under 50-bit q {} / 61-bit P {}", costs[0], costs[1], costs[2], costs[3]);
         assert!(costs[0] <= 2 && costs[1] <= 3, "costs {costs:?}");
@@ -448,10 +450,10 @@ mod tests {
     fn secret_signed_matches_the_branching_reference() {
         let u = crate::SecretDist::UniformTernary;
         let cases = [
-            RnsBfvParams::new_auto_psi(4, vec![17, 41], 2, u, 1),
+            RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 2, u, 1).unwrap(),
             params(),
-            RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001], 2, crate::SecretDist::SparseTernary(64), 21),
-            RnsBfvParams::new_auto_psi(1024, ntt_primes_below(1024, 62, 1), 2, u, 21),
+            RnsBfvParams::try_new_auto_psi(1024, vec![0x3FFFFFFFFC001], 2, crate::SecretDist::SparseTernary(64), 21).unwrap(),
+            RnsBfvParams::try_new_auto_psi(1024, ntt_primes_below(1024, 62, 1), 2, u, 21).unwrap(),
         ];
         let mut rng = ChaCha20Rng::from_seed([0x35; 32]);
         for p in &cases {
@@ -515,15 +517,15 @@ mod tests {
         let big = ntt_primes_below(8, 62, 33);
         let cases = [
             params(),
-            RnsBfvParams::new_auto_psi(8, big[..17].to_vec(), 2, u, 1),
-            RnsBfvParams::new_auto_psi(8, big[..16].to_vec(), 2, u, 1),
-            RnsBfvParams::new_auto_psi(8, big.clone(), 2, u, 1),
-            RnsBfvParams::new_with_special_prime(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], ntt_primes_below(1024, 30, 1)[0], 2, u, 21),
+            RnsBfvParams::try_new_auto_psi(8, big[..17].to_vec(), 2, u, 1).unwrap(),
+            RnsBfvParams::try_new_auto_psi(8, big[..16].to_vec(), 2, u, 1).unwrap(),
+            RnsBfvParams::try_new_auto_psi(8, big.clone(), 2, u, 1).unwrap(),
+            RnsBfvParams::try_with_special_prime(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], ntt_primes_below(1024, 30, 1)[0], 2, u, 21).unwrap(),
         ];
         let mut rng = ChaCha20Rng::from_seed([0x36; 32]);
         for p in &cases {
             let (sk, _) = keygen(&mut rng, p);
-            let rk = keygen_relin(&mut rng, p, &sk);
+            let rk = try_keygen_relin(&mut rng, p, &sk).unwrap();
             // 임의의 (범위 안) NTT 도메인 다항식 — key switching 은 입력 분포와 무관한 산술.
             let c = RnsPoly {
                 residues: p.basis.primes().iter().map(|&q| sample_uniform_poly(&mut rng, p.n, q)).collect(),
@@ -531,9 +533,9 @@ mod tests {
             assert_eq!(key_switch(p, &c, &rk).unwrap(), key_switch_strict_reference(p, &c, &rk), "k = {}", p.k());
         }
         // 하위 level (키 level 보다 낮은 l) 도 같은 식.
-        let low = crate::rns_bfv::mod_switch::next_level_params(&cases[0]);
+        let low = crate::rns_bfv::mod_switch::try_next_level_params(&cases[0]).unwrap();
         let (sk, _) = keygen(&mut rng, &cases[0]);
-        let rk = keygen_relin(&mut rng, &cases[0], &sk);
+        let rk = try_keygen_relin(&mut rng, &cases[0], &sk).unwrap();
         let c = RnsPoly { residues: vec![sample_uniform_poly(&mut rng, low.n, low.basis.primes()[0])] };
         assert_eq!(key_switch(&low, &c, &rk).unwrap(), key_switch_strict_reference(&low, &c, &rk));
     }
@@ -545,33 +547,33 @@ mod tests {
         let u = crate::SecretDist::UniformTernary;
         let data = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
         let other_p = ntt_primes_below(n, 60, 1)[0];
-        let (p1, p2) = (params(), RnsBfvParams::new_with_special_prime(n, data, other_p, 2, u, 21));
+        let (p1, p2) = (params(), RnsBfvParams::try_with_special_prime(n, data, other_p, 2, u, 21).unwrap());
         let mut rng = ChaCha20Rng::from_seed([0x34; 32]);
         let (sk, pk) = keygen(&mut rng, &p1);
-        let rk = keygen_relin(&mut rng, &p1, &sk);
-        let ct = encrypt(&mut rng, &p1, &pk, &vec![1u64; n]);
-        let _ = relinearize(&p2, &hom_mul(&p2, &ct, &ct), &rk);
+        let rk = try_keygen_relin(&mut rng, &p1, &sk).unwrap();
+        let ct = try_encrypt(&mut rng, &p1, &pk, &vec![1u64; n]).unwrap();
+        let _ = try_relinearize(&p2, &try_hom_mul(&p2, &ct, &ct).unwrap(), &rk).unwrap();
     }
 
     #[test]
     fn top_level_key_works_after_mod_switch() {
-        use crate::rns_bfv::mod_switch::{mod_switch, next_level_params};
+        use crate::rns_bfv::mod_switch::{try_mod_switch, try_next_level_params};
         let top = params();
-        let low = next_level_params(&top);
+        let low = try_next_level_params(&top).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x22; 32]);
         let (sk, pk) = keygen(&mut rng, &top);
-        let rk = keygen_relin(&mut rng, &top, &sk);
+        let rk = try_keygen_relin(&mut rng, &top, &sk).unwrap();
         let sk_low = sk.at_level(&low).unwrap();
 
         let m: Vec<u64> = (0..top.n as u64).map(|i| (i * i + 1) % 2).collect();
-        let ct = mod_switch(&top, &low, &encrypt(&mut rng, &top, &pk, &m));
+        let ct = try_mod_switch(&top, &low, &try_encrypt(&mut rng, &top, &pk, &m).unwrap()).unwrap();
         let one = {
             let mut one = vec![0u64; top.n];
             one[0] = 1;
-            mod_switch(&top, &low, &encrypt(&mut rng, &top, &pk, &one))
+            try_mod_switch(&top, &low, &try_encrypt(&mut rng, &top, &pk, &one).unwrap()).unwrap()
         };
-        let out = relinearize(&low, &hom_mul(&low, &ct, &one), &rk);
+        let out = try_relinearize(&low, &try_hom_mul(&low, &ct, &one).unwrap(), &rk).unwrap();
         assert_eq!(out.dim(), 2);
-        assert_eq!(decrypt(&low, &sk_low, &out), m);
+        assert_eq!(try_decrypt(&low, &sk_low, &out).unwrap(), m);
     }
 }
