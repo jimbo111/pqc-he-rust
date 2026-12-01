@@ -21,14 +21,14 @@
 use bfv::encoder::BatchEncoder;
 use bfv::rns_bfv::{
     ciphertext::RnsCiphertext,
-    decrypt::{decrypt, invariant_noise_budget},
-    encrypt::encrypt,
-    galois::{apply_galois, galois_elt_from_step, keygen_galois},
+    decrypt::{try_decrypt, try_invariant_noise_budget},
+    encrypt::try_encrypt,
+    galois::{try_apply_galois, try_galois_elt_from_step, try_keygen_galois},
     keygen::{keygen, RnsSecretKey},
-    mod_switch::{mod_switch, try_next_level_params},
-    ops::hom_mul,
+    mod_switch::{try_mod_switch, try_next_level_params},
+    ops::try_hom_mul,
     params::RnsBfvParams,
-    relin::{keygen_relin, relinearize},
+    relin::{try_keygen_relin, try_relinearize},
 };
 use bfv::{BfvParams, ErrorDist, ParamError, SecretDist};
 use libfuzzer_sys::fuzz_target;
@@ -176,9 +176,9 @@ fn check(what: &str, p: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext, wa
 }
 
 fn check_if(what: &str, p: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext, want: &[u64], force: bool) {
-    if force || invariant_noise_budget(p, sk, ct) >= MIN_BUDGET {
+    if force || try_invariant_noise_budget(p, sk, ct).unwrap() >= MIN_BUDGET {
         assert_eq!(
-            decrypt(p, sk, ct),
+            try_decrypt(p, sk, ct).unwrap(),
             want,
             "{what}: wrong plaintext (n={} primes={:?} P={} t={})",
             p.n(),
@@ -193,7 +193,7 @@ fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
     let (n, t) = (p.n(), p.t());
     let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 0) ^ u64_at(data, 8));
     let (sk, pk) = keygen(&mut rng, p);
-    let rk = keygen_relin(&mut rng, p, &sk);
+    let rk = try_keygen_relin(&mut rng, p, &sk).unwrap();
     // 회전 step: 0 (열 교환) 은 항상, 행 회전은 |step| < N/2 인 것만 (N ≥ 4).
     let mut steps = vec![0i64];
     let half = (n / 2) as i64;
@@ -204,23 +204,23 @@ fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
             steps.push(s);
         }
     }
-    let gk = keygen_galois(&mut rng, p, &sk, &steps);
+    let gk = try_keygen_galois(&mut rng, p, &sk, &steps).unwrap();
 
     let m1: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
     let m2: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
-    let (c1, c2) = (encrypt(&mut rng, p, &pk, &m1), encrypt(&mut rng, p, &pk, &m2));
+    let (c1, c2) = (try_encrypt(&mut rng, p, &pk, &m1).unwrap(), try_encrypt(&mut rng, p, &pk, &m2).unwrap());
     check_if("fresh", p, &sk, &c1, &m1, FRESH_MUST_DECRYPT);
     // 최대 평문 (모든 계수 t − 1) — `(Q mod t)·m` 항의 최악.
     let m_max = vec![t - 1; n];
-    check_if("fresh (max plaintext)", p, &sk, &encrypt(&mut rng, p, &pk, &m_max), &m_max, FRESH_MUST_DECRYPT);
+    check_if("fresh (max plaintext)", p, &sk, &try_encrypt(&mut rng, p, &pk, &m_max).unwrap(), &m_max, FRESH_MUST_DECRYPT);
     let prod = negacyclic(&m1, &m2, t);
-    let c3 = hom_mul(p, &c1, &c2);
+    let c3 = try_hom_mul(p, &c1, &c2).unwrap();
     check("mul", p, &sk, &c3, &prod);
-    let cr = relinearize(p, &c3, &rk);
+    let cr = try_relinearize(p, &c3, &rk).unwrap();
     check("relin", p, &sk, &cr, &prod);
     for &step in &steps {
-        let g = galois_elt_from_step(n, step);
-        check("rotate", p, &sk, &apply_galois(p, &cr, g, &gk), &galois_pt(&prod, g, t));
+        let g = try_galois_elt_from_step(n, step).unwrap();
+        check("rotate", p, &sk, &try_apply_galois(p, &cr, g, &gk).unwrap(), &galois_pt(&prod, g, t));
     }
 
     // 하위 level: top-level 키 그대로 relin / 회전.
@@ -229,40 +229,40 @@ fn rns_pipeline(p: &RnsBfvParams, data: &[u8]) {
         let Ok(np) = try_next_level_params(&pp) else { break };
         assert_eq!(np.special_prime(), p.special_prime());
         assert_eq!(np.error_dist(), p.error_dist(), "lower level keeps the error distribution");
-        c3l = mod_switch(&pp, &np, &c3l);
-        crl = mod_switch(&pp, &np, &crl);
+        c3l = try_mod_switch(&pp, &np, &c3l).unwrap();
+        crl = try_mod_switch(&pp, &np, &crl).unwrap();
         ss = ss.at_level(&np).expect("next level of the same chain");
         pp = np;
         check("mod_switch(mul)", &pp, &ss, &c3l, &prod);
         check("mod_switch(relin)", &pp, &ss, &crl, &prod);
-        check("relin@low", &pp, &ss, &relinearize(&pp, &c3l, &rk), &prod);
-        let g = galois_elt_from_step(n, 0);
-        check("rotate@low", &pp, &ss, &apply_galois(&pp, &crl, g, &gk), &galois_pt(&prod, g, t));
+        check("relin@low", &pp, &ss, &try_relinearize(&pp, &c3l, &rk).unwrap(), &prod);
+        let g = try_galois_elt_from_step(n, 0).unwrap();
+        check("rotate@low", &pp, &ss, &try_apply_galois(&pp, &crl, g, &gk).unwrap(), &galois_pt(&prod, g, t));
     }
 }
 
 fn single_pipeline(p: &BfvParams, data: &[u8]) {
-    use bfv::decrypt::{decrypt, invariant_noise_budget};
-    use bfv::{encrypt::encrypt, ops::hom_mul, relin};
+    use bfv::decrypt::{try_decrypt, try_invariant_noise_budget};
+    use bfv::{encrypt::try_encrypt, ops::try_hom_mul, relin};
     let (n, t) = (p.n(), p.t());
     let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 4) ^ 0x51);
     let (sk, pk) = bfv::keygen(&mut rng, p);
     let base_bits = 1 + (data.get(20).copied().unwrap_or(0) % 32) as u32;
-    let rk = relin::keygen_relin(&mut rng, p, &sk, base_bits);
+    let rk = relin::try_keygen_relin(&mut rng, p, &sk, base_bits).unwrap();
     let m1: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
     let m2: Vec<u64> = (0..n).map(|_| rng.next_u64() % t).collect();
-    let (c1, c2) = (encrypt(&mut rng, p, &pk, &m1), encrypt(&mut rng, p, &pk, &m2));
+    let (c1, c2) = (try_encrypt(&mut rng, p, &pk, &m1).unwrap(), try_encrypt(&mut rng, p, &pk, &m2).unwrap());
     if FRESH_MUST_DECRYPT {
-        assert_eq!(decrypt(p, &sk, &c1), m1, "single fresh n={n} q={} t={t}", p.q());
+        assert_eq!(try_decrypt(p, &sk, &c1).unwrap(), m1, "single fresh n={n} q={} t={t}", p.q());
     }
     let prod = negacyclic(&m1, &m2, t);
-    let c3 = hom_mul(p, &c1, &c2);
-    if invariant_noise_budget(p, &sk, &c3) >= MIN_BUDGET {
-        assert_eq!(decrypt(p, &sk, &c3), prod, "single mul n={n} q={} t={t}", p.q());
+    let c3 = try_hom_mul(p, &c1, &c2).unwrap();
+    if try_invariant_noise_budget(p, &sk, &c3).unwrap() >= MIN_BUDGET {
+        assert_eq!(try_decrypt(p, &sk, &c3).unwrap(), prod, "single mul n={n} q={} t={t}", p.q());
     }
-    let cr = relin::relinearize(p, &c3, &rk);
-    if invariant_noise_budget(p, &sk, &cr) >= MIN_BUDGET {
-        assert_eq!(decrypt(p, &sk, &cr), prod, "single relin n={n} q={} t={t} w={base_bits}", p.q());
+    let cr = relin::try_relinearize(p, &c3, &rk).unwrap();
+    if try_invariant_noise_budget(p, &sk, &cr).unwrap() >= MIN_BUDGET {
+        assert_eq!(try_decrypt(p, &sk, &cr).unwrap(), prod, "single relin n={n} q={} t={t} w={base_bits}", p.q());
     }
 }
 
@@ -400,6 +400,6 @@ fuzz_target!(|data: &[u8]| {
         let mut rng = ChaCha20Rng::seed_from_u64(u64_at(data, 0));
         let (sk, pk) = keygen(&mut rng, &p);
         let m: Vec<u64> = (0..n as u64).map(|i| i % 2 % p.t()).collect();
-        check_if("fresh (mid n)", &p, &sk, &encrypt(&mut rng, &p, &pk, &m), &m, FRESH_MUST_DECRYPT);
+        check_if("fresh (mid n)", &p, &sk, &try_encrypt(&mut rng, &p, &pk, &m).unwrap(), &m, FRESH_MUST_DECRYPT);
     }
 });
