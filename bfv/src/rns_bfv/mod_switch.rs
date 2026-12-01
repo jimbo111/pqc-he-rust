@@ -79,7 +79,7 @@ pub fn try_mod_switch(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext
     if to.n != from.n {
         return Err(Error::ParamsMismatch("mod_switch levels must share N"));
     }
-    if from.basis.primes[..k - 1] != to.basis.primes[..] {
+    if from.basis.primes()[..k - 1] != to.basis.primes()[..] {
         return Err(Error::ParamsMismatch("to must keep from's first k−1 primes"));
     }
     if from.psis[..k - 1] != to.psis[..] {
@@ -92,7 +92,7 @@ pub fn try_mod_switch(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext
     }
     ct.validate(from)?;
 
-    let q_l = from.basis.primes[k - 1];
+    let q_l = from.basis.primes()[k - 1];
     let components = ct
         .components
         .iter()
@@ -166,7 +166,7 @@ mod tests {
 
     /// 이전 lifted-u128 구현 — RNS-native 판과의 bit-exact 동등성 검증용 reference.
     fn mod_switch_lifted_reference(from: &RnsBfvParams, to: &RnsBfvParams, ct: &RnsCiphertext) -> RnsCiphertext {
-        let (q_from, q_to) = (from.basis.q_total.unwrap(), to.basis.q_total.unwrap());
+        let (q_from, q_to) = (from.basis.q_total().unwrap(), to.basis.q_total().unwrap());
         let half_q_from = q_from / 2;
         let components = ct
             .components

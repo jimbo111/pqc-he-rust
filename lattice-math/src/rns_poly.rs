@@ -42,9 +42,8 @@ impl RnsPoly {
         Self { residues }
     }
 
-    /// [`Self::from_residues`] 의 옛 이름 — **deprecated alias**. 이름과 달리 "단일 prime 다항식" 이 아니라
-    /// k 개 residue 벡터 전체를 받는다. 새 코드는 `from_residues` 를 쓸 것.
-    /// (`#[deprecated]` 속성은 `bfv` 의 호출부를 옮긴 뒤에 붙인다 — 지금 붙이면 `-D warnings` 게이트가 깨진다.)
+    /// [`Self::from_residues`] 의 옛 이름. 이름과 달리 "단일 prime 다항식" 이 아니라 k 개 residue 벡터 전체를 받는다.
+    #[deprecated(note = "misleading name — use `RnsPoly::from_residues` (same behaviour)")]
     pub fn from_single_prime(coeffs_per_prime: Vec<Vec<u64>>) -> Self {
         Self::from_residues(coeffs_per_prime)
     }
@@ -275,6 +274,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // alias 가 여전히 같은 값을 내는지 확인하는 테스트
     fn from_residues_and_legacy_alias_agree() {
         let r = vec![vec![1u64, 2], vec![3, 4], vec![5, 6]];
         assert_eq!(RnsPoly::from_residues(r.clone()), RnsPoly::from_single_prime(r.clone()));

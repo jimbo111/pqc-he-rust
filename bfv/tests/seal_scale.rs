@@ -217,7 +217,7 @@ fn n8192_depth_beyond_the_old_q_bound() {
     use lattice_math::primes::SEAL_N8192_Q_PRIMES;
     let n = 8192;
     let p = RnsBfvParams::from_coeff_modulus(n, SEAL_N8192_Q_PRIMES.to_vec(), T, SecretDist::UniformTernary, 21);
-    assert!(p.basis().q_total.is_none(), "Q must exceed 2^127");
+    assert!(p.basis().q_total().is_none(), "Q must exceed 2^127");
     assert_eq!((p.k(), p.special_prime()), (4, SEAL_N8192_Q_PRIMES[4]));
     assert_eq!((p.total_modulus_bits(), p.security_level()), (218, Some(128)));
     // BFV-1: 같은 data level 에 자동 61-bit special prime 을 얹으면 235 bit > 218 → 128-bit 주장 불가.

@@ -81,13 +81,13 @@ pub fn try_invariant_noise_budget(
 ) -> Result<u32, Error> {
     let phase = phase_rns(params, sk, ct)?;
     let basis = &params.basis;
-    let k = basis.primes.len();
+    let k = basis.primes().len();
     let t_mod_q = params.hps.t_mod_q();
     let mut residues = Zeroizing::new(vec![0u64; k]);
     let mut max_bits = 0u32;
     for j in 0..params.n {
         for i in 0..k {
-            residues[i] = basis.moduli[i].mul(phase.residues[i][j], t_mod_q[i]);
+            residues[i] = basis.moduli()[i].mul(phase.residues[i][j], t_mod_q[i]);
         }
         max_bits = max_bits.max(basis.centered_abs_bits(&residues));
     }
@@ -154,7 +154,7 @@ mod tests {
         let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
         let mut rng = ChaCha20Rng::from_seed([0x5D; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let q = params.basis.q_total.unwrap();
+        let q = params.basis.q_total().unwrap();
         let t = params.t as u128;
         for trial in 0..50u64 {
             let m: Vec<u64> = (0..16).map(|i| (i * trial + 3) % 5).collect();
@@ -195,7 +195,7 @@ mod tests {
         let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
         let mut rng = ChaCha20Rng::from_seed([0x6B; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let q = params.basis.q_total.unwrap();
+        let q = params.basis.q_total().unwrap();
         let t = params.t as u128;
         for trial in 0..20u64 {
             let m: Vec<u64> = (0..16).map(|i| (i + trial) % 5).collect();

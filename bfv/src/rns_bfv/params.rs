@@ -154,7 +154,7 @@ impl RnsBfvParams {
     /// (PERF-9 — 이전엔 level 마다 전부 다시 만들어 n = 8192 에서 `mod_switch` 한 번보다 오래 걸렸다). 새로 계산하는
     /// 것은 level 에 따라 달라지는 상수뿐: `Δ mod q_i`, CRT / base-conversion 상수.
     pub(crate) fn try_lower_level(&self, k: usize) -> Result<Self, ParamError> {
-        let primes = self.basis.primes[..k].to_vec();
+        let primes = self.basis.primes()[..k].to_vec();
         let psis = self.psis[..k].to_vec();
         crate::error::validate(self.n, &primes, Some(&psis), self.t, self.secret_dist, self.cbd_eta)?;
         Ok(Self::build(self.n, primes, psis, self.t, self.secret_dist, self.cbd_eta, self.special_prime, Some(self)))
@@ -188,10 +188,10 @@ impl RnsBfvParams {
         let basis = Arc::new(RnsBasis::new(primes));
         let r = hps.q_mod_t();
         let delta_rns: Vec<u64> = basis
-            .moduli
+            .moduli()
             .iter()
             .zip(hps.t_mod_q())
-            .map(|(m, &t_i)| m.neg(m.mul(r % m.q, m.inv(t_i))))
+            .map(|(m, &t_i)| m.neg(m.mul(r % m.q(), m.inv(t_i))))
             .collect();
 
         Self { n, basis, ntt_all, psis, t, delta_rns, secret_dist, cbd_eta: eta, hps, special_prime, special_ntt }
@@ -224,12 +224,12 @@ impl RnsBfvParams {
 
     /// data prime `q_0, …, q_{k−1}` (`basis().primes` 와 같음).
     pub fn primes(&self) -> &[u64] {
-        &self.basis.primes
+        self.basis.primes()
     }
 
     /// 소수별 NTT table (`ntt_tables()[i]` ↔ `primes()[i]`).
     pub fn ntt_tables(&self) -> &[NttTables] {
-        &self.ntt_all[..self.basis.primes.len()]
+        &self.ntt_all[..self.basis.primes().len()]
     }
 
     /// 소수별 primitive 2N-th root ψ_i (NTT table 의 생성 인자).
@@ -273,7 +273,7 @@ impl RnsBfvParams {
     /// 보안 판정에 쓰는 modulus 크기: data prime 비트 수의 합 **+ special prime 비트 수**
     /// (SEAL `total_coeff_modulus_bit_count` 와 같은 정의 — eval key 가 사는 `Q·P`).
     pub fn total_modulus_bits(&self) -> u32 {
-        crate::security::total_bit_count(&self.basis.primes) + crate::security::total_bit_count(&[self.special_prime])
+        crate::security::total_bit_count(self.basis.primes()) + crate::security::total_bit_count(&[self.special_prime])
     }
 
     /// HE Standard 표로 주장 가능한 보안 수준 (128/192/256), 없으면 `None` — [`crate::security`].
@@ -289,7 +289,7 @@ impl RnsBfvParams {
 
     /// k = number of RNS primes.
     pub fn k(&self) -> usize {
-        self.basis.primes.len()
+        self.basis.primes().len()
     }
 }
 
@@ -352,7 +352,7 @@ mod tests {
         let mut big = lattice_math::primes::SEAL_N4096_Q_PRIMES.to_vec();
         big.push(lattice_math::primes::N1024_Q50);
         let p = RnsBfvParams::try_new_auto_psi(1024, big, 2, u, 1).expect("Q ≈ 2^159 accepted");
-        assert!(p.basis.q_total.is_none() && p.basis.q_bits() > 127);
+        assert!(p.basis.q_total().is_none() && p.basis.q_bits() > 127);
         assert!(RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, u, 1).is_ok());
     }
 
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!((p.k(), p.special_prime()), (2, 97));
         assert_eq!(p.total_modulus_bits(), 5 + 6 + 7);
         let q = RnsBfvParams::try_from_coeff_modulus(4, vec![17, 41, 97], 2, u, 1).unwrap();
-        assert_eq!((q.basis.primes.clone(), q.special_prime()), (vec![17, 41], 97));
+        assert_eq!((q.basis.primes().to_vec(), q.special_prime()), (vec![17, 41], 97));
         // 기본 생성자: 61-bit 최대 NTT 소수.
         let auto = RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 2, u, 1).unwrap();
         let sp = auto.special_prime();
@@ -498,7 +498,7 @@ mod tests {
         let params = RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1);
         assert_eq!(params.n, 4);
         assert_eq!(params.k(), 2);
-        assert_eq!(params.basis.q_total, Some(17 * 41));
+        assert_eq!(params.basis.q_total(), Some(17 * 41));
         // Δ should equal floor(697 / 8) = 87. In RNS: 87 mod 17, 87 mod 41.
         assert_eq!(params.delta_rns, vec![87 % 17, 87 % 41]);
     }

@@ -171,7 +171,7 @@ mod tests {
         assert_eq!((sparse.secret_dist(), sparse.security_level()), (SparseTernary(64), None));
         assert_eq!(sparse.with_secret_dist(UniformTernary).unwrap().security_level(), Some(256));
         assert_eq!((p.n(), p.q(), p.t(), p.delta(), p.cbd_eta()), (1024, 12289, 2, 6144, 21));
-        assert_eq!((p.modulus().q, p.ntt_tables().n), (12289, 1024));
+        assert_eq!((p.modulus().q(), p.ntt_tables().n()), (12289, 1024));
 
         // from_coeffs ↔ coeffs round trip: 같은 키 (같은 복호).
         let mut rng = ChaCha20Rng::from_seed([0x35; 32]);

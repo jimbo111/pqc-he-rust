@@ -457,7 +457,7 @@ mod live {
         assert_eq!(primes.len(), total_primes);
         let mut seal = Seal::new(n, &primes);
         let p = params_for(&seal, &primes);
-        assert!(p.basis().q_total.is_none() && p.basis().q_bits() > 127, "data level must exceed 2^127");
+        assert!(p.basis().q_total().is_none() && p.basis().q_bits() > 127, "data level must exceed 2^127");
         // SEAL BFVDefault(N) 은 전체 coeff_modulus (special prime 포함) 가 HE Standard 128-bit 상한과 같다.
         let total_bits: u32 = primes.iter().map(|q| 64 - q.leading_zeros()).sum();
         assert_eq!(p.total_modulus_bits(), total_bits);

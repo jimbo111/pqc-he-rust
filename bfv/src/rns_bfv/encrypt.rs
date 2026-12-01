@@ -88,7 +88,7 @@ mod tests {
         let ct = encrypt(&mut rng, &p, &pk, &vec![0u64; n]);
         let mut c0 = ct.components[0].clone();
         c0.ntt_inverse_assign(p.ntt_tables());
-        let q0 = p.basis.primes[0];
+        let q0 = p.basis.primes()[0];
         let weight = c0.residues[0]
             .iter()
             .filter(|&&c| {

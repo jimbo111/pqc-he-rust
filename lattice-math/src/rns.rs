@@ -19,23 +19,17 @@ use crate::mod_arith::Modulus;
 /// 값은 Garner mixed-radix 재구성 ([`Self::centered_abs_bits`], [`Self::q_bits`]) 으로 다룬다.
 #[derive(Clone, Debug)]
 pub struct RnsBasis {
+    // field 는 crate 밖에서 바꿀 수 없다 (REF-11): 아래 값들과 private Garner 상수 · `Q` limb 가 모두 `primes` 에서
+    // 계산된다. 읽기는 getter ([`Self::primes`], [`Self::moduli`], [`Self::q_total`], [`Self::m_i_inv`]).
     /// Prime moduli — 서로 다른 소수 (생성 시 검사).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::primes`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
     /// `moduli` / `m_i_inv` / private Garner 상수 · `Q` limb 가 모두 이 목록에서 계산된다.
-    pub primes: Vec<u64>,
+    pub(crate) primes: Vec<u64>,
     /// `Modulus` wrapper per prime.
-    ///
-    /// **Getter 를 쓸 것** ([`Self::moduli`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub moduli: Vec<Modulus>,
+    pub(crate) moduli: Vec<Modulus>,
     /// `Q = ∏ primes` — **Q < 2^127 일 때만 `Some`** (u128 CRT 경로용).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::q_total`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub q_total: Option<u128>,
+    pub(crate) q_total: Option<u128>,
     /// `M_i^{-1} mod q_i` (`M_i = Q / q_i`, 각 prime 내).
-    ///
-    /// **Getter 를 쓸 것** ([`Self::m_i_inv`]) — 이 field 는 곧 private 이 된다 (REF-11: 직접 바꾸면 파생 상수와 어긋난다).
-    pub m_i_inv: Vec<u64>,
+    pub(crate) m_i_inv: Vec<u64>,
     /// Garner 상수 `(q_0 ⋯ q_{i−1})^{-1} mod q_i` (i ≥ 1; `[0]` 은 1).
     garner_inv: Vec<u64>,
     /// `Q` 의 little-endian u64 limbs.

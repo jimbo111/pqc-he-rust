@@ -30,10 +30,10 @@ fn getters_expose_the_validated_state() {
     let p = params();
     assert_eq!((p.n(), p.k(), p.t(), p.cbd_eta(), p.secret_dist()), (N, 3, T, 1, UniformTernary));
     assert_eq!(p.primes(), &PRIMES);
-    assert_eq!(p.basis().primes, PRIMES);
+    assert_eq!(p.basis().primes(), PRIMES);
     assert_eq!((p.ntt_tables().len(), p.psis().len(), p.delta_rns().len()), (3, 3, 3));
     for ((tab, &q), &psi) in p.ntt_tables().iter().zip(p.primes()).zip(p.psis()) {
-        assert_eq!((tab.n, tab.modulus.q), (N, q));
+        assert_eq!((tab.n(), tab.modulus().q()), (N, q));
         // ψ^N ≡ −1 (mod q)
         let mut acc = 1u128;
         for _ in 0..N {

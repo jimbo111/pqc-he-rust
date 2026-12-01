@@ -74,7 +74,7 @@ impl KeySwitchKey {
     /// 외부에서 받은 성분으로 생성 — `params` 는 **키를 만든 level** 의 것. `keys[i] = (b_i, a_i)`, 각 다항식은
     /// `[q_0, …, q_{k−1}, P]` 순서의 `k + 1` 행 (NTT 도메인). [`Self::validate`] 와 같은 검사를 한다.
     pub fn try_from_parts(params: &RnsBfvParams, keys: Vec<(RnsPoly, RnsPoly)>) -> Result<Self, Error> {
-        let key = Self { special_prime: params.special_prime(), q_primes: params.basis.primes.clone(), keys };
+        let key = Self { special_prime: params.special_prime(), q_primes: params.basis.primes().to_vec(), keys };
         if key.keys.len() != params.k() {
             return Err(Error::Dimension { what: "key-switching key components", expected: params.k(), got: key.keys.len() });
         }
@@ -110,7 +110,7 @@ impl KeySwitchKey {
         if l > self.keys.len() || l > self.q_primes.len() {
             return Err(Error::KeyMismatch("ciphertext level above the key-switching key level"));
         }
-        if self.q_primes[..l] != params.basis.primes[..] {
+        if self.q_primes[..l] != params.basis.primes()[..] {
             return Err(Error::KeyMismatch("key was made for a different basis"));
         }
         if self.special_prime != params.special_prime() {
@@ -151,7 +151,7 @@ pub type RnsRelinKey = KeySwitchKey;
 /// secret 계수에 분기하지 않는다 (BFV-8): `c > q_0/2` 비교 결과를 [`ct_mask`] (optimizer 에 불투명) 로 mask 화해
 /// `c − (q_0 & mask)` 를 계산한다. 이전의 `if c > q0 / 2 { … } else { … }` 는 secret 의존 분기였다.
 pub(crate) fn secret_signed(params: &RnsBfvParams, sk: &RnsSecretKey) -> Zeroizing<Vec<i64>> {
-    let q0 = params.basis.primes[0];
+    let q0 = params.basis.primes()[0];
     let half = q0 / 2;
     Zeroizing::new(
         sk.s_coeff.residues[0].iter().map(|&c| c.wrapping_sub(q0 & ct_mask(c > half)) as i64).collect(),
@@ -236,7 +236,7 @@ pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
         })
         .collect();
 
-    KeySwitchKey { special_prime: p, q_primes: params.basis.primes.clone(), keys }
+    KeySwitchKey { special_prime: p, q_primes: params.basis.primes().to_vec(), keys }
 }
 
 /// Relin key 생성 (top-level `params`) — `s² → s`. `sk` 가 다른 level 의 것이면 panic ([`try_keygen_relin`]).
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(a.special_prime(), top61[1]);
         // (b) 62-bit data prime → q_0 ≈ 2·P.
         let b = RnsBfvParams::new_auto_psi(n, top62.clone(), 2, u, 21);
-        assert!(b.basis.primes[0] > b.special_prime());
+        assert!(b.basis.primes()[0] > b.special_prime());
         // (c) 50-bit data prime 2 개에 30-bit special prime — P ≪ q_i.
         let small_p = ntt_primes_below(n, 30, 1)[0];
         let data = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
@@ -457,7 +457,7 @@ mod tests {
         for p in &cases {
             for _ in 0..4 {
                 let (sk, _) = keygen(&mut rng, p);
-                let q0 = p.basis.primes[0];
+                let q0 = p.basis.primes()[0];
                 let reference: Vec<i64> = sk.s_coeff.residues[0]
                     .iter()
                     .map(|&c| if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 })
@@ -473,7 +473,7 @@ mod tests {
     /// 지연 누적 · NTT 생략 · [`divide_round_by_prime`] 판과의 bit-exact 대조용 reference.
     fn key_switch_strict_reference(params: &RnsBfvParams, c_ntt: &RnsPoly, key: &KeySwitchKey) -> (RnsPoly, RnsPoly) {
         let (n, l, p) = (params.n, params.k(), params.special_prime());
-        let moduli: Vec<Modulus> = params.basis.moduli.iter().copied().chain([Modulus::new(p)]).collect();
+        let moduli: Vec<Modulus> = params.basis.moduli().iter().copied().chain([Modulus::new(p)]).collect();
         let tables: Vec<&NttTables> = params.ntt_tables().iter().chain([params.special_ntt()]).collect();
         let key_index = |j: usize| if j < l { j } else { key.keys.len() };
         let c = c_ntt.to_coeff(params.ntt_tables());
@@ -481,7 +481,7 @@ mod tests {
         let mut acc_a = vec![vec![0u64; n]; l + 1];
         for (i, d_i) in c.residues.iter().enumerate() {
             for (j, (m, tab)) in moduli.iter().zip(&tables).enumerate() {
-                let mut d: Vec<u64> = d_i.iter().map(|&x| x % m.q).collect();
+                let mut d: Vec<u64> = d_i.iter().map(|&x| x % m.q()).collect();
                 ntt_forward(&mut d, tab);
                 let (kb, ka) = (&key.keys[i].0.residues[key_index(j)], &key.keys[i].1.residues[key_index(j)]);
                 for c in 0..n {
@@ -496,11 +496,11 @@ mod tests {
             acc.iter()
                 .enumerate()
                 .map(|(j, x_j)| {
-                    let m = &params.basis.moduli[j];
+                    let m = &params.basis.moduli()[j];
                     let mut r: Vec<u64> =
-                        x_p.iter().map(|&c| if c > p / 2 { m.sub(c % m.q, p % m.q) } else { c % m.q }).collect();
+                        x_p.iter().map(|&c| if c > p / 2 { m.sub(c % m.q(), p % m.q()) } else { c % m.q() }).collect();
                     ntt_forward(&mut r, &params.ntt_tables()[j]);
-                    x_j.iter().zip(&r).map(|(&x, &ri)| m.mul(m.sub(x, ri), m.inv(p % m.q))).collect()
+                    x_j.iter().zip(&r).map(|(&x, &ri)| m.mul(m.sub(x, ri), m.inv(p % m.q()))).collect()
                 })
                 .collect()
         };
@@ -526,7 +526,7 @@ mod tests {
             let rk = keygen_relin(&mut rng, p, &sk);
             // 임의의 (범위 안) NTT 도메인 다항식 — key switching 은 입력 분포와 무관한 산술.
             let c = RnsPoly {
-                residues: p.basis.primes.iter().map(|&q| sample_uniform_poly(&mut rng, p.n, q)).collect(),
+                residues: p.basis.primes().iter().map(|&q| sample_uniform_poly(&mut rng, p.n, q)).collect(),
             };
             assert_eq!(key_switch(p, &c, &rk).unwrap(), key_switch_strict_reference(p, &c, &rk), "k = {}", p.k());
         }
@@ -534,7 +534,7 @@ mod tests {
         let low = crate::rns_bfv::mod_switch::next_level_params(&cases[0]);
         let (sk, _) = keygen(&mut rng, &cases[0]);
         let rk = keygen_relin(&mut rng, &cases[0], &sk);
-        let c = RnsPoly { residues: vec![sample_uniform_poly(&mut rng, low.n, low.basis.primes[0])] };
+        let c = RnsPoly { residues: vec![sample_uniform_poly(&mut rng, low.n, low.basis.primes()[0])] };
         assert_eq!(key_switch(&low, &c, &rk).unwrap(), key_switch_strict_reference(&low, &c, &rk));
     }
 

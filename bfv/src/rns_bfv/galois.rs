@@ -312,7 +312,7 @@ mod tests {
                 .to_coeff(params.ntt_tables())
                 .residues
                 .iter()
-                .zip(&params.basis.moduli)
+                .zip(params.basis.moduli())
                 .map(|(r, m)| apply_galois_coeffs(r, g, |x| m.neg(x), 0u64))
                 .collect();
             RnsPoly { residues }.into_ntt(params.ntt_tables())
@@ -323,14 +323,14 @@ mod tests {
             RnsBfvParams::new_auto_psi(16, vec![7681, 65537, 12289], 8, u, 1),
         ];
         for p in &small {
-            let poly = RnsPoly { residues: p.basis.primes.iter().map(|&q| sample_uniform_poly(&mut rng, p.n, q)).collect() };
+            let poly = RnsPoly { residues: p.basis.primes().iter().map(|&q| sample_uniform_poly(&mut rng, p.n, q)).collect() };
             for g in (1..2 * p.n as u64).step_by(2) {
                 let perm = galois_ntt_permutation(p.n, g);
                 assert_eq!(apply_galois_poly(&poly, &perm), coefficient_domain(p, &poly, g), "n={} g={g}", p.n);
             }
         }
         let big = RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 65537, u, 21);
-        let poly = RnsPoly { residues: big.basis.primes.iter().map(|&q| sample_uniform_poly(&mut rng, big.n, q)).collect() };
+        let poly = RnsPoly { residues: big.basis.primes().iter().map(|&q| sample_uniform_poly(&mut rng, big.n, q)).collect() };
         for step in [0i64, 1, -1, 5, 511, -511] {
             let g = galois_elt_from_step(big.n, step);
             let perm = galois_ntt_permutation(big.n, g);
