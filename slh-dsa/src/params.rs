@@ -6,13 +6,35 @@
 
 use crate::hash::{sha2::Sha2Hash, shake::ShakeHash, HashFns};
 
+mod sealed {
+    /// [`super::SlhParam`] 의 private supertrait — 외부 구현 차단.
+    pub trait Sealed {}
+}
+
 /// 12 parameter set 공통 trait. 모든 const 는 FIPS 205 Table 2 정의 그대로.
 ///
 /// `sig_bytes()` 식의 분해:
 /// - `N` bytes: message randomizer `R`
 /// - `K * (A + 1) * N` bytes: FORS signature (K 트리 × (1 secret leaf + A auth-path nodes) × N)
 /// - `D * (HP + LEN) * N` bytes: hypertree signature (D layer × (HP auth-path + LEN WOTS+ chain) × N)
-pub trait SlhParam {
+///
+/// **Sealed** — 이 crate 밖에서는 구현할 수 없다 (audit SLH-5). 구현은 FIPS 205 Table 2 의 12 셋뿐이고,
+/// 내부 코드가 그 범위에 의존한다: stack 버퍼는 `N ≤ 32`, `LEN ≤ 67`, `K ≤ 35` 로 잡혀 있고 (넘으면 panic),
+/// `LEN2 = 3` 은 `W = 16` 에서만 맞다 (다른 `W` 는 checksum 이 조용히 틀린다).
+///
+/// ```compile_fail
+/// use slh_dsa::params::SlhParam;
+/// struct Mine;
+/// impl SlhParam for Mine {
+///     type Hash = slh_dsa::hash::shake::ShakeHash<16>;
+///     const N: usize = 16;
+///     const H: usize = 63;
+///     const D: usize = 7;
+///     const A: usize = 12;
+///     const K: usize = 14;
+/// }
+/// ```
+pub trait SlhParam: sealed::Sealed {
     /// 이 파라미터 셋의 hash 계열 (FIPS 205 §11) — `ShakeHash<N>` 또는 `Sha2Hash<N>`.
     ///
     /// 타입 API ([`crate::keys`]) 가 `P` 하나로 hash 를 결정하게 해, `ShakeHash<16>` 를
@@ -59,6 +81,7 @@ pub trait SlhParam {
 
 /// SLH-DSA-SHAKE-128s (FIPS 205 Table 2).
 pub struct SlhDsaShake128s;
+impl sealed::Sealed for SlhDsaShake128s {}
 impl SlhParam for SlhDsaShake128s {
     type Hash = ShakeHash<16>;
     const N: usize = 16;
@@ -70,6 +93,7 @@ impl SlhParam for SlhDsaShake128s {
 
 /// SLH-DSA-SHAKE-128f.
 pub struct SlhDsaShake128f;
+impl sealed::Sealed for SlhDsaShake128f {}
 impl SlhParam for SlhDsaShake128f {
     type Hash = ShakeHash<16>;
     const N: usize = 16;
@@ -81,6 +105,7 @@ impl SlhParam for SlhDsaShake128f {
 
 /// SLH-DSA-SHAKE-192s.
 pub struct SlhDsaShake192s;
+impl sealed::Sealed for SlhDsaShake192s {}
 impl SlhParam for SlhDsaShake192s {
     type Hash = ShakeHash<24>;
     const N: usize = 24;
@@ -92,6 +117,7 @@ impl SlhParam for SlhDsaShake192s {
 
 /// SLH-DSA-SHAKE-192f.
 pub struct SlhDsaShake192f;
+impl sealed::Sealed for SlhDsaShake192f {}
 impl SlhParam for SlhDsaShake192f {
     type Hash = ShakeHash<24>;
     const N: usize = 24;
@@ -103,6 +129,7 @@ impl SlhParam for SlhDsaShake192f {
 
 /// SLH-DSA-SHAKE-256s.
 pub struct SlhDsaShake256s;
+impl sealed::Sealed for SlhDsaShake256s {}
 impl SlhParam for SlhDsaShake256s {
     type Hash = ShakeHash<32>;
     const N: usize = 32;
@@ -114,6 +141,7 @@ impl SlhParam for SlhDsaShake256s {
 
 /// SLH-DSA-SHAKE-256f.
 pub struct SlhDsaShake256f;
+impl sealed::Sealed for SlhDsaShake256f {}
 impl SlhParam for SlhDsaShake256f {
     type Hash = ShakeHash<32>;
     const N: usize = 32;
@@ -131,6 +159,7 @@ impl SlhParam for SlhDsaShake256f {
 /// SLH-DSA-SHA2-128s.
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_128s;
+impl sealed::Sealed for SlhDsaSha2_128s {}
 impl SlhParam for SlhDsaSha2_128s {
     type Hash = Sha2Hash<16>;
     const N: usize = 16;
@@ -143,6 +172,7 @@ impl SlhParam for SlhDsaSha2_128s {
 /// SLH-DSA-SHA2-128f.
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_128f;
+impl sealed::Sealed for SlhDsaSha2_128f {}
 impl SlhParam for SlhDsaSha2_128f {
     type Hash = Sha2Hash<16>;
     const N: usize = 16;
@@ -155,6 +185,7 @@ impl SlhParam for SlhDsaSha2_128f {
 /// SLH-DSA-SHA2-192s.
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_192s;
+impl sealed::Sealed for SlhDsaSha2_192s {}
 impl SlhParam for SlhDsaSha2_192s {
     type Hash = Sha2Hash<24>;
     const N: usize = 24;
@@ -167,6 +198,7 @@ impl SlhParam for SlhDsaSha2_192s {
 /// SLH-DSA-SHA2-192f.
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_192f;
+impl sealed::Sealed for SlhDsaSha2_192f {}
 impl SlhParam for SlhDsaSha2_192f {
     type Hash = Sha2Hash<24>;
     const N: usize = 24;
@@ -179,6 +211,7 @@ impl SlhParam for SlhDsaSha2_192f {
 /// SLH-DSA-SHA2-256s.
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_256s;
+impl sealed::Sealed for SlhDsaSha2_256s {}
 impl SlhParam for SlhDsaSha2_256s {
     type Hash = Sha2Hash<32>;
     const N: usize = 32;
@@ -191,6 +224,7 @@ impl SlhParam for SlhDsaSha2_256s {
 /// SLH-DSA-SHA2-256f.
 #[allow(non_camel_case_types)]
 pub struct SlhDsaSha2_256f;
+impl sealed::Sealed for SlhDsaSha2_256f {}
 impl SlhParam for SlhDsaSha2_256f {
     type Hash = Sha2Hash<32>;
     const N: usize = 32;

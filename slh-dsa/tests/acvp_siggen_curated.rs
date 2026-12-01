@@ -12,7 +12,7 @@
 
 use cross_test_harness::acvp::{self, SigGenCase};
 use cross_test_harness::hex;
-use slh_dsa::api::slh_sign_internal;
+use slh_dsa::hazmat::slh_sign_internal;
 use slh_dsa::hash::{sha2::Sha2Hash, shake::ShakeHash};
 use slh_dsa::params::*;
 

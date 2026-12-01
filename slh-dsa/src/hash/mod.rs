@@ -41,16 +41,43 @@ pub trait HashFns {
         out.copy_from_slice(&Self::f(ctx, adrs, m_1));
     }
 
+    /// WOTS+ chain (FIPS 205 Alg 5) 을 제자리에서: `x ← F^steps(x)`, step `k` 의 hash address 는
+    /// `start + k`. `adrs` 의 hash address 필드는 무시된다 (step 마다 덮어씀).
+    ///
+    /// 기본 구현은 [`Self::f_into`] 반복. SHA-2 / SHAKE 구현은 입력 블록을 chain 당 한 번만 만들고
+    /// hash address 와 `M` 만 갈아끼우도록 override 한다 (audit PERF-1 / PERF-7).
+    fn chain_inplace(ctx: &Self::Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
+        chain_by_f::<Self>(ctx, adrs, x, start, steps);
+    }
+
     /// `H(PK.seed, ADRS, M_1, M_2)` — tree node (2-input).
     fn h(ctx: &Self::Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8>;
+
+    /// [`Self::h`] 를 `out` (N bytes) 에 할당 없이 기록 — treehash / auth path climb 용 (audit SLH-2).
+    fn h_into(ctx: &Self::Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8], out: &mut [u8]) {
+        out.copy_from_slice(&Self::h(ctx, adrs, m_left, m_right));
+    }
 
     /// `T_l(PK.seed, ADRS, M)` — l-input tweak. M 은 가변 길이.
     /// WOTS+ PK 압축 (len*n bytes), FORS roots 압축 (k*n bytes) 에서 사용.
     fn t_l(ctx: &Self::Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8>;
 
+    /// [`Self::t_l`] 을 `out` (N bytes) 에 할당 없이 기록.
+    fn t_l_into(ctx: &Self::Ctx, adrs: &Adrs, m: &[u8], out: &mut [u8]) {
+        out.copy_from_slice(&Self::t_l(ctx, adrs, m));
+    }
+
     /// `PRF(PK.seed, SK.seed, ADRS)` — 비밀 원소 유도.
     /// ADRS 의 type 은 WOTS_PRF (5) 또는 FORS_PRF (6) — caller 가 설정.
     fn prf(ctx: &Self::Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8>;
+
+    /// [`Self::prf`] 를 `out` (N bytes) 에 할당 없이 기록 — secret 원소를 서명 버퍼 / stack slot 에 직접
+    /// 받아, 그 값을 담은 `Vec` 이 heap 에 생겼다 해제되는 일이 없게 한다 (audit SLH-2).
+    fn prf_into(ctx: &Self::Ctx, sk_seed: &[u8], adrs: &Adrs, out: &mut [u8]) {
+        let mut v = Self::prf(ctx, sk_seed, adrs);
+        out.copy_from_slice(&v);
+        zeroize::Zeroize::zeroize(&mut v);
+    }
 
     /// `PRF_msg(SK.prf, opt_rand, M)` — message randomizer `R`.
     /// SHAKE: `SHAKE256(SK.prf || opt_rand || M, 8n)`.
@@ -61,6 +88,34 @@ pub trait HashFns {
     /// SHAKE: `SHAKE256(R || PK.seed || PK.root || M, 8m)`.
     /// SHA-2: `MGF1-SHA-256/512(R || PK.seed || SHA(R || PK.seed || PK.root || M), m)`.
     fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8>;
+}
+
+/// [`HashFns::chain_inplace`] 의 기준 구현 — `f_into` 를 hash address 를 바꿔 가며 반복.
+pub(crate) fn chain_by_f<H: HashFns + ?Sized>(ctx: &H::Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
+    let n = x.len();
+    let mut tmp = [0u8; 32];
+    let mut a = *adrs;
+    for j in start..start + steps {
+        a.set_hash_address(j);
+        H::f_into(ctx, &a, x, &mut tmp[..n]);
+        x.copy_from_slice(&tmp[..n]);
+    }
+    // chain 중간값은 WOTS+ secret 에서 파생 — 지운다.
+    zeroize::Zeroize::zeroize(&mut tmp);
+}
+
+/// 현재 frame **아래** stack `8·W` bytes 를 0 으로 덮는다 (volatile write).
+///
+/// `sha2::compress256` / `compress512` 같은 외부 함수가 자기 frame 에 spill 한 값 (입력 state 의 사본,
+/// software fallback 의 message schedule) 은 우리가 직접 지울 수 없다. 그 함수들이 반환한 직후 같은 깊이에서
+/// 이 함수를 부르면 같은 stack 영역이 이 함수의 `pad` 로 재사용되어 덮인다 — libsodium `sodium_stackzero`
+/// 와 같은 기법. `W` 는 지우려는 callee frame 들의 합보다 넉넉하게 잡는다. best-effort: callee 가 caller 에
+/// inline 되면 그 지역 변수는 caller frame 에 있어 덮이지 않는다 (target-feature 함수는 inline 되지 않는다).
+#[inline(never)]
+pub(crate) fn scrub_stack<const W: usize>() {
+    let mut pad = [0u64; W];
+    zeroize::Zeroize::zeroize(&mut pad);
+    core::hint::black_box(&pad);
 }
 
 /// `H_msg` 출력 길이 계산 (FIPS 205 §10.2 의 m 값).
@@ -79,6 +134,41 @@ pub const fn h_msg_out_bytes(k: usize, a: usize, h: usize, d: usize) -> usize {
 mod tests {
     use super::*;
     use crate::params::*;
+
+    /// `chain_inplace` (hash 계열별 fast path) 는 `f` 를 hash address 를 바꿔 가며 반복한 것과 같다 —
+    /// 6 hash 인스턴스, 모든 (start, steps) 조합 (start + steps ≤ 15), `adrs` 의 hash address 는 무시.
+    #[test]
+    fn chain_inplace_equals_repeated_f() {
+        fn check<H: HashFns>() {
+            let n = H::N;
+            let pk_seed: Vec<u8> = (0..n as u8).map(|i| i.wrapping_mul(37) ^ 0x5A).collect();
+            let ctx = H::ctx(&pk_seed);
+            let mut adrs = Adrs::new();
+            for (i, b) in adrs.0.iter_mut().enumerate() {
+                *b = (i as u8).wrapping_mul(29) ^ 0xC3;
+            }
+            let x0: Vec<u8> = (0..n as u8).map(|i| i.wrapping_mul(101) ^ 0x17).collect();
+            for start in 0..=15u32 {
+                for steps in 0..=(15 - start) {
+                    let mut want = x0.clone();
+                    let mut a = adrs;
+                    for j in start..start + steps {
+                        a.set_hash_address(j);
+                        want = H::f(&ctx, &a, &want);
+                    }
+                    let mut got = x0.clone();
+                    H::chain_inplace(&ctx, &adrs, &mut got, start, steps);
+                    assert_eq!(got, want, "n={n} start={start} steps={steps}");
+                }
+            }
+        }
+        check::<shake::ShakeHash<16>>();
+        check::<shake::ShakeHash<24>>();
+        check::<shake::ShakeHash<32>>();
+        check::<sha2::Sha2Hash<16>>();
+        check::<sha2::Sha2Hash<24>>();
+        check::<sha2::Sha2Hash<32>>();
+    }
 
     #[test]
     fn h_msg_out_bytes_shake_128f() {

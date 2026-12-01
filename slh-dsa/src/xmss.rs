@@ -6,21 +6,23 @@
 //! - [`xmss_node`] (FIPS 205 Alg 9) — treehash 재귀.
 //! - [`xmss_sign`] (Alg 10) — WOTS+ sig + auth path.
 //! - [`xmss_pk_from_sig`] (Alg 11) — auth path 로 root 복구 (verify path).
+//!
+//! `*_into` 함수가 본체 (heap 할당 없음, 결과를 호출자 버퍼에 직접) — [`crate::wots`] 모듈 doc 의 버퍼 규율 참조.
 
 use alloc::vec::Vec;
 
 use crate::adrs::{Adrs, AdrsType};
 use crate::hash::HashFns;
 use crate::params::SlhParam;
-use crate::wots::{wots_pk_from_sig, wots_pkgen, wots_sign};
+use crate::wots::{wots_pk_from_sig_into, wots_pkgen_into, wots_sign_into};
 
-/// FIPS 205 Algorithm 9 — `xmss_node`. 재귀 treehash 로 노드 계산.
+/// FIPS 205 Algorithm 9 — `xmss_node`. 재귀 treehash 로 노드 (`n` bytes) 를 `out` 에.
 ///
 /// `i` = target node 의 horizontal index at height `z`.
 /// `z` = target height (0 = leaf = WOTS+ pk).
 ///
 /// `adrs` 는 XMSS tree 외부 context (layer + tree address 설정됨).
-pub fn xmss_node<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
+pub fn xmss_node_into<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &H::Ctx, adrs: &Adrs, out: &mut [u8])
 where
     H: HashFns,
     P: SlhParam,
@@ -30,106 +32,129 @@ where
         let mut leaf_adrs = *adrs;
         leaf_adrs.set_type_and_clear(AdrsType::WotsHash);
         leaf_adrs.set_keypair_address(i);
-        wots_pkgen::<H, P>(sk_seed, pk_seed, &leaf_adrs)
+        wots_pkgen_into::<H, P>(sk_seed, pk_seed, &leaf_adrs, out);
     } else {
-        // Internal — H(left, right).
-        let lnode = xmss_node::<H, P>(sk_seed, 2 * i, z - 1, pk_seed, adrs);
-        let rnode = xmss_node::<H, P>(sk_seed, 2 * i + 1, z - 1, pk_seed, adrs);
+        // Internal — H(left, right). 자식 노드는 stack 에 (N ≤ 32).
+        let n = P::N;
+        let (mut lnode, mut rnode) = ([0u8; 32], [0u8; 32]);
+        xmss_node_into::<H, P>(sk_seed, 2 * i, z - 1, pk_seed, adrs, &mut lnode[..n]);
+        xmss_node_into::<H, P>(sk_seed, 2 * i + 1, z - 1, pk_seed, adrs, &mut rnode[..n]);
         let mut node_adrs = *adrs;
         node_adrs.set_type_and_clear(AdrsType::Tree);
         node_adrs.set_tree_height(z);
         node_adrs.set_tree_index(i);
-        H::h(pk_seed, &node_adrs, &lnode, &rnode)
+        H::h_into(pk_seed, &node_adrs, &lnode[..n], &rnode[..n], out);
     }
 }
 
-/// FIPS 205 Algorithm 10 — `xmss_sign`. WOTS+ sig + h'-element auth path.
-///
-/// Output length = `(LEN + HP) * N` bytes (WOTS+ sig 35*n + auth path h'*n).
-pub fn xmss_sign<H, P>(
-    msg: &[u8],
-    sk_seed: &[u8],
-    idx: u32,
-    pk_seed: &H::Ctx,
-    adrs: &Adrs,
-) -> Vec<u8>
+/// [`xmss_node_into`] 의 `Vec` wrapper.
+pub fn xmss_node<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
 {
-    let hp = P::HP as u32;
+    let mut out = alloc::vec![0u8; P::N];
+    xmss_node_into::<H, P>(sk_seed, i, z, pk_seed, adrs, &mut out);
+    out
+}
+
+/// FIPS 205 Algorithm 10 — `xmss_sign`. WOTS+ sig + h'-element auth path 를 `out` 에 직접 쓴다.
+///
+/// `out.len()` = `(LEN + HP) * N` bytes (WOTS+ sig `LEN·n` ‖ auth path `h'·n`).
+pub fn xmss_sign_into<H, P>(msg: &[u8], sk_seed: &[u8], idx: u32, pk_seed: &H::Ctx, adrs: &Adrs, out: &mut [u8])
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let n = P::N;
+    assert_eq!(out.len(), (P::LEN + P::HP) * n);
+    let (sig_wots, auth) = out.split_at_mut(P::LEN * n);
 
     // 1) auth path: for z in 0..h', AUTH[z] = xmss_node(k, z) where k = floor(idx/2^z) XOR 1
-    let mut auth = Vec::with_capacity(P::HP * P::N);
-    for z in 0..hp {
+    for (z, slot) in auth.chunks_exact_mut(n).enumerate() {
         let k = (idx >> z) ^ 1;
-        let node = xmss_node::<H, P>(sk_seed, k, z, pk_seed, adrs);
-        auth.extend_from_slice(&node);
+        xmss_node_into::<H, P>(sk_seed, k, z as u32, pk_seed, adrs, slot);
     }
 
     // 2) WOTS+ sig at leaf idx.
     let mut wots_adrs = *adrs;
     wots_adrs.set_type_and_clear(AdrsType::WotsHash);
     wots_adrs.set_keypair_address(idx);
-    let sig_wots = wots_sign::<H, P>(msg, sk_seed, pk_seed, &wots_adrs);
+    wots_sign_into::<H, P>(msg, sk_seed, pk_seed, &wots_adrs, sig_wots);
+}
 
-    let mut sig = Vec::with_capacity(P::LEN * P::N + P::HP * P::N);
-    sig.extend_from_slice(&sig_wots);
-    sig.extend_from_slice(&auth);
+/// [`xmss_sign_into`] 의 `Vec` wrapper.
+pub fn xmss_sign<H, P>(msg: &[u8], sk_seed: &[u8], idx: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let mut sig = alloc::vec![0u8; (P::LEN + P::HP) * P::N];
+    xmss_sign_into::<H, P>(msg, sk_seed, idx, pk_seed, adrs, &mut sig);
     sig
 }
 
-/// FIPS 205 Algorithm 11 — `xmss_pk_from_sig`. Verify path 의 root 복구.
+/// FIPS 205 Algorithm 11 — `xmss_pk_from_sig`. Verify path 의 root (`n` bytes) 를 `out` 에.
 ///
 /// Input `sig_xmss` length = `(LEN + HP) * N`.
-pub fn xmss_pk_from_sig<H, P>(
+pub fn xmss_pk_from_sig_into<H, P>(
     idx: u32,
     sig_xmss: &[u8],
     msg: &[u8],
     pk_seed: &H::Ctx,
     adrs: &Adrs,
-) -> Vec<u8>
-where
+    out: &mut [u8],
+) where
     H: HashFns,
     P: SlhParam,
 {
-    debug_assert_eq!(sig_xmss.len(), (P::LEN + P::HP) * P::N);
-
-    let sig_wots_len = P::LEN * P::N;
-    let sig_wots = &sig_xmss[..sig_wots_len];
-    let auth = &sig_xmss[sig_wots_len..];
+    let n = P::N;
+    assert_eq!(sig_xmss.len(), (P::LEN + P::HP) * n);
+    assert_eq!(out.len(), n);
+    let (sig_wots, auth) = sig_xmss.split_at(P::LEN * n);
 
     // 1) Leaf node from WOTS+ pk recovery.
     let mut wots_adrs = *adrs;
     wots_adrs.set_type_and_clear(AdrsType::WotsHash);
     wots_adrs.set_keypair_address(idx);
-    let mut node_0 = wots_pk_from_sig::<H, P>(sig_wots, msg, pk_seed, &wots_adrs);
+    let (mut node, mut next) = ([0u8; 32], [0u8; 32]);
+    wots_pk_from_sig_into::<H, P>(sig_wots, msg, pk_seed, &wots_adrs, &mut node[..n]);
 
     // 2) Climb tree.
     let mut tree_adrs = *adrs;
     tree_adrs.set_type_and_clear(AdrsType::Tree);
     tree_adrs.set_tree_index(idx);
-
-    for k in 0..P::HP as u32 {
-        tree_adrs.set_tree_height(k + 1);
-        let auth_k = &auth[(k as usize) * P::N..((k as usize) + 1) * P::N];
+    for (k, auth_k) in auth.chunks_exact(n).enumerate() {
+        tree_adrs.set_tree_height(k as u32 + 1);
         let current_index = tree_adrs.get_tree_index();
-        // (idx / 2^k) 의 패리티 — 짝수면 node_0 가 왼쪽, 홀수면 오른쪽.
+        // (idx / 2^k) 의 패리티 — 짝수면 node 가 왼쪽, 홀수면 오른쪽.
         if (idx >> k) & 1 == 0 {
             tree_adrs.set_tree_index(current_index / 2);
-            node_0 = H::h(pk_seed, &tree_adrs, &node_0, auth_k);
+            H::h_into(pk_seed, &tree_adrs, &node[..n], auth_k, &mut next[..n]);
         } else {
             tree_adrs.set_tree_index((current_index - 1) / 2);
-            node_0 = H::h(pk_seed, &tree_adrs, auth_k, &node_0);
+            H::h_into(pk_seed, &tree_adrs, auth_k, &node[..n], &mut next[..n]);
         }
+        node = next;
     }
+    out.copy_from_slice(&node[..n]);
+}
 
-    node_0
+/// [`xmss_pk_from_sig_into`] 의 `Vec` wrapper.
+pub fn xmss_pk_from_sig<H, P>(idx: u32, sig_xmss: &[u8], msg: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let mut out = alloc::vec![0u8; P::N];
+    xmss_pk_from_sig_into::<H, P>(idx, sig_xmss, msg, pk_seed, adrs, &mut out);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wots::wots_pkgen;
     use crate::hash::shake::ShakeHash;
     use crate::params::SlhDsaShake128f;
 

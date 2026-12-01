@@ -7,6 +7,8 @@
 //! 1. FORS index 추출은 **big-endian bit accumulation** ([`base_2_b`]).
 //!    Round-3 reference C 의 `message_to_indices()` 는 little-endian — 베끼지 말 것.
 //! 2. Secret leaf 유도는 **`ForsPrf` (type=6)** ADRS. Round-3 는 다른 type 재사용.
+//!
+//! `*_into` 함수가 본체 (heap 할당 없음, 결과를 호출자 버퍼에 직접) — [`crate::wots`] 모듈 doc 의 버퍼 규율 참조.
 
 use alloc::vec::Vec;
 use zeroize::Zeroize;
@@ -14,6 +16,9 @@ use zeroize::Zeroize;
 use crate::adrs::{Adrs, AdrsType};
 use crate::hash::HashFns;
 use crate::params::SlhParam;
+
+/// FORS root 전체 (`K · N` bytes) 의 최대 크기 — FIPS 205 Table 2 에서 K ≤ 35, N ≤ 32.
+const MAX_FORS_ROOTS_BYTES: usize = 35 * 32;
 
 /// FIPS 205 Algorithm 4 — `base_2^b`. **Big-endian** bit accumulation.
 ///
@@ -41,147 +46,176 @@ pub fn fors_msg_to_indices<P: SlhParam>(md: &[u8]) -> Vec<u32> {
     base_2_b(md, P::A as u32, P::K)
 }
 
-/// FIPS 205 Algorithm 12 — `fors_skGen`. 한 FORS leaf 의 secret value.
-///
-/// ⚠️ `ForsPrf` (type=6) ADRS 사용 (FIPS 205 신규).
-pub fn fors_sk_gen<H: HashFns>(
-    sk_seed: &[u8],
-    pk_seed: &H::Ctx,
-    adrs: &Adrs,
-    idx: u32,
-) -> Vec<u8> {
-    let mut sk_adrs = *adrs;
-    let kp = u32::from_be_bytes(adrs.0[20..24].try_into().unwrap());
-    sk_adrs.set_type_and_clear(AdrsType::ForsPrf);
-    sk_adrs.set_keypair_address(kp);
-    sk_adrs.set_tree_index(idx);
-    H::prf(pk_seed, sk_seed, &sk_adrs)
+/// `adrs` 의 keypair address.
+#[inline]
+fn keypair_of(adrs: &Adrs) -> u32 {
+    u32::from_be_bytes(adrs.0[20..24].try_into().unwrap())
 }
 
-/// FIPS 205 Algorithm 13 — `fors_node`. FORS subtree 의 재귀 treehash.
+/// FORS tree ADRS (type = FORS_TREE, keypair 유지) — height / index 는 호출자가 설정.
+#[inline]
+fn tree_address(adrs: &Adrs, height: u32, index: u32) -> Adrs {
+    let mut a = *adrs;
+    a.set_type_and_clear(AdrsType::ForsTree);
+    a.set_keypair_address(keypair_of(adrs));
+    a.set_tree_height(height);
+    a.set_tree_index(index);
+    a
+}
+
+/// FIPS 205 Algorithm 12 — `fors_skGen`. 한 FORS leaf 의 secret value (`n` bytes) 를 `out` 에.
+///
+/// ⚠️ `ForsPrf` (type=6) ADRS 사용 (FIPS 205 신규).
+pub fn fors_sk_gen_into<H: HashFns>(sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, idx: u32, out: &mut [u8]) {
+    let mut sk_adrs = *adrs;
+    sk_adrs.set_type_and_clear(AdrsType::ForsPrf);
+    sk_adrs.set_keypair_address(keypair_of(adrs));
+    sk_adrs.set_tree_index(idx);
+    H::prf_into(pk_seed, sk_seed, &sk_adrs, out);
+}
+
+/// [`fors_sk_gen_into`] 의 `Vec` wrapper — 반환값은 secret, **caller 가 zeroize**.
+pub fn fors_sk_gen<H: HashFns>(sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, idx: u32) -> Vec<u8> {
+    let mut out = alloc::vec![0u8; H::N];
+    fors_sk_gen_into::<H>(sk_seed, pk_seed, adrs, idx, &mut out);
+    out
+}
+
+/// FIPS 205 Algorithm 13 — `fors_node`. FORS subtree 의 재귀 treehash, 노드 (`n` bytes) 를 `out` 에.
 ///
 /// `i` = node horizontal index at height `z`. Leaves = `2^a`.
 /// `z = 0` 의 leaf 값 = `F(PK.seed, ADRS, fors_sk_gen(i))`.
+pub fn fors_node_into<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &H::Ctx, adrs: &Adrs, out: &mut [u8])
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let n = P::N;
+    if z == 0 {
+        // Leaf — F(sk). auth-path 계산용 leaf 의 secret 은 서명에 노출되지 않음 — stack 에 두고 즉시 zeroize.
+        let mut sk = [0u8; 32];
+        fors_sk_gen_into::<H>(sk_seed, pk_seed, adrs, i, &mut sk[..n]);
+        H::f_into(pk_seed, &tree_address(adrs, 0, i), &sk[..n], out);
+        sk.zeroize();
+    } else {
+        let (mut lnode, mut rnode) = ([0u8; 32], [0u8; 32]);
+        fors_node_into::<H, P>(sk_seed, 2 * i, z - 1, pk_seed, adrs, &mut lnode[..n]);
+        fors_node_into::<H, P>(sk_seed, 2 * i + 1, z - 1, pk_seed, adrs, &mut rnode[..n]);
+        H::h_into(pk_seed, &tree_address(adrs, z, i), &lnode[..n], &rnode[..n], out);
+    }
+}
+
+/// [`fors_node_into`] 의 `Vec` wrapper.
 pub fn fors_node<H, P>(sk_seed: &[u8], i: u32, z: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
 {
-    if z == 0 {
-        // Leaf — F(sk).
-        let mut sk = fors_sk_gen::<H>(sk_seed, pk_seed, adrs, i);
-        let mut leaf_adrs = *adrs;
-        let kp = u32::from_be_bytes(adrs.0[20..24].try_into().unwrap());
-        leaf_adrs.set_type_and_clear(AdrsType::ForsTree);
-        leaf_adrs.set_keypair_address(kp);
-        leaf_adrs.set_tree_height(0);
-        leaf_adrs.set_tree_index(i);
-        let leaf = H::f(pk_seed, &leaf_adrs, &sk);
-        // auth-path 계산용 leaf 의 secret 은 서명에 노출되지 않음 — 즉시 zeroize.
-        sk.zeroize();
-        leaf
-    } else {
-        let lnode = fors_node::<H, P>(sk_seed, 2 * i, z - 1, pk_seed, adrs);
-        let rnode = fors_node::<H, P>(sk_seed, 2 * i + 1, z - 1, pk_seed, adrs);
-        let mut node_adrs = *adrs;
-        let kp = u32::from_be_bytes(adrs.0[20..24].try_into().unwrap());
-        node_adrs.set_type_and_clear(AdrsType::ForsTree);
-        node_adrs.set_keypair_address(kp);
-        node_adrs.set_tree_height(z);
-        node_adrs.set_tree_index(i);
-        H::h(pk_seed, &node_adrs, &lnode, &rnode)
-    }
+    let mut out = alloc::vec![0u8; P::N];
+    fors_node_into::<H, P>(sk_seed, i, z, pk_seed, adrs, &mut out);
+    out
 }
 
-/// FIPS 205 Algorithm 14 — `fors_sign`. k 개 tree 각각: sk leaf || auth path.
+/// FIPS 205 Algorithm 14 — `fors_sign`. k 개 tree 각각: sk leaf || auth path. `out` 에 직접 쓴다.
 ///
-/// Output length = `K * (A + 1) * N` bytes.
-pub fn fors_sign<H, P>(md: &[u8], sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
+/// `out.len()` = `K * (A + 1) * N` bytes.
+pub fn fors_sign_into<H, P>(md: &[u8], sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, out: &mut [u8])
 where
     H: HashFns,
     P: SlhParam,
 {
+    let n = P::N;
+    assert_eq!(out.len(), P::K * (P::A + 1) * n);
     let indices = fors_msg_to_indices::<P>(md);
-    let mut sig = Vec::with_capacity(P::K * (P::A + 1) * P::N);
     let tree_size = 1u32 << P::A;
 
-    for (i, &idx_i) in indices.iter().enumerate() {
-        // 1) secret leaf for tree i, leaf indices[i] (global leaf = i*2^a + indices[i]).
+    for ((i, &idx_i), tree_sig) in indices.iter().enumerate().zip(out.chunks_exact_mut((P::A + 1) * n)) {
+        let (sk_slot, auth) = tree_sig.split_at_mut(n);
+        // 1) secret leaf for tree i, leaf indices[i] (global leaf = i*2^a + indices[i]) — 서명 slot 에 직접.
         let global_leaf = (i as u32) * tree_size + idx_i;
-        let sk_i = fors_sk_gen::<H>(sk_seed, pk_seed, adrs, global_leaf);
-        sig.extend_from_slice(&sk_i);
+        fors_sk_gen_into::<H>(sk_seed, pk_seed, adrs, global_leaf, sk_slot);
 
         // 2) auth path (a nodes).
-        for j in 0..P::A as u32 {
+        for (j, slot) in auth.chunks_exact_mut(n).enumerate() {
             let s = (idx_i >> j) ^ 1;
             // global index at height j inside tree i:
             //   tree i's range at height j is [i * 2^(a-j), (i+1) * 2^(a-j))
             //   node s at height j in tree i has global index = i * 2^(a-j) + s
             let global_idx = (i as u32) * (tree_size >> j) + s;
-            let auth_node = fors_node::<H, P>(sk_seed, global_idx, j, pk_seed, adrs);
-            sig.extend_from_slice(&auth_node);
+            fors_node_into::<H, P>(sk_seed, global_idx, j as u32, pk_seed, adrs, slot);
         }
     }
-
-    debug_assert_eq!(sig.len(), P::K * (P::A + 1) * P::N);
-    sig
 }
 
-/// FIPS 205 Algorithm 15 — `fors_pk_from_sig`. Auth path 로 FORS public key 복구.
-///
-/// Output = `T_k(PK.seed, FORS_ROOTS ADRS, root_0 || ... || root_{k-1})` (N bytes).
-pub fn fors_pk_from_sig<H, P>(sig_fors: &[u8], md: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
+/// [`fors_sign_into`] 의 `Vec` wrapper.
+pub fn fors_sign<H, P>(md: &[u8], sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
 {
-    debug_assert_eq!(sig_fors.len(), P::K * (P::A + 1) * P::N);
+    let mut sig = alloc::vec![0u8; P::K * (P::A + 1) * P::N];
+    fors_sign_into::<H, P>(md, sk_seed, pk_seed, adrs, &mut sig);
+    sig
+}
+
+/// FIPS 205 Algorithm 15 — `fors_pk_from_sig`. Auth path 로 FORS public key (`n` bytes) 를 복구해 `out` 에.
+///
+/// = `T_k(PK.seed, FORS_ROOTS ADRS, root_0 || ... || root_{k-1})`.
+pub fn fors_pk_from_sig_into<H, P>(sig_fors: &[u8], md: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, out: &mut [u8])
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let n = P::N;
+    assert_eq!(sig_fors.len(), P::K * (P::A + 1) * n);
+    assert_eq!(out.len(), n);
+
     let indices = fors_msg_to_indices::<P>(md);
-    let kp = u32::from_be_bytes(adrs.0[20..24].try_into().unwrap());
     let tree_size = 1u32 << P::A;
+    let mut roots_buf = [0u8; MAX_FORS_ROOTS_BYTES];
+    let roots = &mut roots_buf[..P::K * n];
 
-    let mut roots = Vec::with_capacity(P::K * P::N);
-    let single_tree_sig_len = (P::A + 1) * P::N;
-
-    for (i, &idx_i) in indices.iter().enumerate() {
-        let tree_sig = &sig_fors[i * single_tree_sig_len..(i + 1) * single_tree_sig_len];
-        let sk_i = &tree_sig[..P::N];
+    for (((i, &idx_i), tree_sig), root) in
+        indices.iter().enumerate().zip(sig_fors.chunks_exact((P::A + 1) * n)).zip(roots.chunks_exact_mut(n))
+    {
+        let (sk_i, auth) = tree_sig.split_at(n);
 
         // Leaf node = F(sk).
-        let mut leaf_adrs = *adrs;
-        leaf_adrs.set_type_and_clear(AdrsType::ForsTree);
-        leaf_adrs.set_keypair_address(kp);
-        leaf_adrs.set_tree_height(0);
         let global_leaf = (i as u32) * tree_size + idx_i;
-        leaf_adrs.set_tree_index(global_leaf);
-        let mut node_0 = H::f(pk_seed, &leaf_adrs, sk_i);
+        let (mut node, mut next) = ([0u8; 32], [0u8; 32]);
+        H::f_into(pk_seed, &tree_address(adrs, 0, global_leaf), sk_i, &mut node[..n]);
 
         // Climb tree.
-        let mut tree_adrs = *adrs;
-        tree_adrs.set_type_and_clear(AdrsType::ForsTree);
-        tree_adrs.set_keypair_address(kp);
         let mut current_index = global_leaf;
-        for j in 0..P::A as u32 {
-            let auth_j = &tree_sig[((j as usize) + 1) * P::N..((j as usize) + 2) * P::N];
-            tree_adrs.set_tree_height(j + 1);
+        for (j, auth_j) in auth.chunks_exact(n).enumerate() {
             if (idx_i >> j) & 1 == 0 {
                 current_index /= 2;
-                tree_adrs.set_tree_index(current_index);
-                node_0 = H::h(pk_seed, &tree_adrs, &node_0, auth_j);
+                H::h_into(pk_seed, &tree_address(adrs, j as u32 + 1, current_index), &node[..n], auth_j, &mut next[..n]);
             } else {
                 current_index = (current_index - 1) / 2;
-                tree_adrs.set_tree_index(current_index);
-                node_0 = H::h(pk_seed, &tree_adrs, auth_j, &node_0);
+                H::h_into(pk_seed, &tree_address(adrs, j as u32 + 1, current_index), auth_j, &node[..n], &mut next[..n]);
             }
+            node = next;
         }
-        roots.extend_from_slice(&node_0);
+        root.copy_from_slice(&node[..n]);
     }
 
     // FORS_ROOTS 압축으로 단일 FORS public key 도출.
     let mut fors_pk_adrs = *adrs;
     fors_pk_adrs.set_type_and_clear(AdrsType::ForsRoots);
-    fors_pk_adrs.set_keypair_address(kp);
-    H::t_l(pk_seed, &fors_pk_adrs, &roots)
+    fors_pk_adrs.set_keypair_address(keypair_of(adrs));
+    H::t_l_into(pk_seed, &fors_pk_adrs, roots, out);
+}
+
+/// [`fors_pk_from_sig_into`] 의 `Vec` wrapper.
+pub fn fors_pk_from_sig<H, P>(sig_fors: &[u8], md: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let mut out = alloc::vec![0u8; P::N];
+    fors_pk_from_sig_into::<H, P>(sig_fors, md, pk_seed, adrs, &mut out);
+    out
 }
 
 #[cfg(test)]

@@ -1,12 +1,22 @@
-//! FIPS 205 §10 — top-level SLH-DSA API (internal — without ctx prefix).
+//! ⚠️ **Hazardous materials** — FIPS 205 §9 / §10 의 저수준 positional 함수. 응용 코드는 [`crate::keys`] 를 쓸 것.
 //!
 //! - [`slh_keygen_internal`] (Algorithm 18)
 //! - [`slh_sign_internal`] (Algorithm 19)
 //! - [`slh_verify_internal`] (Algorithm 20)
+//! - external (pure) [`slh_sign`] (Algorithm 22) / [`slh_verify`] (Algorithm 24)
 //!
-//! External (pure) [`slh_sign`] / [`slh_verify`] 도 여기 있다 — 모두 positional `&[u8]` 인 **저수준**
-//! 함수 (ACVP / KAT / liboqs interop 용). 응용 코드용 타입 API 는 [`crate::keys`]
-//! (`SigningKey<P>` / `VerifyingKey<P>`, hedged 기본, verify-before-release, Alg 21 keygen).
+//! 이 모듈이 "hazmat" 인 이유 — [`crate::keys`] 의 타입 API 가 막아 주는 것을 여기서는 호출자가 책임진다:
+//!
+//! 1. **verify-before-release 없음.** `slh_sign*` 는 계산한 서명을 검증 없이 반환한다. 계산 중 fault 로
+//!    같은 WOTS+ 키가 두 값에 서명한 결과가 그대로 밖으로 나갈 수 있다 ([`crate::keys::SigningKey`] 는
+//!    스스로 검증하고 실패 시 폐기).
+//! 2. **deterministic 이 기본값처럼 쓰인다.** `addrnd = None` 이면 `opt_rand = PK.seed` — hedged 가 아니다.
+//! 3. **키 조각이 전부 `&[u8]`.** `sk_seed, sk_prf, pk_seed, pk_root` 의 순서를 바꿔도 컴파일·실행된다.
+//!    hash 계열 `H` 와 파라미터 `P` 도 따로 받는다 (N 불일치는 `assert`).
+//! 4. **zeroize 는 호출자 책임.** 반환된 SK `Vec<u8>` 는 drop 시 지워지지 않는다.
+//!
+//! 쓰는 곳: ACVP / KAT 재현 (`tests/acvp_*`), liboqs interop, 그리고 [`crate::keys`] 의 구현.
+//! crate root 에서 re-export 하지 않는다 (audit SLH-5) — `slh_dsa::hazmat::…` 로만 접근.
 //!
 //! SK 구조: `SK.seed || SK.prf || PK.seed || PK.root` (4N bytes)
 //! PK 구조: `PK.seed || PK.root` (2N bytes)
@@ -24,11 +34,12 @@ use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
 
 use crate::adrs::{Adrs, AdrsType};
-use crate::fors::{fors_pk_from_sig, fors_sign};
+use crate::fors::{fors_pk_from_sig_into, fors_sign_into};
 use crate::hash::{h_msg_out_bytes, HashFns};
-use crate::ht::{ht_sign, ht_verify};
+use crate::ht::{ht_sign_into, ht_verify};
 use crate::params::SlhParam;
-use crate::xmss::xmss_node;
+use crate::xmss::xmss_node_into;
+use zeroize::Zeroize;
 
 /// FIPS 205 Algorithm 18 — `slh_keygen_internal`.
 ///
@@ -53,24 +64,28 @@ where
     let mut adrs = Adrs::new();
     adrs.set_layer_address((P::D - 1) as u32);
     adrs.set_tree_address(0);
-    let pk_root = xmss_node::<H, P>(sk_seed, 0, P::HP as u32, &H::ctx(pk_seed), &adrs);
+    let mut root_buf = [0u8; 32];
+    let pk_root = &mut root_buf[..P::N];
+    xmss_node_into::<H, P>(sk_seed, 0, P::HP as u32, &H::ctx(pk_seed), &adrs, pk_root);
 
     // SK = SK.seed || SK.prf || PK.seed || PK.root
     let mut sk = Vec::with_capacity(P::SK_BYTES);
     sk.extend_from_slice(sk_seed);
     sk.extend_from_slice(sk_prf);
     sk.extend_from_slice(pk_seed);
-    sk.extend_from_slice(&pk_root);
+    sk.extend_from_slice(pk_root);
 
     // PK = PK.seed || PK.root
     let mut pk = Vec::with_capacity(P::PK_BYTES);
     pk.extend_from_slice(pk_seed);
-    pk.extend_from_slice(&pk_root);
+    pk.extend_from_slice(pk_root);
 
     (sk, pk)
 }
 
 /// FIPS 205 Algorithm 19 — `slh_sign_internal`.
+///
+/// ⚠️ 자체 검증 없이 서명을 반환한다 (모듈 doc 1 번). 응용 코드는 [`crate::keys::SigningKey`].
 ///
 /// `addrnd` = optional message randomizer (N bytes). `None` → deterministic mode 사용 = `PK.seed`.
 pub fn slh_sign_internal<H, P>(
@@ -96,12 +111,23 @@ where
     }
     let opt_rand: &[u8] = addrnd.unwrap_or(pk_seed);
 
+    // 서명 전체를 담을 **유일한** heap 버퍼. FORS / HT / XMSS / WOTS+ 각 층은 이 버퍼의 sub-slice 에 직접
+    // 쓴다 — 중간 `Vec` 이 없으므로, 호출자가 (verify-before-release 실패 시) `sig.zeroize()` 하면 서명
+    // bytes 의 사본이 heap 어디에도 남지 않는다 (audit SLH-2, 회귀 테스트 tests/fault_heap_residue.rs).
+    let n = P::N;
+    let fors_sig_len = P::K * (P::A + 1) * n;
+    let mut sig = alloc::vec![0u8; P::sig_bytes()];
+    let (r, rest) = sig.split_at_mut(n);
+    let (sig_fors, sig_ht) = rest.split_at_mut(fors_sig_len);
+
     // R = PRF_msg(SK.prf, opt_rand, M)
-    let r = H::prf_msg(sk_prf, opt_rand, msg);
+    let mut r_tmp = H::prf_msg(sk_prf, opt_rand, msg);
+    r.copy_from_slice(&r_tmp);
+    r_tmp.zeroize();
 
     // digest = H_msg(R, PK.seed, PK.root, M, m_bytes)
     let m_bytes = h_msg_out_bytes(P::K, P::A, P::H, P::D);
-    let digest = H::h_msg(&r, pk_seed, pk_root, msg, m_bytes);
+    let digest = H::h_msg(r, pk_seed, pk_root, msg, m_bytes);
 
     // Split digest → md, idx_tree, idx_leaf
     let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
@@ -114,21 +140,17 @@ where
     adrs.set_keypair_address(idx_leaf);
 
     let ctx = H::ctx(pk_seed);
-    let sig_fors = fors_sign::<H, P>(md, sk_seed, &ctx, &adrs);
-    let pk_fors = fors_pk_from_sig::<H, P>(&sig_fors, md, &ctx, &adrs);
+    fors_sign_into::<H, P>(md, sk_seed, &ctx, &adrs, sig_fors);
+    let mut pk_fors = [0u8; 32];
+    fors_pk_from_sig_into::<H, P>(sig_fors, md, &ctx, &adrs, &mut pk_fors[..n]);
 
     // HT sign on PK_FORS
-    let sig_ht = ht_sign::<H, P>(&pk_fors, sk_seed, &ctx, idx_tree, idx_leaf);
-
-    let mut sig = Vec::with_capacity(P::sig_bytes());
-    sig.extend_from_slice(&r);
-    sig.extend_from_slice(&sig_fors);
-    sig.extend_from_slice(&sig_ht);
-    debug_assert_eq!(sig.len(), P::sig_bytes());
+    ht_sign_into::<H, P>(&pk_fors[..n], sk_seed, &ctx, idx_tree, idx_leaf, sig_ht);
     sig
 }
 
 /// FIPS 205 Algorithm 20 — `slh_verify_internal`.
+#[must_use = "a discarded verification result means the signature was never checked"]
 pub fn slh_verify_internal<H, P>(msg: &[u8], sig: &[u8], pk_seed: &[u8], pk_root: &[u8]) -> bool
 where
     H: HashFns,
@@ -158,10 +180,11 @@ where
     adrs.set_type_and_clear(AdrsType::ForsTree);
     adrs.set_keypair_address(idx_leaf);
     let ctx = H::ctx(pk_seed);
-    let pk_fors = fors_pk_from_sig::<H, P>(sig_fors, md, &ctx, &adrs);
+    let mut pk_fors = [0u8; 32];
+    fors_pk_from_sig_into::<H, P>(sig_fors, md, &ctx, &adrs, &mut pk_fors[..P::N]);
 
     // HT verify with PK.root
-    ht_verify::<H, P>(&pk_fors, sig_ht, &ctx, idx_tree, idx_leaf, pk_root)
+    ht_verify::<H, P>(&pk_fors[..P::N], sig_ht, &ctx, idx_tree, idx_leaf, pk_root)
 }
 
 /// FIPS 205 §10.2 — H_msg digest 의 split.
@@ -200,6 +223,7 @@ fn to_u64_be(bytes: &[u8]) -> u64 {
 }
 
 /// PK byte-exact 비교 (constant-time).
+#[must_use = "a discarded comparison result means the keys were never compared"]
 pub fn pk_eq(a: &[u8], b: &[u8]) -> bool {
     a.ct_eq(b).into()
 }
@@ -251,11 +275,17 @@ where
 }
 
 /// FIPS 205 Algorithm 24 — `slh_verify` ("pure" mode).
+#[must_use = "a discarded verification result means the signature was never checked"]
 pub fn slh_verify<H, P>(msg: &[u8], ctx: &[u8], sig: &[u8], pk_seed: &[u8], pk_root: &[u8]) -> bool
 where
     H: HashFns,
     P: SlhParam,
 {
+    // 공격자가 고르는 값 중 싼 검사 (길이) 를 먼저 — 틀린 길이의 서명에 메시지 전체를 복사하지 않는다
+    // (audit SLH-7a). 길이는 공개 정보라 조기 반환이 누설하는 것은 없다.
+    if sig.len() != P::sig_bytes() {
+        return false;
+    }
     match external_message(msg, ctx) {
         Some(m_prime) => slh_verify_internal::<H, P>(&m_prime, sig, pk_seed, pk_root),
         None => false,

@@ -9,6 +9,13 @@
 //! - [`wots_sign`] / [`wots_pk_from_sig`] — sign + verify path public-key 복구.
 //!
 //! ⚠️ FIPS 205 변경: secret key 유도에 **`WotsPrf` (type=5) ADRS** 사용. Round-3 는 `WotsHash` 재사용.
+//!
+//! ## 버퍼 규율 (audit SLH-2)
+//!
+//! `*_into` 함수가 본체다 — 결과를 호출자가 준 `&mut [u8]` (최종 서명 버퍼의 sub-slice) 에 직접 쓰고,
+//! 임시값은 stack 배열에 두고 사용 후 zeroize 한다. heap 할당이 없으므로 서명 원소의 사본이 해제된 heap
+//! 블록에 남지 않는다 (verify-before-release 가 서명을 폐기할 때 `sig.zeroize()` 하나로 충분).
+//! `Vec` 을 반환하는 같은 이름의 함수는 테스트 / KAT 용 얇은 wrapper.
 
 use alloc::vec::Vec;
 use zeroize::Zeroize;
@@ -16,6 +23,9 @@ use zeroize::Zeroize;
 use crate::adrs::{Adrs, AdrsType};
 use crate::hash::HashFns;
 use crate::params::SlhParam;
+
+/// WOTS+ chain 값 전체 (`LEN · N` bytes) 의 최대 크기 — FIPS 205 Table 2 에서 LEN ≤ 67, N ≤ 32.
+pub(crate) const MAX_WOTS_BYTES: usize = 67 * 32;
 
 /// FIPS 205 Algorithm 1 — `base_w`. `x` (byte slice) → `out_len` digits in base `w`, **big-endian**.
 ///
@@ -68,124 +78,136 @@ pub fn msg_to_chain_digits<P: SlhParam>(msg: &[u8]) -> Vec<u8> {
 /// FIPS 205 Algorithm 5 — chain function. `x_in` 에서 시작해 F 를 `s` 번 적용 (`i..i+s`).
 ///
 /// 각 iteration 마다 `adrs.set_hash_address(j)` 로 chain 내 위치 명시.
+/// 테스트 / KAT 용 wrapper — 내부 경로는 [`HashFns::chain_inplace`] 를 서명 버퍼 위에서 직접 부른다.
 pub fn chain<H: HashFns>(x_in: &[u8], i: u32, s: u32, pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8> {
-    // 두 stack 버퍼를 번갈아 쓴다 — F 호출당 heap 할당 0 (REVIEW R-28). N ≤ 32.
-    let n = x_in.len();
-    let (mut buf_a, mut buf_b) = ([0u8; 32], [0u8; 32]);
-    buf_a[..n].copy_from_slice(x_in);
-    let (mut cur, mut nxt) = (&mut buf_a, &mut buf_b);
-    let mut work_adrs = *adrs;
-    for j in i..(i + s) {
-        work_adrs.set_hash_address(j);
-        H::f_into(pk_seed, &work_adrs, &cur[..n], &mut nxt[..n]);
-        core::mem::swap(&mut cur, &mut nxt);
-    }
-    let out = cur[..n].to_vec();
-    // 첫 값은 WOTS+ secret element 사본 — 두 버퍼 모두 zeroize.
-    buf_a.zeroize();
-    buf_b.zeroize();
+    let mut out = x_in.to_vec();
+    H::chain_inplace(pk_seed, adrs, &mut out, i, s);
     out
 }
 
-/// FIPS 205 Algorithm 6 — `wots_pkGen`. WOTS+ keypair 의 public key 생성.
+/// keypair context `kp` 에서 chain `i` 의 (WotsPrf ADRS, WotsHash ADRS).
+#[inline]
+fn chain_addresses(kp: &Adrs, i: usize) -> (Adrs, Adrs) {
+    // 1) WOTS+ secret element — FIPS 205 신규 WotsPrf ADRS. keypair_address 는 유지.
+    let mut sk_adrs = *kp;
+    sk_adrs.set_type_and_clear(AdrsType::WotsPrf);
+    copy_keypair_address(kp, &mut sk_adrs);
+    sk_adrs.set_chain_address(i as u32);
+    // 2) chain 은 WotsHash type.
+    let mut chain_adrs = *kp;
+    chain_adrs.set_type_and_clear(AdrsType::WotsHash);
+    copy_keypair_address(kp, &mut chain_adrs);
+    chain_adrs.set_chain_address(i as u32);
+    (sk_adrs, chain_adrs)
+}
+
+/// WotsPk type ADRS (T_len 압축용).
+#[inline]
+fn pk_address(kp: &Adrs) -> Adrs {
+    let mut a = *kp;
+    a.set_type_and_clear(AdrsType::WotsPk);
+    copy_keypair_address(kp, &mut a);
+    a
+}
+
+/// FIPS 205 Algorithm 6 — `wots_pkGen`. WOTS+ keypair 의 public key (`n` bytes) 를 `out` 에.
 ///
 /// Input: `sk_seed`, `pk_seed`, `adrs` (WOTS+ keypair context — type/keypair_address 설정).
-/// Output: WOTS+ public key (`n` bytes).
+pub fn wots_pkgen_into<H, P>(sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, out: &mut [u8])
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let n = P::N;
+    assert_eq!(out.len(), n);
+    let mut buf = [0u8; MAX_WOTS_BYTES];
+    let tmp = &mut buf[..P::LEN * n];
+    for (i, slot) in tmp.chunks_exact_mut(n).enumerate() {
+        let (sk_adrs, chain_adrs) = chain_addresses(adrs, i);
+        // secret element 를 slot 에 직접 받고 그 자리에서 w−1 회 chain — 별도 사본 없음.
+        H::prf_into(pk_seed, sk_seed, &sk_adrs, slot);
+        H::chain_inplace(pk_seed, &chain_adrs, slot, 0, (P::W - 1) as u32);
+    }
+    // 3) WotsPk type 으로 T_len 압축.
+    H::t_l_into(pk_seed, &pk_address(adrs), tmp, out);
+    tmp.zeroize();
+}
+
+/// [`wots_pkgen_into`] 의 `Vec` wrapper.
 pub fn wots_pkgen<H, P>(sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
 {
-    let mut tmp = Vec::with_capacity(P::LEN * P::N);
-    let kp_address = *adrs;
-
-    for i in 0..P::LEN {
-        // 1) WOTS+ secret element — FIPS 205 신규 WotsPrf ADRS.
-        let mut sk_adrs = kp_address;
-        sk_adrs.set_type_and_clear(AdrsType::WotsPrf);
-        // keypair_address 와 chain_address 는 kp_address 의 그것을 유지.
-        copy_keypair_address(&kp_address, &mut sk_adrs);
-        sk_adrs.set_chain_address(i as u32);
-        let mut sk_i = H::prf(pk_seed, sk_seed, &sk_adrs);
-
-        // 2) WotsHash type 으로 chain w-1 회.
-        let mut chain_adrs = kp_address;
-        chain_adrs.set_type_and_clear(AdrsType::WotsHash);
-        copy_keypair_address(&kp_address, &mut chain_adrs);
-        chain_adrs.set_chain_address(i as u32);
-        let chain_i = chain::<H>(&sk_i, 0, (P::W - 1) as u32, pk_seed, &chain_adrs);
-        sk_i.zeroize();
-        tmp.extend_from_slice(&chain_i);
-    }
-
-    // 3) WotsPk type 으로 T_len 압축.
-    let mut wots_pk_adrs = kp_address;
-    wots_pk_adrs.set_type_and_clear(AdrsType::WotsPk);
-    copy_keypair_address(&kp_address, &mut wots_pk_adrs);
-    H::t_l(pk_seed, &wots_pk_adrs, &tmp)
+    let mut out = alloc::vec![0u8; P::N];
+    wots_pkgen_into::<H, P>(sk_seed, pk_seed, adrs, &mut out);
+    out
 }
 
-/// FIPS 205 Algorithm 7 — `wots_sign`. WOTS+ message 서명.
+/// FIPS 205 Algorithm 7 — `wots_sign`. WOTS+ 서명 (`LEN * N` bytes) 을 `out` 에 직접 쓴다.
 ///
 /// Input: `msg` (n bytes), `sk_seed`, `pk_seed`, `adrs` (WOTS+ keypair context).
-/// Output: WOTS+ signature (`LEN * N` bytes).
+pub fn wots_sign_into<H, P>(msg: &[u8], sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, out: &mut [u8])
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let n = P::N;
+    assert_eq!(out.len(), P::LEN * n);
+    let digits = msg_to_chain_digits::<P>(msg);
+    for ((i, &d), slot) in digits.iter().enumerate().zip(out.chunks_exact_mut(n)) {
+        let (sk_adrs, chain_adrs) = chain_addresses(adrs, i);
+        // sk_i = PRF(WotsPrf ADRS) 를 서명 slot 에 받고 그 자리에서 d 회 chain (d = 0 이면 sk_i 가 곧 서명 원소).
+        H::prf_into(pk_seed, sk_seed, &sk_adrs, slot);
+        H::chain_inplace(pk_seed, &chain_adrs, slot, 0, d as u32);
+    }
+}
+
+/// [`wots_sign_into`] 의 `Vec` wrapper.
 pub fn wots_sign<H, P>(msg: &[u8], sk_seed: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
 {
-    let digits = msg_to_chain_digits::<P>(msg);
-    let kp_address = *adrs;
-    let mut sig = Vec::with_capacity(P::LEN * P::N);
-
-    for (i, &d) in digits.iter().enumerate() {
-        // sk_i = PRF(WotsPrf ADRS)
-        let mut sk_adrs = kp_address;
-        sk_adrs.set_type_and_clear(AdrsType::WotsPrf);
-        copy_keypair_address(&kp_address, &mut sk_adrs);
-        sk_adrs.set_chain_address(i as u32);
-        let mut sk_i = H::prf(pk_seed, sk_seed, &sk_adrs);
-
-        // chain by d hops with WotsHash ADRS
-        let mut chain_adrs = kp_address;
-        chain_adrs.set_type_and_clear(AdrsType::WotsHash);
-        copy_keypair_address(&kp_address, &mut chain_adrs);
-        chain_adrs.set_chain_address(i as u32);
-        let sig_i = chain::<H>(&sk_i, 0, d as u32, pk_seed, &chain_adrs);
-        sk_i.zeroize();
-        sig.extend_from_slice(&sig_i);
-    }
+    let mut sig = alloc::vec![0u8; P::LEN * P::N];
+    wots_sign_into::<H, P>(msg, sk_seed, pk_seed, adrs, &mut sig);
     sig
 }
 
-/// FIPS 205 Algorithm 8 — `wots_pkFromSig`. Verify path 의 public key 복구.
+/// FIPS 205 Algorithm 8 — `wots_pkFromSig`. Verify path 의 public key (`n` bytes) 를 `out` 에.
 ///
 /// 각 chain 을 `(w-1 - d_i)` 만큼 추가 적용 → T_len 압축.
+pub fn wots_pk_from_sig_into<H, P>(sig: &[u8], msg: &[u8], pk_seed: &H::Ctx, adrs: &Adrs, out: &mut [u8])
+where
+    H: HashFns,
+    P: SlhParam,
+{
+    let n = P::N;
+    assert_eq!(sig.len(), P::LEN * n);
+    assert_eq!(out.len(), n);
+    let digits = msg_to_chain_digits::<P>(msg);
+    let mut buf = [0u8; MAX_WOTS_BYTES];
+    let tmp = &mut buf[..P::LEN * n];
+    tmp.copy_from_slice(sig);
+    for ((i, &d), slot) in digits.iter().enumerate().zip(tmp.chunks_exact_mut(n)) {
+        let (_, chain_adrs) = chain_addresses(adrs, i);
+        // Start at hash index d, apply (w-1 - d) more F.
+        H::chain_inplace(pk_seed, &chain_adrs, slot, d as u32, (P::W as u32 - 1) - d as u32);
+    }
+    H::t_l_into(pk_seed, &pk_address(adrs), tmp, out);
+    // d = w−1 인 원소는 서명 bytes 그대로다 — 자체 검증이 폐기할 서명의 사본을 stack 에 남기지 않는다.
+    tmp.zeroize();
+}
+
+/// [`wots_pk_from_sig_into`] 의 `Vec` wrapper.
 pub fn wots_pk_from_sig<H, P>(sig: &[u8], msg: &[u8], pk_seed: &H::Ctx, adrs: &Adrs) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
 {
-    assert_eq!(sig.len(), P::LEN * P::N);
-    let digits = msg_to_chain_digits::<P>(msg);
-    let kp_address = *adrs;
-    let mut tmp = Vec::with_capacity(P::LEN * P::N);
-
-    for (i, &d) in digits.iter().enumerate() {
-        let sig_i = &sig[i * P::N..(i + 1) * P::N];
-        let mut chain_adrs = kp_address;
-        chain_adrs.set_type_and_clear(AdrsType::WotsHash);
-        copy_keypair_address(&kp_address, &mut chain_adrs);
-        chain_adrs.set_chain_address(i as u32);
-        // Start at hash index d, apply (w-1 - d) more F.
-        let pk_i = chain::<H>(sig_i, d as u32, (P::W as u32 - 1) - d as u32, pk_seed, &chain_adrs);
-        tmp.extend_from_slice(&pk_i);
-    }
-
-    let mut wots_pk_adrs = kp_address;
-    wots_pk_adrs.set_type_and_clear(AdrsType::WotsPk);
-    copy_keypair_address(&kp_address, &mut wots_pk_adrs);
-    H::t_l(pk_seed, &wots_pk_adrs, &tmp)
+    let mut out = alloc::vec![0u8; P::N];
+    wots_pk_from_sig_into::<H, P>(sig, msg, pk_seed, adrs, &mut out);
+    out
 }
 
 /// keypair_address 필드만 src → dst 복사 (set_type_and_clear 가 클리어한 후 재설정).

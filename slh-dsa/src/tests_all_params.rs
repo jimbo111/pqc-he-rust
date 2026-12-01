@@ -4,7 +4,7 @@
 //! (h'=8~9 → 256~512 leaves of top-layer XMSS tree, sign 당 수십초 ~ 수 분 소요).
 //! `cargo test --release -- --ignored` 로 별도 실행.
 
-use crate::api::{slh_keygen_internal, slh_sign_internal, slh_verify_internal};
+use crate::hazmat::{slh_keygen_internal, slh_sign_internal, slh_verify_internal};
 use crate::hash::{sha2::Sha2Hash, shake::ShakeHash};
 use crate::params::*;
 

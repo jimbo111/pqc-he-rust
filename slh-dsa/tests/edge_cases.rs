@@ -8,7 +8,7 @@
 //! - Sig from sk1 verified by pk2 fails
 //! - Different (seed) → different (sk, pk)
 
-use slh_dsa::api::{slh_keygen_internal, slh_sign, slh_sign_internal, slh_verify, slh_verify_internal};
+use slh_dsa::hazmat::{slh_keygen_internal, slh_sign, slh_sign_internal, slh_verify, slh_verify_internal};
 use slh_dsa::hash::shake::ShakeHash;
 use slh_dsa::params::*;
 

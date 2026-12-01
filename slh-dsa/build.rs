@@ -8,6 +8,13 @@
 //   1. `LIBOQS_PREFIX` env (any OS) — `<prefix>/lib/liboqs.a` 또는 `<prefix>/lib/liboqs.{so,dylib}`
 //   2. macOS fallback: `brew --prefix liboqs`
 //
+// libcrypto (OpenSSL) link 여부 — liboqs 가 `OQS_USE_OPENSSL=ON` 으로 빌드된 경우에만 필요 (audit SLH-7c):
+//   1. `LIBOQS_LINK_OPENSSL=1|0` env 가 있으면 그대로 따른다.
+//   2. 없으면 `<prefix>/include/oqs/oqsconfig.h` 의 `#define OQS_USE_OPENSSL` 유무로 판단
+//      (`OQS_DLOPEN_OPENSSL` 이면 runtime dlopen 이라 link 불필요).
+//   3. 헤더를 못 읽으면: macOS (brew liboqs 는 OpenSSL 사용) 또는 `OPENSSL_PREFIX` 가 설정된 경우에만 link.
+//   이전에는 Linux 에서 무조건 `-lcrypto` 를 붙여, OpenSSL 없이 빌드한 liboqs 도 libssl-dev 를 요구했다.
+//
 // Static archive 인 경우 whole-archive link 가 필수 — liboqs 는 알고리즘을 static
 // constructor 로 registry 에 등록하므로, dead-code elimination 되면 OQS_SIG_new 가 NULL.
 
@@ -16,6 +23,7 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-env-changed=LIBOQS_PREFIX");
     println!("cargo:rerun-if-env-changed=OPENSSL_PREFIX");
+    println!("cargo:rerun-if-env-changed=LIBOQS_LINK_OPENSSL");
     if std::env::var_os("CARGO_FEATURE_LIBOQS_INTEROP").is_none() {
         return;
     }
@@ -46,7 +54,10 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{lib_dir}");
     }
 
-    // liboqs default build (OQS_USE_OPENSSL=ON) 은 libcrypto 에 의존.
+    // liboqs default build (OQS_USE_OPENSSL=ON) 은 libcrypto 에 의존 — 그런 빌드일 때만 link.
+    if !needs_openssl(&prefix, &target_os) {
+        return;
+    }
     if target_os == "macos" {
         let ossl_prefix =
             std::env::var("OPENSSL_PREFIX").unwrap_or_else(|_| brew_prefix("openssl@3"));
@@ -56,6 +67,25 @@ fn main() {
         println!("cargo:rustc-link-search=native={ossl_prefix}/lib");
     }
     println!("cargo:rustc-link-lib=crypto");
+}
+
+/// liboqs 가 libcrypto 를 link-time 에 요구하는가 (파일 상단 주석의 결정 순서).
+fn needs_openssl(prefix: &str, target_os: &str) -> bool {
+    if let Ok(v) = std::env::var("LIBOQS_LINK_OPENSSL") {
+        return !matches!(v.trim(), "" | "0" | "false" | "off" | "no");
+    }
+    let config = format!("{prefix}/include/oqs/oqsconfig.h");
+    println!("cargo:rerun-if-changed={config}");
+    if let Ok(text) = std::fs::read_to_string(&config) {
+        let defined = |name: &str| {
+            text.lines().any(|l| {
+                let mut words = l.split_whitespace();
+                words.next() == Some("#define") && words.next() == Some(name)
+            })
+        };
+        return defined("OQS_USE_OPENSSL") && !defined("OQS_DLOPEN_OPENSSL");
+    }
+    target_os == "macos" || std::env::var_os("OPENSSL_PREFIX").is_some()
 }
 
 fn brew_prefix(pkg: &str) -> String {
