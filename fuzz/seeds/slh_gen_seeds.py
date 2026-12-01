@@ -39,6 +39,10 @@ def main(root: str) -> None:
         write(root, "slh_verify_arbitrary", f"set{s}_m3", bytes([s, 3]) + b"ctx")
         for k in range(5):
             write(root, "slh_verify_arbitrary", f"set{s}_m4_{k}", bytes([s, 4, k]) + rnd(f"va4{s}{k}", 4 + n))
+    # 모드 2 의 깊은 경로: 길이가 정확히 sig_bytes 인 임의 서명 (ctx 빈 것) — libFuzzer 의 길이 제어가 여기까지
+    # 자라지 않으므로 seed 로 준다 (`-max_len=20000 -len_control=0` 과 함께). 서명 ≤ 20,000 B 인 세 셋.
+    for s, sig_bytes in ((6, 7856), (0, 17088), (7, 16224)):
+        write(root, "slh_verify_arbitrary", f"set{s}_m2_full", bytes([s, 2, 0]) + rnd(f"va2f{s}", sig_bytes - 1))
     # slh_hash_batch_diff: hash ‖ shape ‖ count ‖ flags ‖ …
     for h in range(6):
         for shape in range(4):
