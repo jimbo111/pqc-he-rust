@@ -659,4 +659,48 @@ mod live {
         assert_eq!(got[0], (m[0] + 1) % T, "c0 += Δ must add exactly 1 to coefficient 0");
         assert_eq!(&got[1..], &m[1..], "other coefficients untouched");
     }
+
+    /// 시나리오 8 — **Gaussian 오차 params** (`ErrorDist::gaussian_he_standard`, σ = 3.19 CDT) 와 SEAL 의 black-box
+    /// 호환. SEAL 4.3.2 기본 빌드의 오차는 CBD(21) (`SEAL_USE_GAUSSIAN_NOISE` off) 이라 분포는 다르지만, 복호는
+    /// 분포에 의존하지 않는다: 우리 키 · 암호문 · 연산 결과 (Gaussian `e`, `e1` / `e2`, relin key 오차) 를 SEAL 이
+    /// 복호하고, SEAL 암호문을 Gaussian params 로 복호 · 연산한다. noise budget 도 SEAL 계산과 1 bit 안.
+    #[test]
+    fn scenario8_gaussian_error_params_interoperate_with_seal() {
+        let p = params().with_error_dist(bfv::ErrorDist::gaussian_he_standard()).unwrap();
+        assert_eq!((p.error_dist().max_abs(), p.security_level()), (44, Some(128)));
+        let mut rng = ChaCha20Rng::from_seed([0xB8; 32]);
+        let (sk, pk) = keygen(&mut rng, &p);
+        let rk = keygen_relin(&mut rng, &p, &sk);
+        let mut seal = Seal::n4096();
+        seal.set_secret_key(&sk_to_raw(&sk));
+
+        // 우리 (Gaussian) 암호문 → SEAL 복호, budget 비교.
+        let (m1, m2) = (plaintext(4096, 80), plaintext(4096, 81));
+        let (c1, c2) = (encrypt(&mut rng, &p, &pk, &m1), encrypt(&mut rng, &p, &pk, &m2));
+        let raw1 = to_raw(&p, &c1);
+        assert_eq!(seal.decrypt(&raw1, 2), m1, "our Gaussian-error ct → SEAL decrypt");
+        let (theirs, ours) = (seal.noise_budget(&raw1, 2), invariant_noise_budget(&p, &sk, &c1));
+        eprintln!("fresh budget of our Gaussian ct: SEAL says {theirs}, we say {ours}");
+        assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
+        // (SEAL 자신의 fresh 암호문은 budget 이 ≈ 10 bit 더 크다 — 분포와 무관하게 SEAL 은 special prime 까지 포함한
+        // key level 에서 암호화한 뒤 mod switch 한다. CBD params 에서도 같은 차이: 시나리오 1.)
+        let seal_fresh = seal.encrypt(&m1);
+
+        // 우리 HomMul + relin (Gaussian relin key) → SEAL 복호.
+        let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
+        let ours2 = relinearize(&p, &hom_mul(&p, &c1, &c2), &rk);
+        let raw2 = to_raw(&p, &ours2);
+        assert_eq!(seal.decrypt(&raw2, 2), prod, "our HomMul + relin under Gaussian errors → SEAL decrypt");
+        let seal2 = seal.multiply(&raw1, &to_raw(&p, &c2), true);
+        assert_eq!(decrypt(&p, &sk, &from_raw(&p, &seal2)), prod, "SEAL multiply + relin of our Gaussian cts → our decrypt");
+        let (b_ours, b_seal) = (seal.noise_budget(&raw2, 2), seal.noise_budget(&seal2, 2));
+        eprintln!("after mul + relin: ours {b_ours} / SEAL {b_seal}");
+        assert!(b_ours.abs_diff(b_seal) <= 2, "mul + relin budget ours {b_ours} vs SEAL {b_seal}");
+
+        // SEAL (CBD) 암호문 → Gaussian params 로 복호 · 연산.
+        let from_seal = from_raw(&p, &seal_fresh);
+        assert_eq!(decrypt(&p, &sk, &from_seal), m1, "SEAL ct → our decrypt under Gaussian params");
+        let mixed = relinearize(&p, &hom_mul(&p, &from_seal, &c2), &rk);
+        assert_eq!(seal.decrypt(&to_raw(&p, &mixed), 2), prod, "SEAL ct × our Gaussian ct → SEAL decrypt");
+    }
 }
