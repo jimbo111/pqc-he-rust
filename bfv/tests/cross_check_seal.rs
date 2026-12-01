@@ -60,7 +60,6 @@ mod live {
         galois::{keygen_galois, rotate_columns, rotate_rows},
         relin::{keygen_relin, relinearize},
     };
-    use bfv::SecretDist;
     use lattice_math::primes::{find_primitive_2n_root, SEAL_N4096_Q_PRIMES};
     use lattice_math::rns_poly::RnsPoly;
     use rand_chacha::rand_core::SeedableRng;
@@ -228,7 +227,7 @@ mod live {
     /// 우리 쪽 = SEAL 과 같은 구조 (BFV-1): data level = 마지막을 뺀 prime, **special prime = SEAL 의 마지막
     /// prime**. key switching (relin / 회전) 의 modulus 와 `security_level()` 판정이 SEAL 과 같아진다.
     fn params_for(seal: &Seal, primes: &[u64]) -> RnsBfvParams {
-        let p = RnsBfvParams::from_coeff_modulus(seal.n, primes.to_vec(), T, SecretDist::UniformTernary, 21);
+        let p = crate::common::seal_params(seal.n, primes, T);
         assert_eq!((p.k(), p.special_prime()), (seal.k, *primes.last().unwrap()));
         p
     }
@@ -269,14 +268,9 @@ mod live {
         sk.coeff_residues().concat()
     }
 
+    /// 우리 쪽 평문 입력 (결정적). SEAL 쪽 난수 (keygen · encrypt) 는 이것과 무관하게 OS 난수다.
     fn plaintext(n: usize, seed: u64) -> Vec<u64> {
-        let mut x = seed;
-        (0..n)
-            .map(|_| {
-                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                (x >> 33) % T
-            })
-            .collect()
+        crate::common::plaintext(n, T, seed)
     }
 
     #[test]

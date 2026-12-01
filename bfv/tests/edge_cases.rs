@@ -7,6 +7,7 @@
 //! - Cross-key decryption fails (using wrong sk)
 
 use bfv::{decrypt::decrypt, encrypt::encrypt, keygen::keygen, ops::{hom_add, hom_mul}, params::BfvParams, relin::{keygen_relin, relinearize}};
+use cross_test_harness::Lcg64;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
@@ -145,13 +146,9 @@ fn n1024_random_roundtrip_many() {
     let mut rng = ChaCha20Rng::from_seed([0xA8; 32]);
     let (sk, pk) = keygen(&mut rng, &params);
 
-    let mut seed = 0xCAFEu64;
+    let mut lcg = Lcg64::new(0xCAFE);
     for _ in 0..5 {
-        let mut m = vec![0u64; params.n()];
-        for c in m.iter_mut() {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            *c = (seed >> 17) & 1; // t=2 binary
-        }
+        let m = lcg.vec_below(params.n(), 2); // t=2 binary
         let ct = encrypt(&mut rng, &params, &pk, &m);
         let dec = decrypt(&params, &sk, &ct);
         assert_eq!(dec, m);

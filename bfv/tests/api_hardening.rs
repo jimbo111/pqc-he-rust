@@ -4,6 +4,8 @@
 //! 컴파일됐다). 이 파일은 그 대체 경로 — getter, `with_secret_dist`, `from_coeff_residues` / `coeff_residues`,
 //! `at_level` — 의 동작을 본다.
 
+mod common;
+
 use bfv::error::{Error, ParamError};
 use bfv::rns_bfv::{
     decrypt::{decrypt, try_decrypt},
@@ -17,13 +19,7 @@ use bfv::SecretDist::{SparseTernary, UniformTernary};
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
-const N: usize = 64;
-const PRIMES: [u64; 3] = [12289, 40961, 65537];
-const T: u64 = 17;
-
-fn params() -> RnsBfvParams {
-    RnsBfvParams::new_auto_psi(N, PRIMES.to_vec(), T, UniformTernary, 1)
-}
+use common::{small_rns_params as params, SMALL_N as N, SMALL_PRIMES as PRIMES, SMALL_T as T};
 
 #[test]
 fn getters_expose_the_validated_state() {

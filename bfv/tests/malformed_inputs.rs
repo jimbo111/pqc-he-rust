@@ -5,6 +5,8 @@
 //! 소수 개수 불일치 → `RnsPoly` assert, 잘린 `c2` 의 relin → `ntt.rs` 안쪽 panic, residue = `u64::MAX` →
 //! **release 에서 panic 없이 `hom_add` 가 q 이상인 residue 를 반환**. 이 파일의 `try_*` 는 그때 존재하지 않았다.
 
+mod common;
+
 use bfv::error::Error;
 use bfv::rns_bfv::{
     ciphertext::RnsCiphertext,
@@ -26,9 +28,7 @@ use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-const N: usize = 64;
-const PRIMES: [u64; 3] = [12289, 40961, 65537]; // 모두 ≡ 1 mod 128
-const T: u64 = 17;
+use common::{SMALL_N as N, SMALL_PRIMES as PRIMES, SMALL_T as T};
 
 struct Fixture {
     p: RnsBfvParams,
@@ -45,7 +45,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let p = RnsBfvParams::new_auto_psi(N, PRIMES.to_vec(), T, SecretDist::UniformTernary, 1);
+    let p = common::small_rns_params();
     let mut rng = ChaCha20Rng::from_seed([0xE3; 32]);
     let (sk, pk) = keygen(&mut rng, &p);
     let rk = keygen_relin(&mut rng, &p, &sk);
