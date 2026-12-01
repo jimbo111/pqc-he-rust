@@ -157,8 +157,8 @@ mod tests {
         let rebuilt = SecretKey::from_coeffs(&p, sk.coeffs().to_vec()).unwrap();
         assert_eq!((&rebuilt.s_coeff, &rebuilt.s_ntt), (&sk.s_coeff, &sk.s_ntt));
         let m: Vec<u64> = (0..1024u64).map(|i| i & 1).collect();
-        let ct = crate::encrypt::encrypt(&mut rng, &p, &pk, &m);
-        assert_eq!(crate::decrypt::decrypt(&p, &rebuilt, &ct), m);
+        let ct = crate::encrypt::try_encrypt(&mut rng, &p, &pk, &m).unwrap();
+        assert_eq!(crate::decrypt::try_decrypt(&p, &rebuilt, &ct).unwrap(), m);
         // ternary 가 아닌 값 / 길이.
         for bad in [2u64, 12287, 12289, u64::MAX] {
             let mut c = sk.coeffs().to_vec();

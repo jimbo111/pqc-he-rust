@@ -14,6 +14,7 @@ extern crate alloc;
 /// HomAdd — per-prime pointwise (same dim) or padded with zeros (different dim).
 ///
 /// 입력이 [`RnsCiphertext::validate`] 를 통과하지 못하면 panic — `Result` 판은 [`try_hom_add`].
+#[deprecated(since = "0.2.0", note = "use try_hom_add: returns bfv::Error instead of panicking on invalid input")]
 pub fn hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
     try_hom_add(params, a, b).unwrap_or_else(|e| panic!("rns_bfv::hom_add: {e}"))
 }
@@ -48,6 +49,7 @@ pub(crate) fn add_rows(params: &RnsBfvParams, a: &impl CtRows, b: &impl CtRows) 
 /// HomMul (2-comp × 2-comp → 3-comp) — HPS. 입력·출력 NTT 도메인.
 ///
 /// 입력이 2 성분이 아니거나 [`RnsCiphertext::validate`] 를 통과하지 못하면 panic — `Result` 판은 [`try_hom_mul`].
+#[deprecated(since = "0.2.0", note = "use try_hom_mul: returns bfv::Error instead of panicking on invalid input")]
 pub fn hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> RnsCiphertext {
     try_hom_mul(params, a, b).unwrap_or_else(|e| panic!("rns_bfv::hom_mul: {e}"))
 }
@@ -71,8 +73,8 @@ pub(crate) fn mul_rows(params: &RnsBfvParams, a: &impl CtRows, b: &impl CtRows) 
 mod tests {
     use super::*;
     use lattice_math::rns_poly::RnsPoly;
-    use crate::rns_bfv::decrypt::decrypt;
-    use crate::rns_bfv::encrypt::encrypt;
+    use crate::rns_bfv::decrypt::try_decrypt;
+    use crate::rns_bfv::encrypt::try_encrypt;
     use crate::rns_bfv::keygen::keygen;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
@@ -81,12 +83,12 @@ mod tests {
     /// PERF-5: 같은 암호문끼리의 곱 (HPS 가 확장을 한 번만 하는 경로) 은 사본과의 곱과 bit-exact.
     #[test]
     fn squaring_fast_path_matches_the_general_path() {
-        let p = RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 257, crate::SecretDist::UniformTernary, 21);
+        let p = RnsBfvParams::try_new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 257, crate::SecretDist::UniformTernary, 21).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x52; 32]);
         let (_, pk) = keygen(&mut rng, &p);
         let m: Vec<u64> = (0..p.n as u64).map(|i| (i * 5 + 1) % 257).collect();
-        let ct = encrypt(&mut rng, &p, &pk, &m);
-        assert_eq!(hom_mul(&p, &ct, &ct), hom_mul(&p, &ct, &ct.clone()));
+        let ct = try_encrypt(&mut rng, &p, &pk, &m).unwrap();
+        assert_eq!(try_hom_mul(&p, &ct, &ct).unwrap(), try_hom_mul(&p, &ct, &ct.clone()).unwrap());
     }
 
     /// 이전 lifted-CRT i128 tensor (O(N²), `t·N·Q² + Q < 2^128` 한정) — HPS 와의 bit-exact 비교용 참조.
@@ -179,7 +181,7 @@ mod tests {
     }
 
     fn params() -> RnsBfvParams {
-        RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1)
+        RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1).unwrap()
     }
 
     #[test]
@@ -189,10 +191,10 @@ mod tests {
         let (sk, pk) = keygen(&mut rng, &p);
         let m1 = vec![1u64, 2, 3, 4];
         let m2 = vec![0u64, 5, 1, 2];
-        let ct1 = encrypt(&mut rng, &p, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &p, &pk, &m2);
-        let ct_sum = hom_add(&p, &ct1, &ct2);
-        let dec = decrypt(&p, &sk, &ct_sum);
+        let ct1 = try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
+        let ct_sum = try_hom_add(&p, &ct1, &ct2).unwrap();
+        let dec = try_decrypt(&p, &sk, &ct_sum).unwrap();
         assert_eq!(dec, vec![1, 7, 4, 6]); // (1+0, 2+5, 3+1, 4+2) mod 8
     }
 
@@ -203,10 +205,10 @@ mod tests {
         let (sk, pk) = keygen(&mut rng, &p);
         let m1 = vec![2u64, 0, 0, 0];
         let m2 = vec![3u64, 0, 0, 0];
-        let ct1 = encrypt(&mut rng, &p, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &p, &pk, &m2);
-        let ct_prod = hom_mul(&p, &ct1, &ct2);
-        let dec = decrypt(&p, &sk, &ct_prod);
+        let ct1 = try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
+        let ct_prod = try_hom_mul(&p, &ct1, &ct2).unwrap();
+        let dec = try_decrypt(&p, &sk, &ct_prod).unwrap();
         assert_eq!(dec, vec![6, 0, 0, 0]);
     }
 
@@ -218,10 +220,10 @@ mod tests {
         // X · X³ = X⁴ = -1 in R, -1 ≡ 7 mod 8.
         let m1 = vec![0u64, 1, 0, 0];
         let m2 = vec![0u64, 0, 0, 1];
-        let ct1 = encrypt(&mut rng, &p, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &p, &pk, &m2);
-        let ct_prod = hom_mul(&p, &ct1, &ct2);
-        let dec = decrypt(&p, &sk, &ct_prod);
+        let ct1 = try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
+        let ct_prod = try_hom_mul(&p, &ct1, &ct2).unwrap();
+        let dec = try_decrypt(&p, &sk, &ct_prod).unwrap();
         assert_eq!(dec, vec![7, 0, 0, 0]);
     }
 
@@ -234,15 +236,15 @@ mod tests {
             (64, vec![12289, 40961], 17),
             (1024, vec![0x3FFFFFFFFC001], 2),
         ] {
-            let p = RnsBfvParams::new_auto_psi(n, primes, t, crate::SecretDist::UniformTernary, 1);
+            let p = RnsBfvParams::try_new_auto_psi(n, primes, t, crate::SecretDist::UniformTernary, 1).unwrap();
             let mut rng = ChaCha20Rng::from_seed([n as u8; 32]);
             let (_sk, pk) = keygen(&mut rng, &p);
             for trial in 0..3u64 {
                 let m1: Vec<u64> = (0..n as u64).map(|i| (i * 7 + trial) % t).collect();
                 let m2: Vec<u64> = (0..n as u64).map(|i| (i * 3 + 1 + trial) % t).collect();
-                let ct1 = encrypt(&mut rng, &p, &pk, &m1);
-                let ct2 = encrypt(&mut rng, &p, &pk, &m2);
-                let hps = hom_mul(&p, &ct1, &ct2);
+                let ct1 = try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+                let ct2 = try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
+                let hps = try_hom_mul(&p, &ct1, &ct2).unwrap();
                 let lifted = hom_mul_lifted_reference(&p, &ct1, &ct2);
                 assert_eq!(hps, lifted, "n={n} trial={trial}");
             }

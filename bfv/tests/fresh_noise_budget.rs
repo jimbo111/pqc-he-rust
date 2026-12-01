@@ -15,7 +15,7 @@ use bfv::rns_bfv::{
     ciphertext::RnsCiphertext,
     decrypt::{try_decrypt, try_invariant_noise_budget},
     encrypt::try_encrypt,
-    galois::{galois_elt_from_step, try_apply_galois, try_keygen_galois},
+    galois::{try_apply_galois, try_galois_elt_from_step, try_keygen_galois},
     keygen::{keygen, RnsPublicKey},
     ops::{try_hom_add, try_hom_mul},
     relin::{try_keygen_relin, try_relinearize},
@@ -83,7 +83,7 @@ fn measure(p: &RnsBfvParams, seed: u8) -> Budgets {
     if t < 1 << 32 {
         assert_eq!(dec(&prod), negacyclic_mul_mod_t(&m1, &m2, t));
     }
-    let rot = try_apply_galois(p, &c1, galois_elt_from_step(n, 1), &gk).unwrap();
+    let rot = try_apply_galois(p, &c1, try_galois_elt_from_step(n, 1).unwrap(), &gk).unwrap();
     Budgets {
         fresh: budget(&c1),
         fresh_zero: budget(&z),
@@ -150,7 +150,7 @@ fn fresh_budget_single_prime_n1024() {
     let n = 1024;
     let mut rows = Vec::new();
     for t in [2u64, 257, T] {
-        let p = BfvParams::new_auto_psi(n, N1024_Q50, t, SecretDist::UniformTernary, 21);
+        let p = BfvParams::try_new_auto_psi(n, N1024_Q50, t, SecretDist::UniformTernary, 21).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x95; 32]);
         let (sk, pk) = bfv::keygen(&mut rng, &p);
         let rk = try_keygen_relin(&mut rng, &p, &sk, 4).unwrap();

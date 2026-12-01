@@ -248,8 +248,8 @@ mod tests {
             (1024, q50, 2, SecretDist::SparseTernary(64), 21),
         ];
         for (n, q, t, dist, eta) in cases {
-            let sp = BfvParams::new_auto_psi(n, q, t, dist, eta);
-            let rp = RnsBfvParams::new_auto_psi(n, vec![q], t, dist, eta);
+            let sp = BfvParams::try_new_auto_psi(n, q, t, dist, eta).unwrap();
+            let rp = RnsBfvParams::try_new_auto_psi(n, vec![q], t, dist, eta).unwrap();
             assert_eq!(sp.delta(), rp.delta_rns()[0]);
             let (mut r1, mut r2) = (ChaCha20Rng::from_seed([0x51; 32]), ChaCha20Rng::from_seed([0x51; 32]));
             let (ssk, spk) = crate::keygen(&mut r1, &sp);
@@ -264,21 +264,21 @@ mod tests {
             (r1, r2) = (ChaCha20Rng::from_seed([0x52; 32]), ChaCha20Rng::from_seed([0x52; 32]));
 
             let m: Vec<u64> = (0..n as u64).map(|i| (i * 7 + 3) % t).collect();
-            let sct = crate::encrypt::encrypt(&mut r1, &sp, &spk, &m);
-            let rct = rns_bfv::encrypt::encrypt(&mut r2, &rp, &rpk, &m);
+            let sct = crate::encrypt::try_encrypt(&mut r1, &sp, &spk, &m).unwrap();
+            let rct = rns_bfv::encrypt::try_encrypt(&mut r2, &rp, &rpk, &m).unwrap();
             let rows = |c: &rns_bfv::RnsCiphertext| -> Vec<Vec<u64>> { c.components.iter().map(|p| p.residues[0].clone()).collect() };
             assert_eq!(sct.components_ntt, rows(&rct));
-            assert_eq!(crate::decrypt::decrypt(&sp, &ssk, &sct), m);
-            assert_eq!(rns_bfv::decrypt::decrypt(&rp, &rsk, &rct), m);
+            assert_eq!(crate::decrypt::try_decrypt(&sp, &ssk, &sct).unwrap(), m);
+            assert_eq!(rns_bfv::decrypt::try_decrypt(&rp, &rsk, &rct).unwrap(), m);
 
             // 3 성분 (곱) 도: tensor 와 Horner phase 가 같은 값.
-            let sprod = crate::ops::hom_mul(&sp, &sct, &sct);
-            let rprod = rns_bfv::ops::hom_mul(&rp, &rct, &rct);
+            let sprod = crate::ops::try_hom_mul(&sp, &sct, &sct).unwrap();
+            let rprod = rns_bfv::ops::try_hom_mul(&rp, &rct, &rct).unwrap();
             assert_eq!(sprod.components_ntt, rows(&rprod));
-            assert_eq!(crate::decrypt::decrypt(&sp, &ssk, &sprod), rns_bfv::decrypt::decrypt(&rp, &rsk, &rprod));
+            assert_eq!(crate::decrypt::try_decrypt(&sp, &ssk, &sprod).unwrap(), rns_bfv::decrypt::try_decrypt(&rp, &rsk, &rprod).unwrap());
             assert_eq!(
-                crate::decrypt::invariant_noise_budget(&sp, &ssk, &sprod),
-                rns_bfv::decrypt::invariant_noise_budget(&rp, &rsk, &rprod)
+                crate::decrypt::try_invariant_noise_budget(&sp, &ssk, &sprod).unwrap(),
+                rns_bfv::decrypt::try_invariant_noise_budget(&rp, &rsk, &rprod).unwrap()
             );
         }
     }
@@ -306,7 +306,7 @@ mod tests {
                 }
                 let got = super::plain_rounding_fix(&ms, t, r);
                 for (&m, &g) in ms.iter().zip(got.iter()) {
-                    let want = ((r as u128 * m as u128 + (t as u128 + 1) / 2) / t as u128) as u64;
+                    let want = ((r as u128 * m as u128 + (t as u128).div_ceil(2)) / t as u128) as u64;
                     assert_eq!(g, want, "t={t} r={r} m={m}");
                     assert!(g < t);
                 }
@@ -330,8 +330,8 @@ mod tests {
             RnsBfvParams::try_single_prime(1024, q50, None, 257, u, 21).unwrap(),
             RnsBfvParams::try_single_prime(64, q62, None, 65537, u, 21).unwrap(),
             RnsBfvParams::try_single_prime(64, q62, None, (1 << 24) - 3, u, 21).unwrap(),
-            RnsBfvParams::new_auto_psi(64, small, (1 << 22) + 15, u, 3), // t > q_i (20-bit 소수 4 개)
-            RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, u, 3),
+            RnsBfvParams::try_new_auto_psi(64, small, (1 << 22) + 15, u, 3).unwrap(), // t > q_i (20-bit 소수 4 개)
+            RnsBfvParams::try_new_auto_psi(16, vec![97, 193, 257], 5, u, 3).unwrap(),
         ];
         for p in cases {
             let (n, k, t) = (p.n(), p.k(), p.t());
@@ -351,7 +351,7 @@ mod tests {
                 lattice_math::ntt::ntt_inverse(&mut diff, tab);
                 for (j, (&d, &mj)) in diff.iter().zip(&m).enumerate() {
                     // round(Q·m/t) = ⌊(Q·m + ⌊(t+1)/2⌋)/t⌋ — Q·m < 2^84·2^25 이라 u128 에 들어간다.
-                    let want = (big_q * mj as u128 + (t as u128 + 1) / 2) / t as u128;
+                    let want = (big_q * mj as u128 + (t as u128).div_ceil(2)) / t as u128;
                     assert_eq!(d as u128, want % md.q() as u128, "t={t} prime {i} coeff {j}");
                 }
             }
@@ -383,10 +383,10 @@ mod tests {
     /// `encryption_scales_the_plaintext_by_round_q_m_over_t` 가 고정한다.
     #[test]
     fn single_prime_fixed_seed_pipeline_hash_is_pinned() {
-        use crate::decrypt::{decrypt, invariant_noise_budget};
-        use crate::encrypt::encrypt;
-        use crate::ops::{hom_add, hom_mul};
-        use crate::relin::{keygen_relin, relinearize};
+        use crate::decrypt::{try_decrypt, try_invariant_noise_budget};
+        use crate::encrypt::try_encrypt;
+        use crate::ops::{try_hom_add, try_hom_mul};
+        use crate::relin::{try_keygen_relin, try_relinearize};
         use rand_chacha::rand_core::RngCore;
 
         let q50 = lattice_math::primes::N1024_Q50;
@@ -400,7 +400,7 @@ mod tests {
         ];
         let mut h = Fnv(0xCBF2_9CE4_8422_2325);
         for (case, (n, q, t, dist, eta, base_bits)) in cases.into_iter().enumerate() {
-            let p = BfvParams::new_auto_psi(n, q, t, dist, eta);
+            let p = BfvParams::try_new_auto_psi(n, q, t, dist, eta).unwrap();
             h.words(1, &[p.n() as u64, p.q(), p.t(), p.delta(), p.cbd_eta() as u64, p.modulus().q()]);
             h.words(1, &[p.security_level().map_or(0, u64::from), p.ntt_tables().n() as u64]);
             let mut rng = ChaCha20Rng::from_seed([0xE0 | case as u8; 32]);
@@ -408,7 +408,7 @@ mod tests {
             h.words(2, &sk.coeffs());
             h.words(3, &pk.b_ntt);
             h.words(3, &pk.a_ntt);
-            let rk = keygen_relin(&mut rng, &p, &sk, base_bits);
+            let rk = try_keygen_relin(&mut rng, &p, &sk, base_bits).unwrap();
             rk.keys().iter().for_each(|(b, a)| {
                 h.words(4, b);
                 h.words(4, a);
@@ -416,23 +416,23 @@ mod tests {
 
             let m1: Vec<u64> = (0..n as u64).map(|i| (i * 7 + 3) % t).collect();
             let m2: Vec<u64> = (0..n as u64).map(|i| (i * i + 1) % t).collect();
-            let c1 = encrypt(&mut rng, &p, &pk, &m1);
-            let c2 = encrypt(&mut rng, &p, &pk, &m2);
-            let sum = hom_add(&p, &c1, &c2);
-            let prod = hom_mul(&p, &c1, &c2);
-            let square = hom_mul(&p, &c1, &c1);
-            let mixed = hom_add(&p, &prod, &c2); // 3 성분 + 2 성분
-            let mixed_rev = hom_add(&p, &c2, &prod);
-            let relin = relinearize(&p, &prod, &rk);
-            let again = hom_mul(&p, &relin, &c2);
+            let c1 = try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+            let c2 = try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
+            let sum = try_hom_add(&p, &c1, &c2).unwrap();
+            let prod = try_hom_mul(&p, &c1, &c2).unwrap();
+            let square = try_hom_mul(&p, &c1, &c1).unwrap();
+            let mixed = try_hom_add(&p, &prod, &c2).unwrap(); // 3 성분 + 2 성분
+            let mixed_rev = try_hom_add(&p, &c2, &prod).unwrap();
+            let relin = try_relinearize(&p, &prod, &rk).unwrap();
+            let again = try_hom_mul(&p, &relin, &c2).unwrap();
             let rebuilt = crate::SecretKey::from_coeffs(&p, sk.coeffs().to_vec()).unwrap();
             for (tag, ct) in [&c1, &c2, &sum, &prod, &square, &mixed, &mixed_rev, &relin, &again].into_iter().enumerate() {
                 h.ct(0x10 + tag as u8, ct);
-                h.words(0x20 + tag as u8, &decrypt(&p, &sk, ct));
-                h.words(0x30 + tag as u8, &[invariant_noise_budget(&p, &sk, ct) as u64]);
-                assert_eq!(decrypt(&p, &rebuilt, ct), decrypt(&p, &sk, ct));
+                h.words(0x20 + tag as u8, &try_decrypt(&p, &sk, ct).unwrap());
+                h.words(0x30 + tag as u8, &[try_invariant_noise_budget(&p, &sk, ct).unwrap() as u64]);
+                assert_eq!(try_decrypt(&p, &rebuilt, ct).unwrap(), try_decrypt(&p, &sk, ct).unwrap());
             }
-            assert_eq!(decrypt(&p, &sk, &c1), m1);
+            assert_eq!(try_decrypt(&p, &sk, &c1).unwrap(), m1);
             h.words(5, &[rng.next_u64()]); // RNG 를 같은 양만큼 썼는가
         }
         assert_eq!(h.0, 0xDD9A_15E7_84F7_FC67, "fixed-seed single-prime pipeline changed");

@@ -10,13 +10,13 @@ mod common;
 
 use bfv::rns_bfv::{
     ciphertext::RnsCiphertext,
-    decrypt::{decrypt, invariant_noise_budget},
-    encrypt::encrypt,
-    galois::{apply_galois, galois_elt_from_step, keygen_galois},
+    decrypt::{try_decrypt, try_invariant_noise_budget},
+    encrypt::try_encrypt,
+    galois::{try_apply_galois, try_galois_elt_from_step, try_keygen_galois},
     keygen::{keygen, RnsPublicKey, RnsSecretKey},
-    mod_switch::{mod_switch, next_level_params},
-    ops::{hom_add, hom_mul},
-    relin::{keygen_relin, relinearize, KeySwitchKey},
+    mod_switch::{try_mod_switch, try_next_level_params},
+    ops::{try_hom_add, try_hom_mul},
+    relin::{try_keygen_relin, try_relinearize, KeySwitchKey},
     RnsBfvParams,
 };
 use bfv::{BfvParams, ErrorDist, ParamError, SecretDist};
@@ -64,7 +64,7 @@ fn encryption_errors(p: &RnsBfvParams, rng: &mut ChaCha20Rng) -> Vec<i64> {
     let (n, k) = (p.n(), p.k());
     let zero = || RnsPoly { residues: vec![vec![0; n]; k] };
     let pk = RnsPublicKey { b_ntt: zero(), a_ntt: zero() };
-    let ct = encrypt(rng, p, &pk, &vec![0u64; n]);
+    let ct = try_encrypt(rng, p, &pk, &vec![0u64; n]).unwrap();
     let mut out = Vec::new();
     for c in &ct.components {
         let mut row = c.residues[0].clone();
@@ -122,7 +122,7 @@ fn galois_pt(a: &[u64], g: u64, t: u64) -> Vec<u64> {
 /// n = 1024, 59-bit data prime 3 개, t = 257 — 분포 plumbing · 동작 테스트용 (보안 주장 없음).
 fn mid_params() -> RnsBfvParams {
     let primes: Vec<u64> = ntt_primes_below(59, 1024).take(3).collect();
-    RnsBfvParams::new_auto_psi(1024, primes, 257, U, 21)
+    RnsBfvParams::try_new_auto_psi(1024, primes, 257, U, 21).unwrap()
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn default_is_cbd_and_with_error_dist_revalidates() {
     assert_eq!((g.error_dist().max_abs(), g.cbd_eta()), (44, 21), "cbd_eta() = ⌈2σ²⌉ for Gaussian");
     // 다른 필드는 그대로, 하위 level 은 분포를 이어받는다.
     assert_eq!((g.n(), g.t(), g.primes(), g.special_prime()), (cbd.n(), cbd.t(), cbd.primes(), cbd.special_prime()));
-    assert_eq!(next_level_params(&g).error_dist(), g.error_dist());
+    assert_eq!(try_next_level_params(&g).unwrap().error_dist(), g.error_dist());
     assert_eq!(g.clone().with_secret_dist(SecretDist::SparseTernary(64)).unwrap().error_dist(), g.error_dist());
     // 보안 판정: σ ≥ 3.19 이면 CBD(21) 과 같은 표, 미만이면 None.
     assert_eq!((cbd.security_level(), g.security_level()), (Some(128), Some(128)));
@@ -198,14 +198,14 @@ fn every_error_sample_follows_the_selected_distribution() {
         let s = sk.coeff_residues();
         let pk_e = rlwe_error(&pk.b_ntt.residues[0], &pk.a_ntt.residues[0], &s[0], &p.ntt_tables()[0]);
         let enc_e = encryption_errors(&p, &mut rng);
-        let rk_e = keyswitch_errors(&p, &sk, &keygen_relin(&mut rng, &p, &sk));
-        let gk = keygen_galois(&mut rng, &p, &sk, &[1, 0]);
+        let rk_e = keyswitch_errors(&p, &sk, &try_keygen_relin(&mut rng, &p, &sk).unwrap());
+        let gk = try_keygen_galois(&mut rng, &p, &sk, &[1, 0]).unwrap();
         let mut gk_e = Vec::new();
         for g in gk.elements() {
             gk_e.extend(keyswitch_errors(&p, &sk, gk.get(g).unwrap()));
         }
         // 하위 level 의 암호화도 같은 분포.
-        let low_e = encryption_errors(&next_level_params(&p), &mut rng);
+        let low_e = encryption_errors(&try_next_level_params(&p).unwrap(), &mut rng);
         assert_eq!((pk_e.len(), enc_e.len(), rk_e.len(), gk_e.len(), low_e.len()), (n, 2 * n, 3 * n, 6 * n, 2 * n));
         for (what, e) in [("pk", pk_e), ("encrypt", enc_e), ("relin key", rk_e), ("galois keys", gk_e), ("low level", low_e)] {
             let (var, max) = stats(&e);
@@ -241,7 +241,7 @@ fn he_standard_gaussian_variance_is_sigma_squared_not_cbd21() {
 /// single-prime 변종: keygen · encrypt 는 k = 1 RNS 본체, relin key (base 2^w) 는 따로 뽑는다 — 둘 다 확인.
 #[test]
 fn single_prime_uses_the_selected_distribution() {
-    use bfv::relin::keygen_relin;
+    use bfv::relin::try_keygen_relin;
     let p = BfvParams::toy_n1024_q50().with_error_dist(ErrorDist::try_gaussian(8, 1).unwrap()).unwrap();
     let mut rng = rng(0xE3);
     let (sk, pk) = bfv::keygen(&mut rng, &p);
@@ -249,7 +249,7 @@ fn single_prime_uses_the_selected_distribution() {
     let s = sk.coeffs();
     let pk_e = rlwe_error(&pk.b_ntt, &pk.a_ntt, &s, tab);
     // relin key: b_i + a_i·s − T^i·s² = e_i.
-    let rk = keygen_relin(&mut rng, &p, &sk, 16);
+    let rk = try_keygen_relin(&mut rng, &p, &sk, 16).unwrap();
     let mut s_ntt = s.to_vec();
     ntt_forward(&mut s_ntt, tab);
     let mut rk_e = Vec::new();
@@ -271,14 +271,14 @@ fn single_prime_uses_the_selected_distribution() {
     // 동작: HomMul + base-2^16 relin, σ = 3.19.
     let p = BfvParams::toy_n1024_q50().with_error_dist(ErrorDist::gaussian_he_standard()).unwrap();
     let (sk, pk) = bfv::keygen(&mut rng, &p);
-    let rk = keygen_relin(&mut rng, &p, &sk, 16);
+    let rk = try_keygen_relin(&mut rng, &p, &sk, 16).unwrap();
     let (m1, m2) = (plaintext(p.n(), 2, 1), plaintext(p.n(), 2, 2));
-    let c1 = bfv::encrypt::encrypt(&mut rng, &p, &pk, &m1);
-    let c2 = bfv::encrypt::encrypt(&mut rng, &p, &pk, &m2);
-    assert_eq!(bfv::decrypt::decrypt(&p, &sk, &c1), m1);
-    let prod = bfv::relin::relinearize(&p, &bfv::ops::hom_mul(&p, &c1, &c2), &rk);
-    assert!(bfv::decrypt::invariant_noise_budget(&p, &sk, &prod) > 10);
-    assert_eq!(bfv::decrypt::decrypt(&p, &sk, &prod), negacyclic_mul_mod_t(&m1, &m2, 2));
+    let c1 = bfv::encrypt::try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+    let c2 = bfv::encrypt::try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
+    assert_eq!(bfv::decrypt::try_decrypt(&p, &sk, &c1).unwrap(), m1);
+    let prod = bfv::relin::try_relinearize(&p, &bfv::ops::try_hom_mul(&p, &c1, &c2).unwrap(), &rk).unwrap();
+    assert!(bfv::decrypt::try_invariant_noise_budget(&p, &sk, &prod).unwrap() > 10);
+    assert_eq!(bfv::decrypt::try_decrypt(&p, &sk, &prod).unwrap(), negacyclic_mul_mod_t(&m1, &m2, 2));
 }
 
 /// 고정 seed 전체 파이프라인 (Gaussian σ = 3.19): round trip, HomAdd, HomMul + relin, 회전, mod switch 두 단계,
@@ -291,8 +291,8 @@ fn fixed_seed_pipeline_with_gaussian_errors() {
     let run = |p: &RnsBfvParams| -> (RnsSecretKey, RnsCiphertext, RnsCiphertext) {
         let mut rng = rng(0xE4);
         let (sk, pk) = keygen(&mut rng, p);
-        let c1 = encrypt(&mut rng, p, &pk, &plaintext(n, t, 11));
-        let c2 = encrypt(&mut rng, p, &pk, &plaintext(n, t, 12));
+        let c1 = try_encrypt(&mut rng, p, &pk, &plaintext(n, t, 11)).unwrap();
+        let c2 = try_encrypt(&mut rng, p, &pk, &plaintext(n, t, 12)).unwrap();
         (sk, c1, c2)
     };
     let (sk, c1, c2) = run(&p);
@@ -302,36 +302,36 @@ fn fixed_seed_pipeline_with_gaussian_errors() {
     assert_ne!(c1, with_cbd, "the distribution changes the samples");
 
     let (m1, m2) = (plaintext(n, t, 11), plaintext(n, t, 12));
-    assert_eq!(decrypt(&p, &sk, &c1), m1);
+    assert_eq!(try_decrypt(&p, &sk, &c1).unwrap(), m1);
     let sum: Vec<u64> = m1.iter().zip(&m2).map(|(a, b)| (a + b) % t).collect();
-    assert_eq!(decrypt(&p, &sk, &hom_add(&p, &c1, &c2)), sum);
+    assert_eq!(try_decrypt(&p, &sk, &try_hom_add(&p, &c1, &c2).unwrap()).unwrap(), sum);
 
     let mut rng = rng(0xE5);
-    let rk = keygen_relin(&mut rng, &p, &sk);
-    let gk = keygen_galois(&mut rng, &p, &sk, &[1, -3, 0]);
+    let rk = try_keygen_relin(&mut rng, &p, &sk).unwrap();
+    let gk = try_keygen_galois(&mut rng, &p, &sk, &[1, -3, 0]).unwrap();
     let prod = negacyclic_mul_mod_t(&m1, &m2, t);
-    let c3 = hom_mul(&p, &c1, &c2);
-    assert_eq!(decrypt(&p, &sk, &c3), prod);
-    let cr = relinearize(&p, &c3, &rk);
-    assert_eq!(decrypt(&p, &sk, &cr), prod);
+    let c3 = try_hom_mul(&p, &c1, &c2).unwrap();
+    assert_eq!(try_decrypt(&p, &sk, &c3).unwrap(), prod);
+    let cr = try_relinearize(&p, &c3, &rk).unwrap();
+    assert_eq!(try_decrypt(&p, &sk, &cr).unwrap(), prod);
     for step in [1i64, -3, 0] {
-        let g = galois_elt_from_step(n, step);
-        assert_eq!(decrypt(&p, &sk, &apply_galois(&p, &cr, g, &gk)), galois_pt(&prod, g, t), "step {step}");
+        let g = try_galois_elt_from_step(n, step).unwrap();
+        assert_eq!(try_decrypt(&p, &sk, &try_apply_galois(&p, &cr, g, &gk).unwrap()).unwrap(), galois_pt(&prod, g, t), "step {step}");
     }
 
     // mod switch: 3 → 2 → 1 prime, top-level 키 그대로.
     let (mut level, mut sk_l, mut c3_l, mut cr_l) = (p.clone(), sk.clone(), c3, cr);
     while level.k() > 1 {
-        let next = next_level_params(&level);
-        c3_l = mod_switch(&level, &next, &c3_l);
-        cr_l = mod_switch(&level, &next, &cr_l);
+        let next = try_next_level_params(&level).unwrap();
+        c3_l = try_mod_switch(&level, &next, &c3_l).unwrap();
+        cr_l = try_mod_switch(&level, &next, &cr_l).unwrap();
         sk_l = sk_l.at_level(&next).unwrap();
         level = next;
-        assert!(invariant_noise_budget(&level, &sk_l, &cr_l) > 0, "k = {}", level.k());
-        assert_eq!(decrypt(&level, &sk_l, &cr_l), prod, "k = {}", level.k());
-        assert_eq!(decrypt(&level, &sk_l, &relinearize(&level, &c3_l, &rk)), prod, "relin at k = {}", level.k());
-        let g = galois_elt_from_step(n, 1);
-        assert_eq!(decrypt(&level, &sk_l, &apply_galois(&level, &cr_l, g, &gk)), galois_pt(&prod, g, t));
+        assert!(try_invariant_noise_budget(&level, &sk_l, &cr_l).unwrap() > 0, "k = {}", level.k());
+        assert_eq!(try_decrypt(&level, &sk_l, &cr_l).unwrap(), prod, "k = {}", level.k());
+        assert_eq!(try_decrypt(&level, &sk_l, &try_relinearize(&level, &c3_l, &rk).unwrap()).unwrap(), prod, "relin at k = {}", level.k());
+        let g = try_galois_elt_from_step(n, 1).unwrap();
+        assert_eq!(try_decrypt(&level, &sk_l, &try_apply_galois(&level, &cr_l, g, &gk).unwrap()).unwrap(), galois_pt(&prod, g, t));
     }
 }
 
@@ -353,24 +353,24 @@ fn gaussian_noise_budget_is_within_one_bit_of_cbd21_at_seal_n4096() {
     let measure = |p: &RnsBfvParams, seed: u8| -> [u32; 5] {
         let mut rng = rng(seed);
         let (sk, pk) = keygen(&mut rng, p);
-        let rk = keygen_relin(&mut rng, p, &sk);
-        let gk = keygen_galois(&mut rng, p, &sk, &[1]);
+        let rk = try_keygen_relin(&mut rng, p, &sk).unwrap();
+        let gk = try_keygen_galois(&mut rng, p, &sk, &[1]).unwrap();
         let (m1, m2) = (plaintext(n, 65537, seed as u64), plaintext(n, 65537, 100 + seed as u64));
-        let c1 = encrypt(&mut rng, p, &pk, &m1);
-        let c2 = encrypt(&mut rng, p, &pk, &m2);
-        assert_eq!(decrypt(p, &sk, &c1), m1);
-        let cr = relinearize(p, &hom_mul(p, &c1, &c2), &rk);
-        assert_eq!(decrypt(p, &sk, &cr), negacyclic_mul_mod_t(&m1, &m2, 65537));
+        let c1 = try_encrypt(&mut rng, p, &pk, &m1).unwrap();
+        let c2 = try_encrypt(&mut rng, p, &pk, &m2).unwrap();
+        assert_eq!(try_decrypt(p, &sk, &c1).unwrap(), m1);
+        let cr = try_relinearize(p, &try_hom_mul(p, &c1, &c2).unwrap(), &rk).unwrap();
+        assert_eq!(try_decrypt(p, &sk, &cr).unwrap(), negacyclic_mul_mod_t(&m1, &m2, 65537));
         let zero = vec![0u64; n];
         let mut pk_data = pk.clone();
         pk_data.b_ntt.residues.truncate(p.k());
         pk_data.a_ntt.residues.truncate(p.k());
-        let z1 = encrypt(&mut rng, p, &pk_data, &zero);
-        let z2 = encrypt(&mut rng, p, &pk_data, &zero);
-        let rot = apply_galois(p, &z1, galois_elt_from_step(n, 1), &gk);
-        assert_eq!(decrypt(p, &sk, &rot), zero);
-        let budget = |ct: &RnsCiphertext| invariant_noise_budget(p, &sk, ct);
-        [budget(&c1), budget(&cr), budget(&z1), budget(&rot), budget(&hom_add(p, &z1, &z2))]
+        let z1 = try_encrypt(&mut rng, p, &pk_data, &zero).unwrap();
+        let z2 = try_encrypt(&mut rng, p, &pk_data, &zero).unwrap();
+        let rot = try_apply_galois(p, &z1, try_galois_elt_from_step(n, 1).unwrap(), &gk).unwrap();
+        assert_eq!(try_decrypt(p, &sk, &rot).unwrap(), zero);
+        let budget = |ct: &RnsCiphertext| try_invariant_noise_budget(p, &sk, ct).unwrap();
+        [budget(&c1), budget(&cr), budget(&z1), budget(&rot), budget(&try_hom_add(p, &z1, &z2).unwrap())]
     };
     for seed in 0..4u8 {
         let (g, c, w) = (measure(&gauss, 0x40 + seed), measure(&cbd, 0x40 + seed), measure(&wide, 0x40 + seed));

@@ -230,7 +230,7 @@ mod tests {
     use rand_chacha::ChaCha20Rng;
 
     fn test_params() -> RnsBfvParams {
-        RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1)
+        RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1).unwrap()
     }
 
     #[test]
@@ -285,9 +285,9 @@ mod tests {
             // Centered: |v| ≤ η, so v ∈ [0, η] ∪ [q-η, q-1]
             let abs = if v > q0 / 2 { q0 - v } else { v };
             assert!(abs <= params.error_dist.max_abs(), "noise too big: {}", abs);
-            // 같은 오차의 mod P 표현.
-            let want = if v > q0 / 2 { mp.q() - (q0 - v) } else { v };
-            assert_eq!(e_p[j], want, "special-prime row carries the same error (coeff {j})");
         }
+        // special prime 행은 같은 오차의 mod P 표현이다.
+        let want: Vec<u64> = t.residues[0].iter().map(|&v| if v > q0 / 2 { mp.q() - (q0 - v) } else { v }).collect();
+        assert_eq!(e_p, want, "special-prime row carries the same error");
     }
 }

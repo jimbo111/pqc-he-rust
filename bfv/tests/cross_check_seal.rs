@@ -51,14 +51,14 @@ mod live {
     use bfv::encoder::BatchEncoder;
     use bfv::rns_bfv::{
         ciphertext::RnsCiphertext,
-        decrypt::{decrypt, invariant_noise_budget},
-        encrypt::encrypt,
+        decrypt::{try_decrypt, try_invariant_noise_budget},
+        encrypt::try_encrypt,
         keygen::{keygen, RnsSecretKey},
-        mod_switch::{mod_switch, next_level_params},
-        ops::{hom_add, hom_mul},
+        mod_switch::{try_mod_switch, try_next_level_params},
+        ops::{try_hom_add, try_hom_mul},
         params::RnsBfvParams,
-        galois::{keygen_galois, rotate_columns, rotate_rows},
-        relin::{keygen_relin, relinearize},
+        galois::{try_keygen_galois, try_rotate_columns, try_rotate_rows},
+        relin::{try_keygen_relin, try_relinearize},
     };
     use lattice_math::primes::{find_primitive_2n_root, SEAL_N4096_Q_PRIMES};
     use lattice_math::rns_poly::RnsPoly;
@@ -282,8 +282,8 @@ mod live {
             let m = plaintext(4096, seed);
             let raw = seal.encrypt(&m);
             let ct = from_raw(&p, &raw);
-            assert_eq!(decrypt(&p, &sk, &ct), m, "SEAL ct → our decrypt (seed {seed})");
-            let (theirs, ours) = (seal.noise_budget(&raw, 2), invariant_noise_budget(&p, &sk, &ct));
+            assert_eq!(try_decrypt(&p, &sk, &ct).unwrap(), m, "SEAL ct → our decrypt (seed {seed})");
+            let (theirs, ours) = (seal.noise_budget(&raw, 2), try_invariant_noise_budget(&p, &sk, &ct).unwrap());
             eprintln!("fresh SEAL ct: budget SEAL {theirs} / ours {ours}");
             assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
         }
@@ -298,12 +298,12 @@ mod live {
         seal.set_secret_key(&sk_to_raw(&sk));
         for seed in 10..13 {
             let m = plaintext(4096, seed);
-            let ct = encrypt(&mut rng, &p, &pk, &m);
+            let ct = try_encrypt(&mut rng, &p, &pk, &m).unwrap();
             let raw = to_raw(&p, &ct);
             assert_eq!(seal.decrypt(&raw, 2), m, "our ct → SEAL decrypt (seed {seed})");
-            let (theirs, ours) = (seal.noise_budget(&raw, 2), invariant_noise_budget(&p, &sk, &ct));
+            let (theirs, ours) = (seal.noise_budget(&raw, 2), try_invariant_noise_budget(&p, &sk, &ct).unwrap());
             assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
-            assert_eq!(decrypt(&p, &sk, &from_raw(&p, &seal.encrypt(&m))), m);
+            assert_eq!(try_decrypt(&p, &sk, &from_raw(&p, &seal.encrypt(&m))).unwrap(), m);
         }
     }
 
@@ -313,18 +313,18 @@ mod live {
         let mut seal = Seal::n4096();
         let sk = sk_from_raw(&p, &seal.keygen());
         let mut rng = ChaCha20Rng::from_seed([0xB3; 32]);
-        let rk = keygen_relin(&mut rng, &p, &sk);
+        let rk = try_keygen_relin(&mut rng, &p, &sk).unwrap();
         let (m1, m2) = (plaintext(4096, 20), plaintext(4096, 21));
         let (c1, c2) = (from_raw(&p, &seal.encrypt(&m1)), from_raw(&p, &seal.encrypt(&m2)));
 
         let sum: Vec<u64> = m1.iter().zip(&m2).map(|(a, b)| (a + b) % T).collect();
-        assert_eq!(seal.decrypt(&to_raw(&p, &hom_add(&p, &c1, &c2)), 2), sum, "our HomAdd");
+        assert_eq!(seal.decrypt(&to_raw(&p, &try_hom_add(&p, &c1, &c2).unwrap()), 2), sum, "our HomAdd");
 
         let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
-        let ours3 = hom_mul(&p, &c1, &c2);
+        let ours3 = try_hom_mul(&p, &c1, &c2).unwrap();
         let raw3 = to_raw(&p, &ours3);
         assert_eq!(seal.decrypt(&raw3, 3), prod, "our HPS HomMul (3 components) → SEAL decrypt");
-        let ours2 = relinearize(&p, &ours3, &rk);
+        let ours2 = try_relinearize(&p, &ours3, &rk).unwrap();
         let raw2 = to_raw(&p, &ours2);
         assert_eq!(seal.decrypt(&raw2, 2), prod, "our HomMul + special-prime relin → SEAL decrypt");
 
@@ -344,11 +344,11 @@ mod live {
         let (r1, r2) = (seal.encrypt(&m1), seal.encrypt(&m2));
         let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
         let three = seal.multiply(&r1, &r2, false);
-        assert_eq!(decrypt(&p, &sk, &from_raw(&p, &three)), prod, "SEAL multiply (3 comp) → our decrypt");
+        assert_eq!(try_decrypt(&p, &sk, &from_raw(&p, &three)).unwrap(), prod, "SEAL multiply (3 comp) → our decrypt");
         let two = seal.multiply(&r1, &r2, true);
         let ct2 = from_raw(&p, &two);
-        assert_eq!(decrypt(&p, &sk, &ct2), prod, "SEAL multiply + relin → our decrypt");
-        let (theirs, ours) = (seal.noise_budget(&two, 2), invariant_noise_budget(&p, &sk, &ct2));
+        assert_eq!(try_decrypt(&p, &sk, &ct2).unwrap(), prod, "SEAL multiply + relin → our decrypt");
+        let (theirs, ours) = (seal.noise_budget(&two, 2), try_invariant_noise_budget(&p, &sk, &ct2).unwrap());
         assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
     }
 
@@ -358,7 +358,7 @@ mod live {
     #[test]
     fn scenario4_mod_switch_matches_seal_bit_exactly() {
         let top = params();
-        let low = next_level_params(&top);
+        let low = try_next_level_params(&top).unwrap();
         let mut seal = Seal::n4096();
         let sk = sk_from_raw(&top, &seal.keygen());
         let sk_low = sk.at_level(&low).unwrap();
@@ -366,11 +366,11 @@ mod live {
         let raw = seal.encrypt(&m);
 
         let seal_low = seal.mod_switch(&raw, 2);
-        let ours_low = to_raw(&low, &mod_switch(&top, &low, &from_raw(&top, &raw)));
+        let ours_low = to_raw(&low, &try_mod_switch(&top, &low, &from_raw(&top, &raw)).unwrap());
         assert_eq!(ours_low, seal_low, "mod switch: our ciphertext differs from SEAL's");
-        assert_eq!(decrypt(&low, &sk_low, &from_raw(&low, &seal_low)), m, "SEAL mod switch → our decrypt");
+        assert_eq!(try_decrypt(&low, &sk_low, &from_raw(&low, &seal_low)).unwrap(), m, "SEAL mod switch → our decrypt");
         assert_eq!(seal.decrypt(&ours_low, 2), m, "our mod switch → SEAL decrypt");
-        let (theirs, ours) = (seal.noise_budget(&seal_low, 2), invariant_noise_budget(&low, &sk_low, &from_raw(&low, &seal_low)));
+        let (theirs, ours) = (seal.noise_budget(&seal_low, 2), try_invariant_noise_budget(&low, &sk_low, &from_raw(&low, &seal_low)).unwrap());
         eprintln!("after mod switch (1 prime): budget SEAL {theirs} / ours {ours}");
         assert!(theirs.abs_diff(ours) <= 1);
     }
@@ -383,30 +383,30 @@ mod live {
         let mut seal = Seal::n4096();
         let sk = sk_from_raw(&p, &seal.keygen());
         let mut rng = ChaCha20Rng::from_seed([0xB6; 32]);
-        let rk = keygen_relin(&mut rng, &p, &sk);
+        let rk = try_keygen_relin(&mut rng, &p, &sk).unwrap();
         let (x, y) = (plaintext(4096, 60), plaintext(4096, 61));
         let (px, py) = (seal.batch_encode(&x), seal.batch_encode(&y));
         let (cx, cy) = (from_raw(&p, &seal.encrypt(&px)), from_raw(&p, &seal.encrypt(&py)));
-        let prod = relinearize(&p, &hom_mul(&p, &cx, &cy), &rk);
+        let prod = try_relinearize(&p, &try_hom_mul(&p, &cx, &cy).unwrap(), &rk).unwrap();
         let dec = seal.decrypt(&to_raw(&p, &prod), 2);
         let got = seal.batch_decode(&dec);
         let want: Vec<u64> = x.iter().zip(&y).map(|(a, b)| a * b % T).collect();
         assert_eq!(got, want, "SEAL-batched slots × our HomMul → slot-wise product");
 
         // 배치 비교: 같은 slot 벡터의 두 encoding 은 같은 slot 집합의 다른 순서여야 한다 (둘 다 CRT 분해).
-        let ours = BatchEncoder::new(4096, T, find_primitive_2n_root(4096, T));
+        let ours = BatchEncoder::try_new(4096, T, find_primitive_2n_root(4096, T)).unwrap();
         let seal_poly = seal.batch_encode(&x);
-        let ours_slots_of_seal_poly = ours.decode(&seal_poly);
+        let ours_slots_of_seal_poly = ours.try_decode(&seal_poly).unwrap();
         let mut a = ours_slots_of_seal_poly.clone();
         let mut b = x.clone();
         a.sort_unstable();
         b.sort_unstable();
         assert_eq!(a, b, "SEAL and our batch encodings must be permutations of each other");
-        eprintln!("raw batch layout identical to SEAL: {}", ours.encode(&x) == seal_poly);
+        eprintln!("raw batch layout identical to SEAL: {}", ours.try_encode(&x).unwrap() == seal_poly);
         // SEAL 행렬 배치: 계수 단위로 같아야 한다 (양방향).
-        assert_eq!(ours.encode_matrix(&x), seal_poly, "encode_matrix must equal SEAL BatchEncoder::encode");
-        assert_eq!(ours.decode_matrix(&seal_poly), x);
-        assert_eq!(seal.batch_decode(&ours.encode_matrix(&y)), y);
+        assert_eq!(ours.try_encode_matrix(&x).unwrap(), seal_poly, "encode_matrix must equal SEAL BatchEncoder::encode");
+        assert_eq!(ours.try_decode_matrix(&seal_poly).unwrap(), x);
+        assert_eq!(seal.batch_decode(&ours.try_encode_matrix(&y).unwrap()), y);
     }
 
     /// 시나리오 6 — **n = 8192, SEAL `BFVDefault(8192)`** (data level ≈ 2^174 > 2^127). Q < 2^127 제한을 푼 뒤
@@ -444,23 +444,23 @@ mod live {
         assert_eq!(p.security_level(), Some(128));
         let sk = sk_from_raw(&p, &seal.keygen());
         let mut rng = ChaCha20Rng::from_seed([0xB7; 32]);
-        let rk = keygen_relin(&mut rng, &p, &sk);
+        let rk = try_keygen_relin(&mut rng, &p, &sk).unwrap();
 
         let (m1, m2) = (plaintext(n, 70), plaintext(n, 71));
         let raw1 = seal.encrypt(&m1);
         let c1 = from_raw(&p, &raw1);
-        assert_eq!(decrypt(&p, &sk, &c1), m1, "SEAL n={n} ct → our decrypt");
-        let (theirs, ours) = (seal.noise_budget(&raw1, 2), invariant_noise_budget(&p, &sk, &c1));
+        assert_eq!(try_decrypt(&p, &sk, &c1).unwrap(), m1, "SEAL n={n} ct → our decrypt");
+        let (theirs, ours) = (seal.noise_budget(&raw1, 2), try_invariant_noise_budget(&p, &sk, &c1).unwrap());
         eprintln!("n={n} fresh: budget SEAL {theirs} / ours {ours} (Q bits {})", p.basis().q_bits());
         assert!(theirs.abs_diff(ours) <= 1);
 
         // 우리 쪽에서 SEAL pk 없이 암호화하려면 우리 pk 가 필요 → 같은 sk 로 우리 keygen 대신 SEAL 암호문 사용.
         let c2 = from_raw(&p, &seal.encrypt(&m2));
-        let prod = relinearize(&p, &hom_mul(&p, &c1, &c2), &rk);
+        let prod = try_relinearize(&p, &try_hom_mul(&p, &c1, &c2).unwrap(), &rk).unwrap();
         let raw = to_raw(&p, &prod);
         let want = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
         assert_eq!(seal.decrypt(&raw, 2), want, "our n={n} HomMul + relin → SEAL decrypt");
-        assert_eq!(decrypt(&p, &sk, &prod), want);
+        assert_eq!(try_decrypt(&p, &sk, &prod).unwrap(), want);
         let seal_prod = seal.multiply(&raw1, &to_raw(&p, &c2), true);
         let (b_ours, b_seal) = (seal.noise_budget(&raw, 2), seal.noise_budget(&seal_prod, 2));
         eprintln!("n={n} after mul+relin: our {b_ours} / SEAL {b_seal}");
@@ -470,7 +470,7 @@ mod live {
         let (sk2, pk2) = keygen(&mut rng, &p);
         let mut seal2 = Seal::new(n, &primes);
         seal2.set_secret_key(&sk_to_raw(&sk2));
-        let ct = encrypt(&mut rng, &p, &pk2, &m1);
+        let ct = try_encrypt(&mut rng, &p, &pk2, &m1).unwrap();
         assert_eq!(seal2.decrypt(&to_raw(&p, &ct), 2), m1, "our n={n} encrypt → SEAL decrypt");
     }
 
@@ -484,20 +484,20 @@ mod live {
         let sk = sk_from_raw(&p, &seal.keygen());
         let mut rng = ChaCha20Rng::from_seed([0xB9; 32]);
         let steps = [1i64, 7, -2, 0];
-        let gk = keygen_galois(&mut rng, &p, &sk, &steps);
-        let enc = BatchEncoder::new(4096, T, find_primitive_2n_root(4096, T));
+        let gk = try_keygen_galois(&mut rng, &p, &sk, &steps).unwrap();
+        let enc = BatchEncoder::try_new(4096, T, find_primitive_2n_root(4096, T)).unwrap();
         let x = plaintext(4096, 90);
         let px = seal.batch_encode(&x);
         let raw = seal.encrypt(&px);
         let ct = from_raw(&p, &raw);
         let row = 2048usize;
         for step in steps {
-            let ours = if step == 0 { rotate_columns(&p, &ct, &gk) } else { rotate_rows(&p, &ct, step, &gk) };
+            let ours = if step == 0 { try_rotate_columns(&p, &ct, &gk).unwrap() } else { try_rotate_rows(&p, &ct, step, &gk).unwrap() };
             let ours_raw = to_raw(&p, &ours);
             let theirs_raw = seal.rotate(&raw, step as i32);
             let dec_ours = seal.decrypt(&ours_raw, 2);
             let got_ours = seal.batch_decode(&dec_ours);
-            let got_theirs = enc.decode_matrix(&decrypt(&p, &sk, &from_raw(&p, &theirs_raw)));
+            let got_theirs = enc.try_decode_matrix(&try_decrypt(&p, &sk, &from_raw(&p, &theirs_raw)).unwrap()).unwrap();
             let want: Vec<u64> = if step == 0 {
                 (0..4096).map(|i| x[(i + row) % 4096]).collect()
             } else {
@@ -525,7 +525,7 @@ mod live {
         let half = c1.len() / 2;
         assert_ne!(c1[half..], c2[half..]);
         for raw in [&c1, &c2] {
-            assert_eq!(decrypt(&p, &sk, &from_raw(&p, raw)), m);
+            assert_eq!(try_decrypt(&p, &sk, &from_raw(&p, raw)).unwrap(), m);
         }
         // 다른 context 는 다른 키.
         let mut other = Seal::n4096();
@@ -640,7 +640,7 @@ mod live {
         let mut rng = ChaCha20Rng::from_seed([0xB5; 32]);
         let (sk, pk) = keygen(&mut rng, &p);
         let m = plaintext(4096, 40);
-        let raw = to_raw(&p, &encrypt(&mut rng, &p, &pk, &m));
+        let raw = to_raw(&p, &try_encrypt(&mut rng, &p, &pk, &m).unwrap());
 
         let mut other = Seal::n4096();
         let _ = other.keygen();
@@ -670,16 +670,16 @@ mod live {
         assert_eq!((p.error_dist().max_abs(), p.security_level()), (44, Some(128)));
         let mut rng = ChaCha20Rng::from_seed([0xB8; 32]);
         let (sk, pk) = keygen(&mut rng, &p);
-        let rk = keygen_relin(&mut rng, &p, &sk);
+        let rk = try_keygen_relin(&mut rng, &p, &sk).unwrap();
         let mut seal = Seal::n4096();
         seal.set_secret_key(&sk_to_raw(&sk));
 
         // 우리 (Gaussian) 암호문 → SEAL 복호, budget 비교.
         let (m1, m2) = (plaintext(4096, 80), plaintext(4096, 81));
-        let (c1, c2) = (encrypt(&mut rng, &p, &pk, &m1), encrypt(&mut rng, &p, &pk, &m2));
+        let (c1, c2) = (try_encrypt(&mut rng, &p, &pk, &m1).unwrap(), try_encrypt(&mut rng, &p, &pk, &m2).unwrap());
         let raw1 = to_raw(&p, &c1);
         assert_eq!(seal.decrypt(&raw1, 2), m1, "our Gaussian-error ct → SEAL decrypt");
-        let (theirs, ours) = (seal.noise_budget(&raw1, 2), invariant_noise_budget(&p, &sk, &c1));
+        let (theirs, ours) = (seal.noise_budget(&raw1, 2), try_invariant_noise_budget(&p, &sk, &c1).unwrap());
         eprintln!("fresh budget of our Gaussian ct: SEAL says {theirs}, we say {ours}");
         assert!(theirs.abs_diff(ours) <= 1, "noise budget SEAL {theirs} vs ours {ours}");
         // (SEAL 자신의 fresh 암호문은 같은 평문에서 budget 이 ≈ 10 bit 더 크다 (49). 오차 분포와는 무관하다 —
@@ -689,19 +689,19 @@ mod live {
 
         // 우리 HomMul + relin (Gaussian relin key) → SEAL 복호.
         let prod = crate::common::negacyclic_mul_mod_t(&m1, &m2, T);
-        let ours2 = relinearize(&p, &hom_mul(&p, &c1, &c2), &rk);
+        let ours2 = try_relinearize(&p, &try_hom_mul(&p, &c1, &c2).unwrap(), &rk).unwrap();
         let raw2 = to_raw(&p, &ours2);
         assert_eq!(seal.decrypt(&raw2, 2), prod, "our HomMul + relin under Gaussian errors → SEAL decrypt");
         let seal2 = seal.multiply(&raw1, &to_raw(&p, &c2), true);
-        assert_eq!(decrypt(&p, &sk, &from_raw(&p, &seal2)), prod, "SEAL multiply + relin of our Gaussian cts → our decrypt");
+        assert_eq!(try_decrypt(&p, &sk, &from_raw(&p, &seal2)).unwrap(), prod, "SEAL multiply + relin of our Gaussian cts → our decrypt");
         let (b_ours, b_seal) = (seal.noise_budget(&raw2, 2), seal.noise_budget(&seal2, 2));
         eprintln!("after mul + relin: ours {b_ours} / SEAL {b_seal}");
         assert!(b_ours.abs_diff(b_seal) <= 2, "mul + relin budget ours {b_ours} vs SEAL {b_seal}");
 
         // SEAL (CBD) 암호문 → Gaussian params 로 복호 · 연산.
         let from_seal = from_raw(&p, &seal_fresh);
-        assert_eq!(decrypt(&p, &sk, &from_seal), m1, "SEAL ct → our decrypt under Gaussian params");
-        let mixed = relinearize(&p, &hom_mul(&p, &from_seal, &c2), &rk);
+        assert_eq!(try_decrypt(&p, &sk, &from_seal).unwrap(), m1, "SEAL ct → our decrypt under Gaussian params");
+        let mixed = try_relinearize(&p, &try_hom_mul(&p, &from_seal, &c2).unwrap(), &rk).unwrap();
         assert_eq!(seal.decrypt(&to_raw(&p, &mixed), 2), prod, "SEAL ct × our Gaussian ct → SEAL decrypt");
     }
 }

@@ -10,17 +10,27 @@ mod common;
 use bfv::error::Error;
 use bfv::rns_bfv::{
     ciphertext::RnsCiphertext,
-    decrypt::{decrypt, invariant_noise_budget, try_decrypt, try_invariant_noise_budget},
-    encrypt::{encrypt, try_encrypt},
+    decrypt::{try_decrypt, try_invariant_noise_budget},
+    encrypt::try_encrypt,
     galois::{
-        apply_galois, galois_elt_from_step, keygen_galois, rotate_rows, try_apply_galois, try_galois_elt_from_step,
-        try_keygen_galois, try_rotate_columns, try_rotate_rows, GaloisKeys,
+        try_apply_galois, try_galois_elt_from_step, try_keygen_galois, try_rotate_columns, try_rotate_rows, GaloisKeys,
     },
     keygen::{keygen, RnsPublicKey, RnsSecretKey},
-    mod_switch::{mod_switch, next_level_params, try_mod_switch},
-    ops::{hom_add, hom_mul, try_hom_add, try_hom_mul},
+    mod_switch::{try_mod_switch, try_next_level_params},
+    ops::{try_hom_add, try_hom_mul},
     params::RnsBfvParams,
-    relin::{keygen_relin, relinearize, try_keygen_relin, try_relinearize, KeySwitchKey, RnsRelinKey},
+    relin::{try_keygen_relin, try_relinearize, KeySwitchKey, RnsRelinKey},
+};
+// deprecated panic wrapper (결정 A3) — 이 파일은 "기존 이름은 같은 검증을 하고 panic 한다" 를 고정한다. import 만
+// 여기서 허용하고, 쓰는 테스트는 각자 `#[allow(deprecated)]` 를 단다 (그 밖의 호출은 경고 = 오류).
+#[allow(deprecated)]
+use bfv::rns_bfv::{
+    decrypt::{decrypt, invariant_noise_budget},
+    encrypt::encrypt,
+    galois::{apply_galois, rotate_rows},
+    mod_switch::mod_switch,
+    ops::{hom_add, hom_mul},
+    relin::relinearize,
 };
 use bfv::{BfvParams, SecretDist};
 use lattice_math::rns_poly::RnsPoly;
@@ -48,11 +58,11 @@ fn fixture() -> Fixture {
     let p = common::small_rns_params();
     let mut rng = ChaCha20Rng::from_seed([0xE3; 32]);
     let (sk, pk) = keygen(&mut rng, &p);
-    let rk = keygen_relin(&mut rng, &p, &sk);
-    let gk = keygen_galois(&mut rng, &p, &sk, &[1, 0]);
+    let rk = try_keygen_relin(&mut rng, &p, &sk).unwrap();
+    let gk = try_keygen_galois(&mut rng, &p, &sk, &[1, 0]).unwrap();
     let m: Vec<u64> = (0..N as u64).map(|i| (i * 5 + 3) % T).collect();
-    let ct = encrypt(&mut rng, &p, &pk, &m);
-    let ct3 = hom_mul(&p, &ct, &ct);
+    let ct = try_encrypt(&mut rng, &p, &pk, &m).unwrap();
+    let ct3 = try_hom_mul(&p, &ct, &ct).unwrap();
     Fixture { p, sk, pk, rk, gk, m, ct, ct3, rng }
 }
 
@@ -63,9 +73,11 @@ fn panics<R>(f: impl FnOnce() -> R) -> bool {
 /// 2 성분 암호문을 받는 모든 `try_*` 가 `want` 를 돌려주고, 대응하는 panic API 는 panic 한다.
 ///
 /// 성분 수 오류는 연산이 받는 범위를 담는다: 일반 연산 `2..=3`, 정확히 2 성분을 받는 연산 (HomMul, 회전) `2..=2`.
+// deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+#[allow(deprecated)]
 fn all_two_component_ops_reject(f: &Fixture, bad: &RnsCiphertext, want: &Error, what: &str) {
-    let (p, low) = (&f.p, next_level_params(&f.p));
-    let g = galois_elt_from_step(N, 1);
+    let (p, low) = (&f.p, try_next_level_params(&f.p).unwrap());
+    let g = try_galois_elt_from_step(N, 1).unwrap();
     let exact = match want {
         Error::ComponentCount { got, .. } => Error::ComponentCount { got: *got, min: 2, max: 2 },
         other => other.clone(),
@@ -89,10 +101,12 @@ fn all_two_component_ops_reject(f: &Fixture, bad: &RnsCiphertext, want: &Error, 
     assert!(panics(|| mod_switch(p, &low, bad)), "{what}: mod_switch must panic");
 }
 
+// deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+#[allow(deprecated)]
 #[test]
 fn valid_inputs_pass_and_try_variants_match_the_panicking_api() {
     let mut f = fixture();
-    let (p, low) = (f.p.clone(), next_level_params(&f.p));
+    let (p, low) = (f.p.clone(), try_next_level_params(&f.p).unwrap());
     for ct in [&f.ct, &f.ct3] {
         assert_eq!(ct.validate(&p), Ok(()));
     }
@@ -112,13 +126,15 @@ fn valid_inputs_pass_and_try_variants_match_the_panicking_api() {
     let switched = try_mod_switch(&p, &low, &relin).unwrap();
     assert_eq!(switched, mod_switch(&p, &low, &relin));
     // 연산 결과는 다시 검증을 통과한다 (닫힘).
-    for (params, ct) in [(&p, &relin), (&low, &switched), (&p, &hom_add(&p, &f.ct, &f.ct3))] {
+    for (params, ct) in [(&p, &relin), (&low, &switched), (&p, &try_hom_add(&p, &f.ct, &f.ct3).unwrap())] {
         assert_eq!(ct.validate(params), Ok(()));
     }
     let fresh = try_encrypt(&mut f.rng, &p, &f.pk, &f.m).unwrap();
     assert_eq!(decrypt(&p, &f.sk, &fresh), f.m);
 }
 
+// deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+#[allow(deprecated)]
 #[test]
 fn component_count_is_checked() {
     let f = fixture();
@@ -144,6 +160,8 @@ fn component_count_is_checked() {
     assert!(try_decrypt(&f.p, &f.sk, &f.ct3).is_ok());
 }
 
+// deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+#[allow(deprecated)]
 #[test]
 fn ragged_rows_and_wrong_prime_counts_are_rejected() {
     let f = fixture();
@@ -211,6 +229,8 @@ fn residues_at_or_above_the_modulus_are_rejected_not_propagated() {
     assert_eq!(try_decrypt(&f.p, &f.sk, &three), Err(want));
 }
 
+// deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+#[allow(deprecated)]
 #[test]
 fn plaintexts_and_public_keys_are_checked_on_encrypt() {
     let mut f = fixture();
@@ -256,11 +276,13 @@ fn plaintexts_and_public_keys_are_checked_on_encrypt() {
     assert!(panics(|| encrypt(&mut f.rng, &p, &pk, &f.m)));
 }
 
+// deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+#[allow(deprecated)]
 #[test]
 fn secret_keys_and_levels_must_match_the_parameters() {
     let mut f = fixture();
     let p = f.p.clone();
-    let low = next_level_params(&p);
+    let low = try_next_level_params(&p).unwrap();
     let sk_low = f.sk.at_level(&low).unwrap();
     // 다른 level 의 sk — 이전엔 RnsPoly assert.
     let want = Error::Level { what: "secret key", expected: 3, got: 2 };
@@ -270,9 +292,9 @@ fn secret_keys_and_levels_must_match_the_parameters() {
     assert_eq!(try_keygen_galois(&mut f.rng, &p, &sk_low, &[1]).err(), Some(want));
     assert!(panics(|| decrypt(&p, &sk_low, &f.ct)));
     let want = Error::Level { what: "secret key", expected: 2, got: 3 };
-    assert_eq!(try_decrypt(&low, &f.sk, &mod_switch(&p, &low, &f.ct)), Err(want));
+    assert_eq!(try_decrypt(&low, &f.sk, &try_mod_switch(&p, &low, &f.ct).unwrap()), Err(want));
     // 다른 level 의 암호문.
-    let ct_low = mod_switch(&p, &low, &f.ct);
+    let ct_low = try_mod_switch(&p, &low, &f.ct).unwrap();
     assert_eq!(
         try_hom_add(&p, &f.ct, &ct_low),
         Err(Error::Level { what: "ciphertext component", expected: 3, got: 2 })
@@ -280,58 +302,60 @@ fn secret_keys_and_levels_must_match_the_parameters() {
     assert_eq!(try_decrypt(&low, &sk_low, &ct_low), Ok(f.m.clone()));
 
     // mod switch 의 params 쌍.
-    let lowest = next_level_params(&low);
+    let lowest = try_next_level_params(&low).unwrap();
     let mismatch = |r: Result<RnsCiphertext, Error>| matches!(r, Err(Error::ParamsMismatch(_)));
     assert!(mismatch(try_mod_switch(&p, &lowest, &f.ct)), "two levels at once");
     assert!(mismatch(try_mod_switch(&p, &p, &f.ct)), "same level");
     assert!(mismatch(try_mod_switch(&low, &p, &ct_low)), "upwards");
-    let other = RnsBfvParams::new_auto_psi(N, vec![12289, 786433], T, SecretDist::UniformTernary, 1);
+    let other = RnsBfvParams::try_new_auto_psi(N, vec![12289, 786433], T, SecretDist::UniformTernary, 1).unwrap();
     assert!(mismatch(try_mod_switch(&p, &other, &f.ct)), "different primes");
-    let other_n = RnsBfvParams::new_auto_psi(N / 2, PRIMES[..2].to_vec(), T, SecretDist::UniformTernary, 1);
+    let other_n = RnsBfvParams::try_new_auto_psi(N / 2, PRIMES[..2].to_vec(), T, SecretDist::UniformTernary, 1).unwrap();
     assert!(mismatch(try_mod_switch(&p, &other_n, &f.ct)), "different N");
     assert!(panics(|| mod_switch(&p, &lowest, &f.ct)));
 }
 
+// deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+#[allow(deprecated)]
 #[test]
 fn key_switching_keys_must_match_the_parameters() {
     let mut f = fixture();
     let p = f.p.clone();
-    let low = next_level_params(&p);
+    let low = try_next_level_params(&p).unwrap();
     let sk_low = f.sk.at_level(&low).unwrap();
     // 하위 level 에서 만든 키를 상위 level 에 쓰면 거부.
-    let rk_low = keygen_relin(&mut f.rng, &low, &sk_low);
+    let rk_low = try_keygen_relin(&mut f.rng, &low, &sk_low).unwrap();
     let want = Error::KeyMismatch("ciphertext level above the key-switching key level");
     assert_eq!(try_relinearize(&p, &f.ct3, &rk_low), Err(want.clone()));
     assert_eq!(rk_low.validate(&p), Err(want));
     // 다른 special prime.
-    let other_p = RnsBfvParams::new_with_special_prime(N, PRIMES.to_vec(), 786433, T, SecretDist::UniformTernary, 1);
+    let other_p = RnsBfvParams::try_with_special_prime(N, PRIMES.to_vec(), 786433, T, SecretDist::UniformTernary, 1).unwrap();
     let want = Error::KeyMismatch("key was made for a different special prime");
     assert_eq!(try_relinearize(&other_p, &f.ct3, &f.rk), Err(want.clone()));
     assert_eq!(try_rotate_columns(&other_p, &f.ct, &f.gk), Err(want));
     assert!(panics(|| relinearize(&other_p, &f.ct3, &f.rk)));
     // 다른 basis (같은 소수 수).
-    let other_q = RnsBfvParams::new_with_special_prime(
+    let other_q = RnsBfvParams::try_with_special_prime(
         N,
         vec![12289, 40961, 786433],
         p.special_prime(),
         T,
         SecretDist::UniformTernary,
         1,
-    );
+    ).unwrap();
     let ct3_other = RnsCiphertext { components: vec![RnsPoly::zero(N, 3); 3] };
     assert_eq!(
         try_relinearize(&other_q, &ct3_other, &f.rk),
         Err(Error::KeyMismatch("key was made for a different basis"))
     );
     // 다른 N.
-    let other_n = RnsBfvParams::new_with_special_prime(
+    let other_n = RnsBfvParams::try_with_special_prime(
         N / 2,
         PRIMES.to_vec(),
         p.special_prime(),
         T,
         SecretDist::UniformTernary,
         1,
-    );
+    ).unwrap();
     let ct3_small = RnsCiphertext { components: vec![RnsPoly::zero(N / 2, 3); 3] };
     assert_eq!(
         try_relinearize(&other_n, &ct3_small, &f.rk),
@@ -347,7 +371,7 @@ fn key_switching_keys_from_untrusted_parts_are_validated() {
     // 정상 성분 → 같은 키 (같은 relin 결과).
     let rebuilt = KeySwitchKey::try_from_parts(p, parts.clone()).expect("round trip");
     assert_eq!((rebuilt.special_prime(), rebuilt.level_primes()), (p.special_prime(), &PRIMES[..]));
-    assert_eq!(relinearize(p, &f.ct3, &rebuilt), relinearize(p, &f.ct3, &f.rk));
+    assert_eq!(try_relinearize(p, &f.ct3, &rebuilt).unwrap(), try_relinearize(p, &f.ct3, &f.rk).unwrap());
 
     type Parts = Vec<(RnsPoly, RnsPoly)>;
     let bad = |edit: &dyn Fn(&mut Parts)| {
@@ -380,11 +404,13 @@ fn key_switching_keys_from_untrusted_parts_are_validated() {
     assert!(format!("{:?}", f.gk).len() < 400);
 }
 
+// deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+#[allow(deprecated)]
 #[test]
 fn galois_inputs_are_validated() {
     let mut f = fixture();
     let p = f.p.clone();
-    let g5 = galois_elt_from_step(N, 5);
+    let g5 = try_galois_elt_from_step(N, 5).unwrap();
     assert_eq!(try_apply_galois(&p, &f.ct, g5, &f.gk), Err(Error::MissingGaloisKey(g5)));
     assert_eq!(try_rotate_rows(&p, &f.ct, 5, &f.gk), Err(Error::MissingGaloisKey(g5)));
     assert!(panics(|| rotate_rows(&p, &f.ct, 5, &f.gk)));
@@ -409,14 +435,14 @@ fn galois_inputs_are_validated() {
     // 외부 성분으로 만들기.
     let k3 = f.gk.get(3).unwrap().clone();
     let ok = GaloisKeys::try_from_parts(&p, vec![(3, k3.clone())]).expect("valid");
-    assert_eq!(rotate_rows(&p, &f.ct, 1, &ok), rotate_rows(&p, &f.ct, 1, &f.gk));
+    assert_eq!(try_rotate_rows(&p, &f.ct, 1, &ok).unwrap(), try_rotate_rows(&p, &f.ct, 1, &f.gk).unwrap());
     let err = |parts| GaloisKeys::try_from_parts(&p, parts).err();
     assert_eq!(err(vec![(3, k3.clone()), (3, k3.clone())]), Some(Error::InvalidGaloisElement(3)), "duplicate");
     assert_eq!(err(vec![(4, k3.clone())]), Some(Error::InvalidGaloisElement(4)), "even");
     assert_eq!(err(vec![(2 * N as u64 + 1, k3.clone())]), Some(Error::InvalidGaloisElement(2 * N as u64 + 1)));
-    let low = next_level_params(&p);
+    let low = try_next_level_params(&p).unwrap();
     let sk_low = f.sk.at_level(&low).unwrap();
-    let low_key = keygen_galois(&mut f.rng, &low, &sk_low, &[1]).get(3).unwrap().clone();
+    let low_key = try_keygen_galois(&mut f.rng, &low, &sk_low, &[1]).unwrap().get(3).unwrap().clone();
     assert!(matches!(err(vec![(3, low_key)]), Some(Error::KeyMismatch(_))), "key from a lower level");
 }
 
@@ -424,25 +450,34 @@ fn galois_inputs_are_validated() {
 
 mod single {
     use super::panics;
-    use bfv::decrypt::{decrypt, invariant_noise_budget, try_decrypt, try_invariant_noise_budget};
-    use bfv::encrypt::{encrypt, try_encrypt};
+    use bfv::decrypt::{try_decrypt, try_invariant_noise_budget};
+    use bfv::encrypt::try_encrypt;
     use bfv::error::Error;
-    use bfv::ops::{hom_add, hom_mul, try_hom_add, try_hom_mul};
-    use bfv::relin::{keygen_relin, relinearize, try_keygen_relin, try_relinearize, RelinKey};
+    use bfv::ops::{try_hom_add, try_hom_mul};
+    use bfv::relin::{try_keygen_relin, try_relinearize, RelinKey};
+    // deprecated panic wrapper — 위 (RNS) 와 같은 이유.
+    #[allow(deprecated)]
+    use bfv::{
+        decrypt::{decrypt, invariant_noise_budget},
+        ops::{hom_add, hom_mul},
+        relin::{keygen_relin, relinearize},
+    };
     use bfv::{keygen, BfvParams, Ciphertext};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
+    // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+    #[allow(deprecated)]
     #[test]
     fn malformed_ciphertexts_are_rejected() {
         let p = BfvParams::toy_n1024_q50();
         let (n, q) = (1024usize, lattice_math::primes::N1024_Q50);
         let mut rng = ChaCha20Rng::from_seed([0xE4; 32]);
         let (sk, pk) = keygen(&mut rng, &p);
-        let rk = keygen_relin(&mut rng, &p, &sk, 16);
+        let rk = try_keygen_relin(&mut rng, &p, &sk, 16).unwrap();
         let m: Vec<u64> = (0..n as u64).map(|i| i & 1).collect();
-        let ct = encrypt(&mut rng, &p, &pk, &m);
-        let ct3 = hom_mul(&p, &ct, &ct);
+        let ct = try_encrypt(&mut rng, &p, &pk, &m).unwrap();
+        let ct3 = try_hom_mul(&p, &ct, &ct).unwrap();
         assert_eq!((ct.validate(&p), ct3.validate(&p), pk.validate(&p), rk.validate(&p)), (Ok(()), Ok(()), Ok(()), Ok(())));
         assert_eq!(try_decrypt(&p, &sk, &ct), Ok(m.clone()));
         assert_eq!(try_invariant_noise_budget(&p, &sk, &ct), Ok(invariant_noise_budget(&p, &sk, &ct)));
@@ -512,20 +547,22 @@ mod single {
     /// 이전엔 `RelinKey { keys, base_bits, k }` 가 전부 `pub` 이라 `relinearize` 가 그대로 믿었다:
     /// `base_bits = 64` → `1u64 << 64` overflow, `k > keys.len()` → index panic, `k·base_bits < bits(q)` →
     /// 상위 digit 이 빠진 채 조용히 틀린 relin.
+    // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+    #[allow(deprecated)]
     #[test]
     fn relin_keys_from_untrusted_parts_are_validated() {
         let p = BfvParams::toy_n1024_q50();
         let n = 1024usize;
         let mut rng = ChaCha20Rng::from_seed([0xE5; 32]);
         let (sk, pk) = keygen(&mut rng, &p);
-        let rk = keygen_relin(&mut rng, &p, &sk, 16);
+        let rk = try_keygen_relin(&mut rng, &p, &sk, 16).unwrap();
         assert_eq!((rk.base_bits(), rk.k(), rk.keys().len()), (16, 4, 4)); // ⌈50 / 16⌉
-        let ct = encrypt(&mut rng, &p, &pk, &vec![1u64; n]);
-        let ct3 = hom_mul(&p, &ct, &ct);
+        let ct = try_encrypt(&mut rng, &p, &pk, &vec![1u64; n]).unwrap();
+        let ct3 = try_hom_mul(&p, &ct, &ct).unwrap();
 
         let parts = rk.keys().to_vec();
         let rebuilt = RelinKey::try_from_parts(&p, 16, parts.clone()).expect("round trip");
-        assert_eq!(relinearize(&p, &ct3, &rebuilt).components_ntt, relinearize(&p, &ct3, &rk).components_ntt);
+        assert_eq!(try_relinearize(&p, &ct3, &rebuilt).unwrap().components_ntt, try_relinearize(&p, &ct3, &rk).unwrap().components_ntt);
 
         let base_err = Some(Error::KeyMismatch("relin base_bits must be in 1..=32"));
         for base in [0u32, 33, 64, u32::MAX] {
@@ -552,7 +589,7 @@ mod single {
         // 다른 params 의 키 (n = 4) 를 그대로 쓰면 거부.
         let small = BfvParams::toy_n4();
         let (sk4, _) = keygen(&mut rng, &small);
-        let rk4 = keygen_relin(&mut rng, &small, &sk4, 4);
+        let rk4 = try_keygen_relin(&mut rng, &small, &sk4, 4).unwrap();
         assert!(try_relinearize(&p, &ct3, &rk4).is_err());
         assert!(panics(|| relinearize(&p, &ct3, &rk4)));
 
