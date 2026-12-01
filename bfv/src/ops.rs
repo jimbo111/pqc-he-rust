@@ -17,6 +17,7 @@ extern crate alloc;
 /// Homomorphic addition. Same-dim → same-dim. Operands can have differing dims (pad shorter).
 ///
 /// 입력이 [`Ciphertext::validate`] 를 통과하지 못하면 panic — `Result` 판은 [`try_hom_add`].
+#[deprecated(since = "0.2.0", note = "use try_hom_add: returns bfv::Error instead of panicking on invalid input")]
 pub fn hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
     try_hom_add(params, a, b).unwrap_or_else(|e| panic!("bfv::hom_add: {e}"))
 }
@@ -34,6 +35,7 @@ pub fn try_hom_add(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Result
 /// Decrypt 는 이미 3-component 지원 (loop 1..dim).
 ///
 /// 입력이 2 성분이 아니거나 [`Ciphertext::validate`] 를 통과하지 못하면 panic — `Result` 판은 [`try_hom_mul`].
+#[deprecated(since = "0.2.0", note = "use try_hom_mul: returns bfv::Error instead of panicking on invalid input")]
 pub fn hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Ciphertext {
     try_hom_mul(params, a, b).unwrap_or_else(|e| panic!("bfv::hom_mul: {e}"))
 }
@@ -47,8 +49,8 @@ pub fn try_hom_mul(params: &BfvParams, a: &Ciphertext, b: &Ciphertext) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decrypt::decrypt;
-    use crate::encrypt::encrypt;
+    use crate::decrypt::try_decrypt;
+    use crate::encrypt::try_encrypt;
     use crate::keygen::keygen;
     use lattice_math::ntt::{ntt_forward, ntt_inverse};
     use rand_chacha::rand_core::SeedableRng;
@@ -153,11 +155,11 @@ mod tests {
 
         let m1 = vec![1u64, 2, 3, 4];
         let m2 = vec![0u64, 5, 1, 2];
-        let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-        let ct_sum = hom_add(&params, &ct1, &ct2);
+        let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+        let ct_sum = try_hom_add(&params, &ct1, &ct2).unwrap();
 
-        let dec = decrypt(&params, &sk, &ct_sum);
+        let dec = try_decrypt(&params, &sk, &ct_sum).unwrap();
         // (1+0, 2+5, 3+1, 4+2) mod t=8 = (1, 7, 4, 6)
         assert_eq!(dec, vec![1, 7, 4, 6]);
     }
@@ -170,11 +172,11 @@ mod tests {
 
         let m1 = vec![7u64, 7, 7, 7];
         let m2 = vec![5u64, 5, 5, 5];
-        let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-        let ct_sum = hom_add(&params, &ct1, &ct2);
+        let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+        let ct_sum = try_hom_add(&params, &ct1, &ct2).unwrap();
 
-        let dec = decrypt(&params, &sk, &ct_sum);
+        let dec = try_decrypt(&params, &sk, &ct_sum).unwrap();
         // 7+5=12 mod 8 = 4
         assert_eq!(dec, vec![4, 4, 4, 4]);
     }
@@ -187,11 +189,11 @@ mod tests {
 
         let m1 = vec![0u64; 4];
         let m2 = vec![3, 1, 4, 1];
-        let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-        let ct_prod = hom_mul(&params, &ct1, &ct2);
+        let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+        let ct_prod = try_hom_mul(&params, &ct1, &ct2).unwrap();
 
-        let dec = decrypt(&params, &sk, &ct_prod);
+        let dec = try_decrypt(&params, &sk, &ct_prod).unwrap();
         assert_eq!(dec, vec![0, 0, 0, 0]);
     }
 
@@ -204,11 +206,11 @@ mod tests {
         // m1 = 2 (constant), m2 = 3 (constant) → 6.
         let m1 = vec![2u64, 0, 0, 0];
         let m2 = vec![3u64, 0, 0, 0];
-        let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-        let ct_prod = hom_mul(&params, &ct1, &ct2);
+        let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+        let ct_prod = try_hom_mul(&params, &ct1, &ct2).unwrap();
 
-        let dec = decrypt(&params, &sk, &ct_prod);
+        let dec = try_decrypt(&params, &sk, &ct_prod).unwrap();
         assert_eq!(dec, vec![6, 0, 0, 0]);
     }
 
@@ -222,11 +224,11 @@ mod tests {
         // (1+X)(1-X) = 1 - X² mod (X^4+1) = (1, 0, -1, 0) = (1, 0, 7, 0) mod 8.
         let m1 = vec![1u64, 1, 0, 0];
         let m2 = vec![1u64, 7, 0, 0]; // 7 ≡ -1 mod 8
-        let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-        let ct_prod = hom_mul(&params, &ct1, &ct2);
+        let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+        let ct_prod = try_hom_mul(&params, &ct1, &ct2).unwrap();
 
-        let dec = decrypt(&params, &sk, &ct_prod);
+        let dec = try_decrypt(&params, &sk, &ct_prod).unwrap();
         assert_eq!(dec, vec![1, 0, 7, 0]);
     }
 
@@ -239,11 +241,11 @@ mod tests {
         // X · X³ = X^4 = -1 in R_q. plaintext mod 8: 7.
         let m1 = vec![0u64, 1, 0, 0];
         let m2 = vec![0u64, 0, 0, 1];
-        let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-        let ct_prod = hom_mul(&params, &ct1, &ct2);
+        let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+        let ct_prod = try_hom_mul(&params, &ct1, &ct2).unwrap();
 
-        let dec = decrypt(&params, &sk, &ct_prod);
+        let dec = try_decrypt(&params, &sk, &ct_prod).unwrap();
         assert_eq!(dec, vec![7, 0, 0, 0]);
     }
 
@@ -272,10 +274,10 @@ mod tests {
             // expected = schoolbook negacyclic mul in mod t
             let expected = Poly::from_coeffs(m1.clone())
                 .mul_schoolbook(&Poly::from_coeffs(m2.clone()), &plain_mod);
-            let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-            let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-            let ct_prod = hom_mul(&params, &ct1, &ct2);
-            let dec = decrypt(&params, &sk, &ct_prod);
+            let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+            let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+            let ct_prod = try_hom_mul(&params, &ct1, &ct2).unwrap();
+            let dec = try_decrypt(&params, &sk, &ct_prod).unwrap();
             assert_eq!(
                 dec, expected.coeffs,
                 "HomMul mismatch: m1={:?}, m2={:?}, expected={:?}, got={:?}",
@@ -293,10 +295,10 @@ mod tests {
             for trial in 0..3u64 {
                 let m1: Vec<u64> = (0..p.n() as u64).map(|i| (i * 5 + trial) % p.t()).collect();
                 let m2: Vec<u64> = (0..p.n() as u64).map(|i| (i + 2 * trial) % p.t()).collect();
-                let c1 = encrypt(&mut rng, &p, &pk, &m1);
-                let c2 = encrypt(&mut rng, &p, &pk, &m2);
+                let c1 = try_encrypt(&mut rng, &p, &pk, &m1).unwrap();
+                let c2 = try_encrypt(&mut rng, &p, &pk, &m2).unwrap();
                 assert_eq!(
-                    hom_mul(&p, &c1, &c2).components_ntt,
+                    try_hom_mul(&p, &c1, &c2).unwrap().components_ntt,
                     hom_mul_lifted_reference(&p, &c1, &c2).components_ntt,
                     "n={} trial={trial}",
                     p.n()

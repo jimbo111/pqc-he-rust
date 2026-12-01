@@ -119,6 +119,7 @@ impl RnsBfvParams {
     }
 
     /// [`Self::try_with_special_prime`] 가 `Err` 면 panic.
+    #[deprecated(since = "0.2.0", note = "use try_with_special_prime: returns bfv::ParamError instead of panicking on invalid input")]
     pub fn new_with_special_prime(
         n: usize,
         data_primes: Vec<u64>,
@@ -150,12 +151,14 @@ impl RnsBfvParams {
     }
 
     /// [`Self::try_from_coeff_modulus`] 가 `Err` 면 panic.
+    #[deprecated(since = "0.2.0", note = "use try_from_coeff_modulus: returns bfv::ParamError instead of panicking on invalid input")]
     pub fn from_coeff_modulus(n: usize, coeff_modulus: Vec<u64>, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
         Self::try_from_coeff_modulus(n, coeff_modulus, t, secret_dist, eta)
             .unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
     }
 
     /// Build params from RNS primes + their primitive 2n-th roots — [`Self::try_new`] 가 `Err` 면 panic.
+    #[deprecated(since = "0.2.0", note = "use try_new: returns bfv::ParamError instead of panicking on invalid input")]
     pub fn new(n: usize, primes: Vec<u64>, psis: Vec<u64>, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
         Self::try_new(n, primes, psis, t, secret_dist, eta).unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
     }
@@ -235,6 +238,7 @@ impl RnsBfvParams {
     }
 
     /// Auto-search primitive 2n-th roots per prime — [`Self::try_new_auto_psi`] 가 `Err` 면 panic.
+    #[deprecated(since = "0.2.0", note = "use try_new_auto_psi: returns bfv::ParamError instead of panicking on invalid input")]
     pub fn new_auto_psi(n: usize, primes: Vec<u64>, t: u64, secret_dist: SecretDist, eta: usize) -> Self {
         Self::try_new_auto_psi(n, primes, t, secret_dist, eta).unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
     }
@@ -371,7 +375,7 @@ mod tests {
         let u = crate::SecretDist::UniformTernary;
         let q = lattice_math::primes::N1024_Q50;
         let view = RnsBfvParams::try_single_prime(1024, q, None, 257, u, 21).unwrap();
-        let full = RnsBfvParams::new_auto_psi(1024, vec![q], 257, u, 21);
+        let full = RnsBfvParams::try_new_auto_psi(1024, vec![q], 257, u, 21).unwrap();
         assert!(view.key_switch.is_none() && full.key_switch.is_some());
         assert_eq!((view.k(), view.primes(), view.psis(), view.delta_rns()), (1, full.primes(), full.psis(), full.delta_rns()));
         assert_eq!(view.hps().aux_primes(), full.hps().aux_primes());
@@ -390,7 +394,7 @@ mod tests {
     /// HPS 보조 소수 목록이 달라지는 경우 포함.
     #[test]
     fn lower_level_shares_tables_and_matches_a_fresh_build() {
-        use crate::rns_bfv::{encrypt::encrypt, keygen, mod_switch::next_level_params, ops::hom_mul};
+        use crate::rns_bfv::{encrypt::try_encrypt, keygen, mod_switch::try_next_level_params, ops::try_hom_mul};
         use rand_chacha::rand_core::SeedableRng;
         let u = crate::SecretDist::UniformTernary;
         let n = 64;
@@ -398,12 +402,12 @@ mod tests {
         let small: Vec<u64> = lattice_math::primes::ntt_primes_below(40, n).take(4).collect();
         // (b): 마지막 data prime 이 61-bit 최상위 소수 → 하위 level 에서는 그 소수가 HPS 보조 basis 로 들어간다.
         for primes in [small.clone(), vec![small[0], small[1], top61[1], top61[0]]] {
-            let top = RnsBfvParams::new_auto_psi(n, primes.clone(), 257, u, 21);
+            let top = RnsBfvParams::try_new_auto_psi(n, primes.clone(), 257, u, 21).unwrap();
             let mut level = top.clone();
             while level.k() > 1 {
-                let low = next_level_params(&level);
+                let low = try_next_level_params(&level).unwrap();
                 let k = low.k();
-                let fresh = RnsBfvParams::new_with_special_prime(n, primes[..k].to_vec(), top.special_prime(), 257, u, 21);
+                let fresh = RnsBfvParams::try_with_special_prime(n, primes[..k].to_vec(), top.special_prime(), 257, u, 21).unwrap();
                 assert!(Arc::ptr_eq(&low.ntt_all, &top.ntt_all), "data-prime tables are shared");
                 assert!(Arc::ptr_eq(&low.key_switch().ntt, &top.key_switch().ntt));
                 assert_eq!(low.ntt_tables().len(), k);
@@ -414,8 +418,8 @@ mod tests {
                 let run = |p: &RnsBfvParams| {
                     let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x61; 32]);
                     let (_, pk) = keygen(&mut rng, p);
-                    let ct = encrypt(&mut rng, p, &pk, &vec![3u64; n]);
-                    hom_mul(p, &ct, &ct)
+                    let ct = try_encrypt(&mut rng, p, &pk, &vec![3u64; n]).unwrap();
+                    try_hom_mul(p, &ct, &ct).unwrap()
                 };
                 assert_eq!(run(&low), run(&fresh), "k = {k}");
                 level = low;
@@ -423,6 +427,8 @@ mod tests {
         }
     }
 
+    // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+    #[allow(deprecated)]
     #[test]
     #[should_panic(expected = "must be ≥ 2")]
     fn rejects_t_not_smaller_than_q() {
@@ -472,11 +478,11 @@ mod tests {
         use rand_chacha::rand_core::SeedableRng;
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x62; 32]);
         let (sk, pk) = crate::rns_bfv::keygen(&mut rng, &p);
-        let rk = crate::rns_bfv::relin::keygen_relin(&mut rng, &p, &sk);
-        let ct = crate::rns_bfv::encrypt::encrypt(&mut rng, &p, &pk, &[2, 1]);
-        let sq = crate::rns_bfv::relin::relinearize(&p, &crate::rns_bfv::ops::hom_mul(&p, &ct, &ct), &rk);
+        let rk = crate::rns_bfv::relin::try_keygen_relin(&mut rng, &p, &sk).unwrap();
+        let ct = crate::rns_bfv::encrypt::try_encrypt(&mut rng, &p, &pk, &[2, 1]).unwrap();
+        let sq = crate::rns_bfv::relin::try_relinearize(&p, &crate::rns_bfv::ops::try_hom_mul(&p, &ct, &ct).unwrap(), &rk).unwrap();
         // (2 + X)² = 4 + 4X + X² ≡ 1 + X − 1 = X (mod X² + 1, 3)
-        assert_eq!(crate::rns_bfv::decrypt::decrypt(&p, &sk, &sq), vec![0, 1]);
+        assert_eq!(crate::rns_bfv::decrypt::try_decrypt(&p, &sk, &sq).unwrap(), vec![0, 1]);
         // 65 개는 여전히 개수 자체로 거부.
         let mut too_many = primes.clone();
         too_many.push(5);
@@ -555,8 +561,8 @@ mod tests {
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x7A; 32]);
         let (sk, pk) = crate::rns_bfv::keygen(&mut rng, &big);
         let m: Vec<u64> = (0..8u64).map(|i| t - 1 - i).collect();
-        let ct = crate::rns_bfv::encrypt::encrypt(&mut rng, &big, &pk, &m);
-        assert_eq!(crate::rns_bfv::decrypt::decrypt(&big, &sk, &ct), m);
+        let ct = crate::rns_bfv::encrypt::try_encrypt(&mut rng, &big, &pk, &m).unwrap();
+        assert_eq!(crate::rns_bfv::decrypt::try_decrypt(&big, &sk, &ct).unwrap(), m);
 
         // (2) 경계가 정확히 `2·(t·B + (t − 1)²) < Q`: n = 4, η = 1 → B = 9, t = 8 → 242. 241 은 거부, 257 은 통과.
         assert_eq!(fresh_noise_bound(4, 1), 9);
@@ -569,11 +575,13 @@ mod tests {
         let (sk, pk) = crate::keygen(&mut rng, &edge);
         for trial in 0..500u64 {
             let m: Vec<u64> = (0..4).map(|i| if trial % 2 == 0 { 7 } else { (trial * 5 + i) % 8 }).collect();
-            let ct = crate::encrypt::encrypt(&mut rng, &edge, &pk, &m);
-            assert_eq!(crate::decrypt::decrypt(&edge, &sk, &ct), m, "trial {trial}");
+            let ct = crate::encrypt::try_encrypt(&mut rng, &edge, &pk, &m).unwrap();
+            assert_eq!(crate::decrypt::try_decrypt(&edge, &sk, &ct).unwrap(), m, "trial {trial}");
         }
     }
 
+    // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+    #[allow(deprecated)]
     #[test]
     #[should_panic(expected = "too large for smallest prime")]
     fn rejects_eta_too_large_for_smallest_prime() {
@@ -583,7 +591,7 @@ mod tests {
     #[test]
     fn build_two_prime_basis() {
         // n=4, primes both ≡ 1 mod 8. 17 and 41 both qualify (17-1=16=2^4, 41-1=40=8*5).
-        let params = RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1);
+        let params = RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1).unwrap();
         assert_eq!(params.n, 4);
         assert_eq!(params.k(), 2);
         assert_eq!(params.basis.q_total(), Some(17 * 41));
@@ -595,7 +603,7 @@ mod tests {
     fn build_three_prime_basis_for_n4096() {
         // n=4 with 3 small primes for testing RNS structure.
         let primes = vec![17u64, 41, 73]; // all ≡ 1 mod 8
-        let params = RnsBfvParams::new_auto_psi(4, primes, 8, crate::SecretDist::UniformTernary, 1);
+        let params = RnsBfvParams::try_new_auto_psi(4, primes, 8, crate::SecretDist::UniformTernary, 1).unwrap();
         assert_eq!(params.k(), 3);
     }
 }

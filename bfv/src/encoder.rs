@@ -3,9 +3,9 @@
 //! Requires `t` prime, `t ≡ 1 (mod 2N)`. Then `R_t = Z_t[X]/(X^N + 1) ≅ Z_t^N` (CRT).
 //!
 //! 두 가지 slot 배치:
-//! - [`BatchEncoder::encode`] / [`BatchEncoder::decode`]: raw — `encode(slots) = INTT_t(slots)` (slot i = NTT 출력
+//! - [`BatchEncoder::try_encode`] / [`BatchEncoder::try_decode`]: raw — `encode(slots) = INTT_t(slots)` (slot i = NTT 출력
 //!   위치 i, bit-reversed 평가점 순서).
-//! - [`BatchEncoder::encode_matrix`] / [`BatchEncoder::decode_matrix`]: **SEAL `BatchEncoder` 와 같은 배치**
+//! - [`BatchEncoder::try_encode_matrix`] / [`BatchEncoder::try_decode_matrix`]: **SEAL `BatchEncoder` 와 같은 배치**
 //!   (2 × N/2 행렬). slot `i` (행 0) 는 평가점 `ψ^{3^i}`, slot `N/2 + i` (행 1) 는 `ψ^{−3^i}` — 생성원 3 의
 //!   거듭제곱 순서라 Galois 자기동형 `X → X^3` 이 각 행을 한 칸 회전시킨다 (SEAL 의 `rotate_rows`).
 //!   2026-11-10 SEAL 4.3.2 cross-check 에서 raw 배치가 SEAL 과 다른 permutation 임을 확인하고 추가 —
@@ -18,7 +18,7 @@ use lattice_math::mod_arith::Modulus;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::primes::is_prime_u64;
 
-use crate::error::ParamError;
+use crate::error::{Error, ParamError};
 
 extern crate alloc;
 
@@ -74,6 +74,7 @@ impl BatchEncoder {
 
     /// Build encoder. Requires `t` prime + `t ≡ 1 (mod 2n)` + `psi_t` primitive 2n-th root mod t —
     /// [`Self::try_new`] 가 `Err` 면 그 메시지로 panic.
+    #[deprecated(since = "0.2.0", note = "use try_new: returns bfv::ParamError instead of panicking on invalid input")]
     pub fn new(n: usize, t: u64, psi_t: u64) -> Self {
         Self::try_new(n, t, psi_t).unwrap_or_else(|e| panic!("BatchEncoder: {e}"))
     }
@@ -103,59 +104,99 @@ impl BatchEncoder {
         Ok(Self { n, t, tables, matrix_index: matrix_index_map(n) })
     }
 
+    /// 길이 N 이고 모든 값이 `< t` 인지 (공개 데이터 전용 — 분기함).
+    fn check(&self, what: &'static str, values: &[u64]) -> Result<(), Error> {
+        if values.len() != self.n {
+            return Err(Error::Dimension { what, expected: self.n, got: values.len() });
+        }
+        if values.iter().any(|&v| v >= self.t) {
+            return Err(Error::PlaintextRange);
+        }
+        Ok(())
+    }
+
     /// SEAL 배치 encode (2 × N/2 행렬, 행 0 = slot 0..N/2, 행 1 = N/2..N). ψ_t 는 최소 primitive root
     /// (`find_primitive_2n_root` — SEAL 과 같은 선택) 여야 SEAL 과 계수 단위로 같다.
-    pub fn encode_matrix(&self, slots: &[u64]) -> Vec<u64> {
-        assert_eq!(slots.len(), self.n);
+    ///
+    /// slot 수 ≠ N → [`Error::Dimension`], slot 값 ≥ t → [`Error::PlaintextRange`].
+    pub fn try_encode_matrix(&self, slots: &[u64]) -> Result<Vec<u64>, Error> {
+        self.check("batch slots", slots)?;
         let mut ntt_order = vec![0u64; self.n];
         for (i, &v) in slots.iter().enumerate() {
-            assert!(v < self.t, "slot value {v} ≥ t={}", self.t);
             ntt_order[self.matrix_index[i]] = v;
         }
         ntt_inverse(&mut ntt_order, &self.tables);
-        ntt_order
+        Ok(ntt_order)
     }
 
-    /// [`Self::encode_matrix`] 의 역.
+    /// [`Self::try_encode_matrix`] 의 panic 판 — 입력이 틀리면 그 오류 메시지로 panic.
+    #[deprecated(since = "0.2.0", note = "use try_encode_matrix: returns bfv::Error instead of panicking on invalid input")]
+    pub fn encode_matrix(&self, slots: &[u64]) -> Vec<u64> {
+        self.try_encode_matrix(slots).unwrap_or_else(|e| panic!("BatchEncoder::encode_matrix: {e}"))
+    }
+
+    /// [`Self::try_encode_matrix`] 의 역. 계수 수 ≠ N → [`Error::Dimension`], 계수 ≥ t → [`Error::PlaintextRange`].
+    pub fn try_decode_matrix(&self, poly: &[u64]) -> Result<Vec<u64>, Error> {
+        let ntt_order = self.try_decode(poly)?;
+        Ok(self.matrix_index.iter().map(|&j| ntt_order[j]).collect())
+    }
+
+    /// [`Self::try_decode_matrix`] 의 panic 판.
+    #[deprecated(since = "0.2.0", note = "use try_decode_matrix: returns bfv::Error instead of panicking on invalid input")]
     pub fn decode_matrix(&self, poly: &[u64]) -> Vec<u64> {
-        let ntt_order = self.decode(poly);
-        self.matrix_index.iter().map(|&j| ntt_order[j]).collect()
+        self.try_decode_matrix(poly).unwrap_or_else(|e| panic!("BatchEncoder::decode_matrix: {e}"))
     }
 
     /// Encode `n` slot values → plaintext polynomial (coefficient domain, each ∈ [0, t)).
-    pub fn encode(&self, slots: &[u64]) -> Vec<u64> {
-        assert_eq!(slots.len(), self.n);
-        for &s in slots {
-            assert!(s < self.t, "slot value {} ≥ t={}", s, self.t);
-        }
+    ///
+    /// slot 수 ≠ N → [`Error::Dimension`], slot 값 ≥ t → [`Error::PlaintextRange`].
+    pub fn try_encode(&self, slots: &[u64]) -> Result<Vec<u64>, Error> {
+        self.check("batch slots", slots)?;
         // INTT_t(slots) — interpret slots as NTT-domain, recover coeff-domain poly.
         let mut tmp = slots.to_vec();
         ntt_inverse(&mut tmp, &self.tables);
-        tmp
+        Ok(tmp)
+    }
+
+    /// [`Self::try_encode`] 의 panic 판.
+    #[deprecated(since = "0.2.0", note = "use try_encode: returns bfv::Error instead of panicking on invalid input")]
+    pub fn encode(&self, slots: &[u64]) -> Vec<u64> {
+        self.try_encode(slots).unwrap_or_else(|e| panic!("BatchEncoder::encode: {e}"))
     }
 
     /// Decode plaintext polynomial → slot vector.
-    pub fn decode(&self, poly: &[u64]) -> Vec<u64> {
-        assert_eq!(poly.len(), self.n);
+    ///
+    /// 계수 수 ≠ N → [`Error::Dimension`], 계수 ≥ t → [`Error::PlaintextRange`] (이전 `decode` 는 범위를 검사하지
+    /// 않아 `t` 이상인 계수가 NTT 로 그대로 들어갔다).
+    pub fn try_decode(&self, poly: &[u64]) -> Result<Vec<u64>, Error> {
+        self.check("plaintext polynomial", poly)?;
         let mut tmp = poly.to_vec();
         ntt_forward(&mut tmp, &self.tables);
-        tmp
+        Ok(tmp)
+    }
+
+    /// [`Self::try_decode`] 의 panic 판.
+    #[deprecated(since = "0.2.0", note = "use try_decode: returns bfv::Error instead of panicking on invalid input")]
+    pub fn decode(&self, poly: &[u64]) -> Vec<u64> {
+        self.try_decode(poly).unwrap_or_else(|e| panic!("BatchEncoder::decode: {e}"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decrypt::decrypt;
-    use crate::encrypt::encrypt;
+    use crate::decrypt::try_decrypt;
+    use crate::encrypt::try_encrypt;
     use crate::keygen::keygen;
-    use crate::ops::hom_mul;
+    use crate::ops::try_hom_mul;
     use crate::params::BfvParams;
-    use crate::relin::{keygen_relin, relinearize};
+    use crate::relin::{try_keygen_relin, try_relinearize};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
     /// BFV-2 회귀: 잘못된 (n, t, ψ) 는 underflow / 하위 assert 대신 `Err`.
+    // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+    #[allow(deprecated)]
     #[test]
     fn try_new_validates_instead_of_panicking() {
         use crate::error::ParamError as E;
@@ -176,7 +217,7 @@ mod tests {
 
     fn n4_t17_encoder() -> BatchEncoder {
         // n=4, t=17 (17 ≡ 1 mod 8). ψ_t = 9 (primitive 8-th root mod 17).
-        BatchEncoder::new(4, 17, 9)
+        BatchEncoder::try_new(4, 17, 9).unwrap()
     }
 
     #[test]
@@ -190,8 +231,8 @@ mod tests {
             vec![5, 10, 15, 7],
         ];
         for s in cases {
-            let p = enc.encode(s);
-            let s_dec = enc.decode(&p);
+            let p = enc.try_encode(s).unwrap();
+            let s_dec = enc.try_decode(&p).unwrap();
             assert_eq!(&s_dec, s, "round-trip failed for {:?}", s);
         }
     }
@@ -206,8 +247,8 @@ mod tests {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 *c = (seed >> 17) % 17;
             }
-            let p = enc.encode(&s);
-            let s_dec = enc.decode(&p);
+            let p = enc.try_encode(&s).unwrap();
+            let s_dec = enc.try_decode(&p).unwrap();
             assert_eq!(s_dec, s);
         }
     }
@@ -218,24 +259,24 @@ mod tests {
         // BFV n=4 with batched t=17. Need larger q for noise budget — q=65537 (Fermat prime).
         // 65537 ≡ 1 mod 8 ✓. gcd(17, 65537) = 1 ✓.
         let q = 65537u64;
-        let params = BfvParams::new_auto_psi(4, q, 17, crate::SecretDist::UniformTernary, 1);
+        let params = BfvParams::try_new_auto_psi(4, q, 17, crate::SecretDist::UniformTernary, 1).unwrap();
         let plain_mod = Modulus::new(params.t());
         let encoder = n4_t17_encoder();
         let mut rng = ChaCha20Rng::from_seed([0xAB; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let rk = keygen_relin(&mut rng, &params, &sk, 4);
+        let rk = try_keygen_relin(&mut rng, &params, &sk, 4).unwrap();
 
         // 4 slots: (1, 2, 3, 4) × (5, 6, 7, 8) → (5, 12, 21, 32) mod 17 = (5, 12, 4, 15)
         let slots_a = vec![1u64, 2, 3, 4];
         let slots_b = vec![5u64, 6, 7, 8];
-        let pa = encoder.encode(&slots_a);
-        let pb = encoder.encode(&slots_b);
-        let ct_a = encrypt(&mut rng, &params, &pk, &pa);
-        let ct_b = encrypt(&mut rng, &params, &pk, &pb);
-        let ct_prod = hom_mul(&params, &ct_a, &ct_b);
-        let ct_relin = relinearize(&params, &ct_prod, &rk);
-        let dec_poly = decrypt(&params, &sk, &ct_relin);
-        let slots_dec = encoder.decode(&dec_poly);
+        let pa = encoder.try_encode(&slots_a).unwrap();
+        let pb = encoder.try_encode(&slots_b).unwrap();
+        let ct_a = try_encrypt(&mut rng, &params, &pk, &pa).unwrap();
+        let ct_b = try_encrypt(&mut rng, &params, &pk, &pb).unwrap();
+        let ct_prod = try_hom_mul(&params, &ct_a, &ct_b).unwrap();
+        let ct_relin = try_relinearize(&params, &ct_prod, &rk).unwrap();
+        let dec_poly = try_decrypt(&params, &sk, &ct_relin).unwrap();
+        let slots_dec = encoder.try_decode(&dec_poly).unwrap();
 
         let expected: Vec<u64> = slots_a
             .iter()
@@ -249,10 +290,10 @@ mod tests {
     fn matrix_layout_round_trips_and_is_a_permutation_of_raw() {
         let t = 65537u64;
         let n = 64usize;
-        let enc = BatchEncoder::new(n, t, lattice_math::primes::find_primitive_2n_root(n, t));
+        let enc = BatchEncoder::try_new(n, t, lattice_math::primes::find_primitive_2n_root(n, t)).unwrap();
         let slots: Vec<u64> = (0..n as u64).map(|i| (i * 7919 + 3) % t).collect();
-        let poly = enc.encode_matrix(&slots);
-        assert_eq!(enc.decode_matrix(&poly), slots);
+        let poly = enc.try_encode_matrix(&slots).unwrap();
+        assert_eq!(enc.try_decode_matrix(&poly).unwrap(), slots);
         let mut map = matrix_index_map(n);
         map.sort_unstable();
         assert_eq!(map, (0..n).collect::<Vec<_>>(), "index map must be a permutation");
@@ -263,9 +304,9 @@ mod tests {
     fn matrix_layout_rotates_rows_under_x_to_x3() {
         let t = 65537u64;
         let n = 16usize;
-        let enc = BatchEncoder::new(n, t, lattice_math::primes::find_primitive_2n_root(n, t));
+        let enc = BatchEncoder::try_new(n, t, lattice_math::primes::find_primitive_2n_root(n, t)).unwrap();
         let slots: Vec<u64> = (0..n as u64).map(|i| i + 1).collect();
-        let poly = enc.encode_matrix(&slots);
+        let poly = enc.try_encode_matrix(&slots).unwrap();
         // σ_3: a(X) → a(X^3) mod (X^n + 1, t).
         let mut rotated = vec![0u64; n];
         for (j, &c) in poly.iter().enumerate() {
@@ -276,7 +317,7 @@ mod tests {
                 rotated[e - n] = (rotated[e - n] + t - c) % t;
             }
         }
-        let got = enc.decode_matrix(&rotated);
+        let got = enc.try_decode_matrix(&rotated).unwrap();
         let row = n / 2;
         let want: Vec<u64> = (0..n).map(|i| slots[(i / row) * row + (i % row + 1) % row]).collect();
         assert_eq!(got, want, "X → X^3 must rotate each row by one");

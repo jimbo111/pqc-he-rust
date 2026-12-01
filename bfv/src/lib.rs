@@ -11,7 +11,8 @@
 //!
 //! HomMul 은 두 변종 모두 **HPS** ([`rns_bfv::hps`]) — 보조 basis 위 NTT tensor + exact RNS scale-and-round,
 //! Q 크기 제한 없음 (SEAL n=4096, Q≈2^109 동작). 이전 lifted-i128 구현은 bit-exact 비교용 test reference 로만
-//! 남는다. SEAL cross-check 는 stub (build.rs 없음 — 결정 B2).
+//! 남는다. SEAL 4.3.2 cross-check 는 **live** (결정 B2): `bfv/tests/cross_check_seal.rs` 15 test — `build.rs` 가
+//! `SEAL_PREFIX` 의 SEAL 에 C shim 을 link 한다 (feature `seal-interop`; `SEAL_PREFIX` 없이는 shim 미빌드).
 //!
 //! # 보안 모델 (REVIEW R-13)
 //!
@@ -32,9 +33,9 @@
 //!
 //! - **신뢰할 수 없는 입력** (BFV-3): 암호문 · 공개키 · 평가 키는 모양과 범위가 보장되지 않는다. 모든 연산은
 //!   진입부에서 `validate` 를 부르며, `try_*` 판 (`try_decrypt`, `try_hom_add`, `try_hom_mul`, `try_relinearize`,
-//!   `try_apply_galois` / `try_rotate_*`, `try_mod_switch`, `try_encrypt`) 은 [`Error`] 를 돌려주고 기존 이름은 같은
-//!   오류로 panic 한다 — index panic 이나 "q 이상인 residue 가 조용히 퍼지는" 일은 없다. 외부 입력을 다루는
-//!   서비스는 `try_*` 를 쓸 것 (panic = DoS). 평가 키는 필드가 비공개이고 `try_from_parts` 로만 외부 성분을
+//!   `try_apply_galois` / `try_rotate_*`, `try_mod_switch`, `try_encrypt`) 은 [`Error`] 를 돌려준다 — index panic
+//!   이나 "q 이상인 residue 가 조용히 퍼지는" 일은 없다. 같은 오류로 panic 하는 기존 이름은 **deprecated** 다
+//!   (아래 "오류 처리"; panic = DoS). 평가 키는 필드가 비공개이고 `try_from_parts` 로만 외부 성분을
 //!   받는다. 자세한 내용은 [`error`] 모듈 doc. 검증은 모양·범위만 본다 — 위의 decryption-oracle 경고는 그대로다.
 //!
 //! - **난수원** (BFV-4): 비밀을 만드는 모든 진입점 (keygen, encrypt, relin / Galois keygen,
@@ -67,6 +68,68 @@
 //! accepts::<Counter>(bfv::keygen);
 //! ```
 //!
+//! # 오류 처리 — `Result` 우선 (결정 A3, 2026-12-01)
+//!
+//! 호출자가 넘긴 데이터로 실패할 수 있는 모든 공개 함수는 **`try_*` 가 본체**이고 `Result` 를 돌려준다
+//! (연산 입력 → [`Error`], 파라미터 → [`ParamError`]). 같은 이름에서 `try_` 를 뗀 **panic 판은 삭제하지 않고
+//! `#[deprecated(since = "0.2.0")]`** 로 남긴다 — `try_*` 를 부르고 `Err` 면 그 메시지로 panic 하는 얇은 wrapper 이며,
+//! 호출하면 컴파일 경고가 `try_*` 를 안내한다. crate 안의 비테스트 코드는 deprecated 함수를 부르지 않는다.
+//!
+//! | 범위 | deprecated (panic) | 대체 (`Result`) |
+//! |---|---|---|
+//! | single-prime 연산 | [`encrypt::encrypt`], [`decrypt::decrypt`], [`decrypt::invariant_noise_budget`], [`ops::hom_add`], [`ops::hom_mul`], [`relin::keygen_relin`], [`relin::relinearize`] | 같은 모듈의 `try_*` |
+//! | RNS 연산 ([`rns_bfv`]) | `encrypt`, `decrypt`, `invariant_noise_budget`, `hom_add`, `hom_mul`, `keygen_relin`, `relinearize`, `galois_elt_from_step`, `keygen_galois`, `apply_galois`, `rotate_rows`, `rotate_columns`, `mod_switch`, `next_level_params` | 같은 모듈의 `try_*` |
+//! | 파라미터 생성자 | [`BfvParams::new`], [`BfvParams::new_auto_psi`], `RnsBfvParams::{new, new_auto_psi, new_with_special_prime, from_coeff_modulus}`, [`encoder::BatchEncoder::new`] | `try_new`, `try_new_auto_psi`, `try_with_special_prime`, `try_from_coeff_modulus` |
+//! | batching | `BatchEncoder::{encode, decode, encode_matrix, decode_matrix}` | `try_encode`, `try_decode`, `try_encode_matrix`, `try_decode_matrix` |
+//! | HPS 저수준 | `HpsContext::{new, hom_mul, decrypt_scale}` (검증 없음) | `try_new`, `try_hom_mul`, `try_decrypt_scale` |
+//! | (이전부터) | `rns_bfv::mod_switch::switch_sk` | [`rns_bfv::RnsSecretKey::at_level`] |
+//!
+//! 범위를 정한 기준:
+//!
+//! - **deprecated 대상 = panic 이 호출자 데이터로 도달 가능한 함수.** 연산 함수뿐 아니라 파라미터 생성자의 panic
+//!   판 (`new*`, `from_coeff_modulus`) 도 포함한다 — 결정문은 "연산 함수" 를 말하지만, 파라미터는 이미 `try_new`
+//!   가 본체였고 (2026-11-10) `new` 는 임의의 `(n, q, t, …)` 로 panic 한다. 한쪽만 남기면 "panic 판은 경고" 라는
+//!   규칙에 예외가 생긴다. preset (`BfvParams::toy_*`) 은 상수 입력이라 실패할 수 없으므로 그대로다 (안에서
+//!   `try_*` + `expect`).
+//! - **`try_*` 가 없던 것은 먼저 추가했다**: `BatchEncoder::try_encode*` / `try_decode*` (길이 · 범위),
+//!   `HpsContext::try_new` (파라미터 검증) / `try_hom_mul` / `try_decrypt_scale` (모양 · 범위).
+//! - **실패할 수 없는 함수는 그대로다** (둘 다 필요 없음): [`keygen()`] / [`rns_bfv::keygen()`] (검증된 params 만
+//!   받는다), getter, `validate`, [`security`] 의 표 조회, [`error::fresh_noise_bound`], `ErrorDist::cbd` (범위는
+//!   params 에 넣을 때 `Result` 로 검증).
+//! - **예외 (panic 판이 deprecated 가 아님)**: [`SecretDist::sample_signed`] / [`ErrorDist::sample_signed`] —
+//!   params 를 거치지 않고 직접 만든 분포 (`SparseTernary(h)` 의 `h > n`, `Cbd { eta }` 의 `η ∉ [1, 32]`) 로 부르면
+//!   하위 sampler 의 assert 로 panic 한다. 이 둘은 keygen / encrypt 본체가 **검증된 params 의 분포로** 부르는 내부
+//!   경로이기도 해서 deprecated 로 만들 수 없다 (분포는 `with_secret_dist` / `with_error_dist` / `try_gaussian` 이
+//!   `Result` 로 검증한다 — 직접 부를 때의 전제는 각 함수 doc).
+//! - `#[deprecated]` 는 **inherent 함수 · 메서드에만** 달았다. trait impl 의 메서드에는 lint 가 적용되지 않지만,
+//!   이 crate 의 공개 trait impl (`Debug`, `Display`, `Zeroize`, `Default`, `From`) 은 panic 하지 않아 해당이 없다.
+//! - deprecated wrapper 의 동작 (같은 검증 + 같은 메시지로 panic) 은 테스트가 고정한다
+//!   (`bfv/tests/malformed_inputs.rs` — 그 테스트들만 `#[allow(deprecated)]`).
+//!
+//! ```compile_fail
+//! // panic 판은 deprecated — 경고를 오류로 올리면 컴파일되지 않는다 (속성이 빠지면 이 doctest 가 실패한다).
+//! #![deny(deprecated)]
+//! let p = bfv::BfvParams::toy_n4();
+//! let (sk, pk) = bfv::keygen(&mut rand_chacha::ChaCha20Rng::from_seed([0; 32]), &p);
+//! use rand_chacha::rand_core::SeedableRng;
+//! let ct = bfv::encrypt::encrypt(&mut rand_chacha::ChaCha20Rng::from_seed([1; 32]), &p, &pk, &[1, 2, 3, 4]);
+//! assert_eq!(bfv::decrypt::decrypt(&p, &sk, &ct), [1, 2, 3, 4]);
+//! ```
+//!
+//! ```
+//! // 대조: 같은 일을 `try_*` 로 — `deny(deprecated)` 아래에서도 컴파일되고, 틀린 입력은 `Err` 다.
+//! #![deny(deprecated)]
+//! use rand_chacha::rand_core::SeedableRng;
+//! let p = bfv::BfvParams::toy_n4();
+//! let (sk, pk) = bfv::keygen(&mut rand_chacha::ChaCha20Rng::from_seed([0; 32]), &p);
+//! let mut rng = rand_chacha::ChaCha20Rng::from_seed([1; 32]);
+//! let ct = bfv::encrypt::try_encrypt(&mut rng, &p, &pk, &[1, 2, 3, 4])?;
+//! assert_eq!(bfv::decrypt::try_decrypt(&p, &sk, &ct)?, [1, 2, 3, 4]);
+//! assert_eq!(bfv::encrypt::try_encrypt(&mut rng, &p, &pk, &[8, 0, 0, 0]).err(), Some(bfv::Error::PlaintextRange));
+//! assert!(bfv::BfvParams::try_new_auto_psi(4, 7681, 7681, bfv::SecretDist::UniformTernary, 1).is_err());
+//! # Ok::<(), bfv::Error>(())
+//! ```
+//!
 //! # 불변식을 지키는 API (REF-6 / REF-7 / REF-8)
 //!
 //! 파라미터 ([`BfvParams`], [`rns_bfv::RnsBfvParams`]), 비밀키, 평가 키 (`RelinKey`, `KeySwitchKey`, `GaloisKeys`)
@@ -82,14 +145,14 @@
 //!
 //! ```compile_fail,E0616
 //! // t 만 바꾸면 Δ / HPS 사전계산과 어긋났다.
-//! let mut p = bfv::rns_bfv::RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1);
+//! let mut p = bfv::rns_bfv::RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1).unwrap();
 //! p.t = 16;
 //! ```
 //!
 //! ```compile_fail,E0616
 //! // s_coeff 와 NTT cache s_ntt 를 따로 건드릴 수 없다.
 //! use rand_chacha::rand_core::SeedableRng;
-//! let p = bfv::rns_bfv::RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1);
+//! let p = bfv::rns_bfv::RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1).unwrap();
 //! let (mut sk, _) = bfv::rns_bfv::keygen(&mut rand_chacha::ChaCha20Rng::from_seed([0; 32]), &p);
 //! sk.s_ntt.residues[0][0] = 1;
 //! ```
@@ -97,22 +160,22 @@
 //! ```compile_fail,E0616
 //! // key-switching key 의 special prime 은 params 가 정한다.
 //! use rand_chacha::rand_core::SeedableRng;
-//! let p = bfv::rns_bfv::RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1);
+//! let p = bfv::rns_bfv::RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1).unwrap();
 //! let mut rng = rand_chacha::ChaCha20Rng::from_seed([0; 32]);
 //! let (sk, _) = bfv::rns_bfv::keygen(&mut rng, &p);
-//! let mut rk = bfv::rns_bfv::relin::keygen_relin(&mut rng, &p, &sk);
+//! let mut rk = bfv::rns_bfv::relin::try_keygen_relin(&mut rng, &p, &sk).unwrap();
 //! rk.special_prime = 17;
 //! ```
 //!
 //! ```
 //! // 대조: 같은 일을 하는 검증된 경로는 컴파일되고 동작한다.
 //! use rand_chacha::rand_core::SeedableRng;
-//! let p = bfv::rns_bfv::RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1);
+//! let p = bfv::rns_bfv::RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, bfv::SecretDist::UniformTernary, 1).unwrap();
 //! assert_eq!((p.n(), p.t(), p.primes()), (4, 8, &[7681u64, 65537][..]));
 //! assert!(p.clone().with_secret_dist(bfv::SecretDist::SparseTernary(5)).is_err());
 //! let mut rng = rand_chacha::ChaCha20Rng::from_seed([0; 32]);
 //! let (sk, _) = bfv::rns_bfv::keygen(&mut rng, &p);
-//! let rk = bfv::rns_bfv::relin::keygen_relin(&mut rng, &p, &sk);
+//! let rk = bfv::rns_bfv::relin::try_keygen_relin(&mut rng, &p, &sk).unwrap();
 //! assert_eq!(rk.special_prime(), p.special_prime());
 //! let same = bfv::rns_bfv::RnsSecretKey::from_coeff_residues(&p, sk.coeff_residues().to_vec()).unwrap();
 //! assert_eq!(same.k(), 2);

@@ -36,6 +36,8 @@ use lattice_math::primes::{find_primitive_2n_root, ntt_primes_below};
 use lattice_math::rns::BaseConverter;
 use lattice_math::rns_poly::RnsPoly;
 
+use crate::error::{Error, ParamError};
+
 extern crate alloc;
 
 /// HPS 곱셈 / RNS-native decrypt 용 사전계산 (params 생성 시 1 회).
@@ -44,8 +46,9 @@ extern crate alloc;
 /// 넘긴 table 을 썼고, context 의 소수와 다른 table 을 넘겨도 조용히 틀린 값이 나왔다. params 를 거쳐 만들면
 /// ([`super::params::RnsBfvParams::hps`]) params 의 table 과 같은 `Arc` 를 공유한다.
 ///
-/// **저수준 API** — [`Self::hom_mul`] / [`Self::decrypt_scale`] 는 입력을 검증하지 않는다 (행 수 = Q 의 소수 수,
-/// 행 길이 = N, residue `< q_i` 가 아니면 panic 하거나 틀린 값). 외부 입력은 `try_hom_mul` / `try_decrypt` 로.
+/// **저수준 API** — [`Self::try_hom_mul`] / [`Self::try_decrypt_scale`] 는 입력의 모양 (행 수 = Q 의 소수 수,
+/// 행 길이 = N, residue `< q_i`) 을 검증한다. 검증 없는 옛 이름 (`new`, `hom_mul`, `decrypt_scale`) 은 deprecated
+/// (결정 A3) — 틀린 입력에 panic 하거나 틀린 값을 낸다. 암호문 수준의 외부 입력은 `try_hom_mul` / `try_decrypt` 로.
 ///
 /// 상수곱 (`t·`, `−Q⁻¹·`) 은 따로 pass 를 돌지 않고 [`BaseConverter::with_scales`] 로 변환 안에 접어 넣는다
 /// (PERF-5/8 — 결과는 이전의 "곱 → 변환 → 곱" 과 bit-exact).
@@ -96,7 +99,7 @@ impl HpsContext {
         &self.p_primes
     }
 
-    /// Q 소수별 NTT table — [`Self::hom_mul`] 의 입력·출력이 사는 NTT 도메인.
+    /// Q 소수별 NTT table — [`Self::try_hom_mul`] 의 입력·출력이 사는 NTT 도메인.
     pub fn ntt_tables(&self) -> &[NttTables] {
         &self.q_ntt[..self.k]
     }
@@ -113,9 +116,29 @@ impl HpsContext {
 
     /// `n`, Q 소수들, 평문 modulus t 로부터 생성 — Q 의 NTT table 은 각 소수의 **최소** primitive 2N-th root 로
     /// 만든다 ([`Self::ntt_tables`]). 입력은 검증하지 않는다 (소수가 아니거나 `2N ∤ q − 1` 이면 panic).
+    #[deprecated(since = "0.2.0", note = "use try_new: returns bfv::ParamError instead of panicking on invalid input")]
     pub fn new(n: usize, q_primes: &[u64], t: u64) -> Self {
         let tables = q_primes.iter().map(|&q| NttTables::build(n, q, find_primitive_2n_root(n, q))).collect();
         Self::with_tables(n, q_primes, t, Arc::new(tables), None)
+    }
+
+    /// 검증 후 생성 — **산술이 성립하는 조건만** 본다 ([`crate::error`] 의 파라미터 검증 앞부분과 같은 검사 · 같은
+    /// 오류): N 은 2 의 거듭제곱 ≤ 2^17, 각 `q_i` 는 서로 다른 소수 ∈ `[3, 2^62)` 이고 `2N | q_i − 1`, 소수 ≤ 64 개
+    /// (보조 basis 포함), `t ∈ [2, 2^62)`, gcd(t, q_i) = 1. BFV 로서의 복호 조건 (Δ ≥ 2, fresh noise) 은 요구하지
+    /// 않는다 — 반올림 산술은 `t` 가 `Q` 에 가까워도 정의된다 (그 조건은 params 생성자가 본다). 통과한 입력에서는
+    /// 생성이 panic 하지 않는다. Q 의 NTT table 은 각 소수의 **최소** primitive 2N-th root 로 만든다.
+    pub fn try_new(n: usize, q_primes: &[u64], t: u64) -> Result<Self, ParamError> {
+        crate::error::validate_arithmetic(n, q_primes, None, t)?;
+        let tables = q_primes.iter().map(|&q| NttTables::build(n, q, find_primitive_2n_root(n, q))).collect();
+        Ok(Self::with_tables(n, q_primes, t, Arc::new(tables), None))
+    }
+
+    /// 다항식이 이 context 의 Q 위에 있는지: 행 수 = 소수 수 ([`Error::Level`]), 행 길이 N ([`Error::Dimension`]),
+    /// residue `< q_i` ([`Error::ResidueOutOfRange`]).
+    fn check_poly(&self, what: &'static str, poly: &RnsPoly) -> Result<(), Error> {
+        let tabs = self.ntt_tables();
+        let primes: Vec<u64> = tabs.iter().map(|tab| tab.modulus().q()).collect();
+        crate::error::check_rows(what, &poly.residues, &primes, tabs[0].n())
     }
 
     /// params 의 table 을 공유하는 생성자. `q_ntt` 의 (앞 `q_primes.len()` 개) table 이 `q_primes` 의 것이어야 한다.
@@ -204,12 +227,22 @@ impl HpsContext {
         p_part
     }
 
-    /// HPS HomMul. 입력·출력 모두 Q 위의 NTT 도메인 ([`Self::ntt_tables`] 기준).
+    /// HPS HomMul. 입력·출력 모두 Q 위의 NTT 도메인 ([`Self::ntt_tables`] 기준). 입력을 검증하지 않는다.
+    #[deprecated(since = "0.2.0", note = "use try_hom_mul: returns bfv::Error instead of panicking on invalid input")]
     pub fn hom_mul(&self, a: [&RnsPoly; 2], b: [&RnsPoly; 2]) -> [RnsPoly; 3] {
         self.hom_mul_rows([&a[0].residues, &a[1].residues], [&b[0].residues, &b[1].residues]).map(RnsPoly::from_residues)
     }
 
-    /// [`Self::hom_mul`] 의 본체 — 다항식을 residue 행의 slice 로 받는다 (single-prime 경로가 복사 없이
+    /// HPS HomMul 의 검증판: 네 다항식 모두 이 context 의 Q 위 (행 수 · 길이 · 범위) 여야 한다 — 아니면 [`Error`]
+    /// (이전엔 panic 하거나 틀린 값). 입력·출력 모두 Q 위의 NTT 도메인 ([`Self::ntt_tables`] 기준).
+    pub fn try_hom_mul(&self, a: [&RnsPoly; 2], b: [&RnsPoly; 2]) -> Result<[RnsPoly; 3], Error> {
+        for poly in a.into_iter().chain(b) {
+            self.check_poly("HPS hom_mul operand", poly)?;
+        }
+        Ok(self.hom_mul_rows([&a[0].residues, &a[1].residues], [&b[0].residues, &b[1].residues]).map(RnsPoly::from_residues))
+    }
+
+    /// [`Self::try_hom_mul`] 의 본체 — 다항식을 residue 행의 slice 로 받는다 (single-prime 경로가 복사 없이
     /// `slice::from_ref` 로 넘길 수 있게).
     pub(crate) fn hom_mul_rows(&self, a: [&[Vec<u64>]; 2], b: [&[Vec<u64>]; 2]) -> [Vec<Vec<u64>>; 3] {
         let q_ntt = self.ntt_tables();
@@ -276,10 +309,23 @@ impl HpsContext {
     /// 변환 한 번 (`−Q⁻¹·[t·m̃]_Q mod t`, scale 은 변환에 접혀 있음) — phase 의 사본이나 `t·m̃` 임시 다항식을
     /// 만들지 않는다. secret 파생 중간값은 [`BaseConverter::convert`] 의 scratch 뿐이고 거기서 zeroize 된다.
     /// 산술은 Shoup 곱 · Barrett · mask 보정뿐 (secret 의존 분기 / 나눗셈 없음).
+    #[deprecated(since = "0.2.0", note = "use try_decrypt_scale: returns bfv::Error instead of panicking on invalid input")]
     pub fn decrypt_scale(&self, phase: &RnsPoly) -> Vec<u64> {
+        self.decrypt_scale_unchecked(phase)
+    }
+
+    /// [`Self::try_decrypt_scale`] 의 본체 — `phase` 는 검증된 모양이어야 한다 (crate 안의 복호 경로가 보장).
+    pub(crate) fn decrypt_scale_unchecked(&self, phase: &RnsPoly) -> Vec<u64> {
         let mut out = [vec![0u64; phase.n()]];
         self.q_to_t_scaled.convert(&phase.residues, &mut out);
         let [m] = out;
         m
+    }
+
+    /// `decrypt_scale` 의 검증판: `phase` 가 이 context 의 Q 위 (행 수 · 길이 · 범위) 가 아니면 [`Error`].
+    /// 모양 검사는 공개 정보 (길이) 와 "residue `< q_i`" 여부만 본다 — 정상 phase 는 항상 통과한다.
+    pub fn try_decrypt_scale(&self, phase: &RnsPoly) -> Result<Vec<u64>, Error> {
+        self.check_poly("HPS decrypt_scale phase", phase)?;
+        Ok(self.decrypt_scale_unchecked(phase))
     }
 }

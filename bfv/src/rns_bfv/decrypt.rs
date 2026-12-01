@@ -30,7 +30,7 @@ pub(crate) fn phase_rows(params: &RnsBfvParams, s_ntt: &[Vec<u64>], ct: &impl Ct
 
 /// 복호의 본체: phase → `round(t·m̃/Q) mod t` (HPS `decrypt_scale`). 검증은 호출자 ([`phase_rows`] 와 같음).
 pub(crate) fn decrypt_rows(params: &RnsBfvParams, s_ntt: &[Vec<u64>], ct: &impl CtRows) -> Vec<u64> {
-    params.hps.decrypt_scale(&phase_rows(params, s_ntt, ct))
+    params.hps.decrypt_scale_unchecked(&phase_rows(params, s_ntt, ct))
 }
 
 /// phase 를 CRT 로 u128 lift — 테스트 (lifted 공식과의 대조) 전용. Q < 2^127.
@@ -47,6 +47,7 @@ fn phase_lifted(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) ->
 /// 제약이 없다 ([`super::hps`]).
 ///
 /// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_decrypt`].
+#[deprecated(since = "0.2.0", note = "use try_decrypt: returns bfv::Error instead of panicking on invalid input")]
 pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Vec<u64> {
     try_decrypt(params, sk, ct).unwrap_or_else(|e| panic!("rns_bfv::decrypt: {e}"))
 }
@@ -75,6 +76,7 @@ pub fn try_decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext)
 /// n = 8192 급 Q (≈ 2^218) 에서 쓸 수 없었다. f64 는 잡음이 작을 때 상쇄 오차로 정밀도가 모자라 쓰지 않는다.
 ///
 /// 암호문 / 키의 모양이 틀리면 panic — `Result` 판은 [`try_invariant_noise_budget`].
+#[deprecated(since = "0.2.0", note = "use try_invariant_noise_budget: returns bfv::Error instead of panicking on invalid input")]
 pub fn invariant_noise_budget(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> u32 {
     try_invariant_noise_budget(params, sk, ct).unwrap_or_else(|e| panic!("rns_bfv::invariant_noise_budget: {e}"))
 }
@@ -128,19 +130,19 @@ fn max_noise_bits_garner(params: &RnsBfvParams, phase: &RnsPoly) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rns_bfv::encrypt::encrypt;
+    use crate::rns_bfv::encrypt::try_encrypt;
     use crate::rns_bfv::keygen::keygen;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
     fn test_params() -> RnsBfvParams {
         // 2 primes for n=4, both ≡ 1 mod 8.
-        RnsBfvParams::new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1)
+        RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 8, crate::SecretDist::UniformTernary, 1).unwrap()
     }
 
     fn larger_params() -> RnsBfvParams {
         // 2 primes 13-bit for n=4. Larger Q → more noise budget.
-        RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1)
+        RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1).unwrap()
     }
 
     #[test]
@@ -153,8 +155,8 @@ mod tests {
 
         for m_const in [0u64, 1, 3, 7] {
             let m = vec![m_const, 0, 0, 0];
-            let ct = encrypt(&mut rng, &params, &pk, &m);
-            let dec = decrypt(&params, &sk, &ct);
+            let ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+            let dec = try_decrypt(&params, &sk, &ct).unwrap();
             assert_eq!(dec, m, "fail for m={}", m_const);
         }
     }
@@ -173,8 +175,8 @@ mod tests {
             vec![3, 1, 4, 1],
         ];
         for m in cases {
-            let ct = encrypt(&mut rng, &params, &pk, m);
-            let dec = decrypt(&params, &sk, &ct);
+            let ct = try_encrypt(&mut rng, &params, &pk, m).unwrap();
+            let dec = try_decrypt(&params, &sk, &ct).unwrap();
             assert_eq!(&dec, m);
         }
     }
@@ -182,14 +184,14 @@ mod tests {
     /// RNS-native decrypt == 이전 u128 lift 공식 `⌊(t·m̃ + ⌊Q/2⌋)/Q⌋ mod t` (잡음이 큰 암호문 포함).
     #[test]
     fn rns_native_decrypt_matches_lifted_formula() {
-        let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
+        let params = RnsBfvParams::try_new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x5D; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
         let q = params.basis.q_total().unwrap();
         let t = params.t as u128;
         for trial in 0..50u64 {
             let m: Vec<u64> = (0..16).map(|i| (i * trial + 3) % 5).collect();
-            let mut ct = encrypt(&mut rng, &params, &pk, &m);
+            let mut ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
             // 잡음을 키워 반올림 경계 근처 계수도 생기게: c0 에 임의 다항식 더하기.
             let junk: Vec<u128> = (0..16u128).map(|i| (i * 0x9E37_79B9 + trial as u128 * 77_777) % q).collect();
             let mut junk = lattice_math::rns_poly::RnsPoly::from_lifted_u128(&junk, &params.basis);
@@ -197,7 +199,7 @@ mod tests {
             ct.components[0].add_assign(&junk, &params.basis);
             let expected: Vec<u64> =
                 phase_lifted(&params, &sk, &ct).iter().map(|&c| (((t * c + q / 2) / q) % t) as u64).collect();
-            assert_eq!(decrypt(&params, &sk, &ct), expected, "trial {trial}");
+            assert_eq!(try_decrypt(&params, &sk, &ct).unwrap(), expected, "trial {trial}");
         }
     }
 
@@ -209,15 +211,15 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([0x6C; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
         let m = vec![1u64, 2, 3, 4];
-        let ct = encrypt(&mut rng, &params, &pk, &m);
-        let fresh = invariant_noise_budget(&params, &sk, &ct);
+        let ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+        let fresh = try_invariant_noise_budget(&params, &sk, &ct).unwrap();
         assert!(fresh > 0);
         // Δ (상수 다항식) 의 NTT = 모든 점에서 Δ mod q_i.
         let mut tampered = ct.clone();
         let delta = RnsPoly::from_residues(params.delta_rns.iter().map(|&d| vec![d; params.n]).collect());
         tampered.components[0].add_assign(&delta, &params.basis);
-        assert_eq!(invariant_noise_budget(&params, &sk, &tampered), fresh, "budget cannot see the tampering");
-        assert_eq!(decrypt(&params, &sk, &tampered), vec![2, 2, 3, 4]);
+        assert_eq!(try_invariant_noise_budget(&params, &sk, &tampered).unwrap(), fresh, "budget cannot see the tampering");
+        assert_eq!(try_decrypt(&params, &sk, &tampered).unwrap(), vec![2, 2, 3, 4]);
     }
 
     /// 소수 하나일 때의 u64 경로 == 일반 Garner 경로 (임의 phase, 경계값 0 / 1 / q − 1 / ⌊q/2⌋ / ⌈q/2⌉ 포함).
@@ -228,7 +230,7 @@ mod tests {
         let n = 64;
         for (bits, t) in [(13u32, 2u64), (30, 257), (50, 257), (62, 65537)] {
             let q = lattice_math::primes::ntt_primes_below(bits, n).next().unwrap();
-            let params = RnsBfvParams::new_auto_psi(n, vec![q], t, crate::SecretDist::UniformTernary, 1);
+            let params = RnsBfvParams::try_new_auto_psi(n, vec![q], t, crate::SecretDist::UniformTernary, 1).unwrap();
             let (sk, _) = keygen(&mut rng, &params);
             for shift in [0u32, 8, 20, 40, 61] {
                 // phase 를 직접 지정: c0 = NTT(phase), c1 = 0. 작은 값 (큰 budget) 부터 q 전체까지.
@@ -238,7 +240,7 @@ mod tests {
                 let ct = RnsCiphertext { components: vec![c0, RnsPoly::zero(n, 1)] };
                 let garner = max_noise_bits_garner(&params, &RnsPoly::from_residues(vec![phase]));
                 let want = params.basis.q_bits().saturating_sub(garner).saturating_sub(1);
-                assert_eq!(invariant_noise_budget(&params, &sk, &ct), want, "q={q} t={t} shift={shift}");
+                assert_eq!(try_invariant_noise_budget(&params, &sk, &ct).unwrap(), want, "q={q} t={t} shift={shift}");
             }
         }
     }
@@ -246,14 +248,14 @@ mod tests {
     /// Garner 판 noise budget == 이전 u128 lift 판 (Q < 2^127 에서) — 정의 보존 확인.
     #[test]
     fn noise_budget_matches_u128_lift_formula() {
-        let params = RnsBfvParams::new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3);
+        let params = RnsBfvParams::try_new_auto_psi(16, vec![97, 193, 257], 5, crate::SecretDist::UniformTernary, 3).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x6B; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
         let q = params.basis.q_total().unwrap();
         let t = params.t as u128;
         for trial in 0..20u64 {
             let m: Vec<u64> = (0..16).map(|i| (i + trial) % 5).collect();
-            let mut ct = encrypt(&mut rng, &params, &pk, &m);
+            let mut ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
             let junk: Vec<u128> = (0..16u128).map(|i| (i * 7919 + trial as u128 * 104_729) % (q / 64)).collect();
             let mut junk = lattice_math::rns_poly::RnsPoly::from_lifted_u128(&junk, &params.basis);
             junk.ntt_forward_assign(params.ntt_tables());
@@ -269,7 +271,7 @@ mod tests {
             // 이전 u128 판의 정의: `bits(Q) − bits(norm) − 1`, 0 이하는 0.
             let bits = |x: u128| 128 - x.leading_zeros();
             let want = bits(q).saturating_sub(bits(norm)).saturating_sub(1);
-            assert_eq!(invariant_noise_budget(&params, &sk, &ct), want, "trial {trial}");
+            assert_eq!(try_invariant_noise_budget(&params, &sk, &ct).unwrap(), want, "trial {trial}");
         }
     }
 }

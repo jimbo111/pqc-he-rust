@@ -23,6 +23,7 @@ extern crate alloc;
 /// relin / Galois key 가 하위 level 에서도 동작하고, `security_level()` 은 `bits(Q') + bits(P)` 로 판정.
 ///
 /// 하위 level 이 성립하지 않으면 panic — [`try_next_level_params`] 는 같은 일을 `Result` 로.
+#[deprecated(since = "0.2.0", note = "use try_next_level_params: returns bfv::ParamError instead of panicking on invalid input")]
 pub fn next_level_params(params: &RnsBfvParams) -> RnsBfvParams {
     assert!(params.k() >= 2, "cannot drop prime from single-prime basis");
     try_next_level_params(params).unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
@@ -61,6 +62,7 @@ pub fn try_next_level_params(params: &RnsBfvParams) -> Result<RnsBfvParams, Para
 ///
 /// `from` / `to` 가 이웃 level 이 아니거나 암호문이 검증을 통과하지 못하면 panic — `Result` 판은
 /// [`try_mod_switch`].
+#[deprecated(since = "0.2.0", note = "use try_mod_switch: returns bfv::Error instead of panicking on invalid input")]
 pub fn mod_switch(
     from: &RnsBfvParams,
     to: &RnsBfvParams,
@@ -158,8 +160,8 @@ pub fn switch_sk(sk: &RnsSecretKey, _from: &RnsBfvParams, to: &RnsBfvParams) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rns_bfv::decrypt::decrypt;
-    use crate::rns_bfv::encrypt::encrypt;
+    use crate::rns_bfv::decrypt::try_decrypt;
+    use crate::rns_bfv::encrypt::try_encrypt;
     use crate::rns_bfv::keygen::keygen;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
@@ -186,36 +188,38 @@ mod tests {
 
     #[test]
     fn rns_native_matches_lifted_reference_bit_exact() {
-        use crate::rns_bfv::ops::{hom_add, hom_mul};
-        let from = RnsBfvParams::new_auto_psi(8, vec![7681, 65537, 12289, 40961], 8, crate::SecretDist::UniformTernary, 1);
-        let to = next_level_params(&from);
+        use crate::rns_bfv::ops::{try_hom_add, try_hom_mul};
+        let from = RnsBfvParams::try_new_auto_psi(8, vec![7681, 65537, 12289, 40961], 8, crate::SecretDist::UniformTernary, 1).unwrap();
+        let to = try_next_level_params(&from).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x5A; 32]);
         let (_sk, pk) = keygen(&mut rng, &from);
         for trial in 0..20u64 {
             let m1: Vec<u64> = (0..8).map(|i| (i * 3 + trial) % 8).collect();
             let m2: Vec<u64> = (0..8).map(|i| (i + 5 * trial) % 8).collect();
-            let c1 = encrypt(&mut rng, &from, &pk, &m1);
-            let c2 = encrypt(&mut rng, &from, &pk, &m2);
+            let c1 = try_encrypt(&mut rng, &from, &pk, &m1).unwrap();
+            let c2 = try_encrypt(&mut rng, &from, &pk, &m2).unwrap();
             // fresh, 덧셈 결과, 3-component 곱 결과 모두 비교 (계수 분포가 다름).
-            for ct in [c1.clone(), hom_add(&from, &c1, &c2)] {
-                let a = mod_switch(&from, &to, &ct);
+            for ct in [c1.clone(), try_hom_add(&from, &c1, &c2).unwrap()] {
+                let a = try_mod_switch(&from, &to, &ct).unwrap();
                 let b = mod_switch_lifted_reference(&from, &to, &ct);
                 assert_eq!(a.components, b.components, "trial {trial}");
             }
-            let small_from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1);
-            let small_to = next_level_params(&small_from);
+            let small_from = RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1).unwrap();
+            let small_to = try_next_level_params(&small_from).unwrap();
             let (_s2, p2) = keygen(&mut rng, &small_from);
-            let d1 = encrypt(&mut rng, &small_from, &p2, &[1, 2, 3, 4]);
-            let d2 = encrypt(&mut rng, &small_from, &p2, &[4, 3, 2, 1]);
-            let prod = hom_mul(&small_from, &d1, &d2);
+            let d1 = try_encrypt(&mut rng, &small_from, &p2, &[1, 2, 3, 4]).unwrap();
+            let d2 = try_encrypt(&mut rng, &small_from, &p2, &[4, 3, 2, 1]).unwrap();
+            let prod = try_hom_mul(&small_from, &d1, &d2).unwrap();
             assert_eq!(
-                mod_switch(&small_from, &small_to, &prod).components,
+                try_mod_switch(&small_from, &small_to, &prod).unwrap().components,
                 mod_switch_lifted_reference(&small_from, &small_to, &prod).components
             );
         }
     }
 
     /// BFV-2 회귀: 하위 level 이 성립하지 않을 때 `Err` (이전엔 `next_level_params` 가 panic 뿐).
+    // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+    #[allow(deprecated)]
     #[test]
     fn try_next_level_params_reports_instead_of_panicking() {
         let u = crate::SecretDist::UniformTernary;
@@ -236,49 +240,49 @@ mod tests {
     #[test]
     fn drop_one_prime_preserves_correctness() {
         // 2 primes → after switch, 1 prime.
-        let from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1);
+        let from = RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537], 8, crate::SecretDist::UniformTernary, 1).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0xCC; 32]);
         let (sk, pk) = keygen(&mut rng, &from);
 
         let m = vec![3u64, 1, 4, 1];
-        let ct = encrypt(&mut rng, &from, &pk, &m);
+        let ct = try_encrypt(&mut rng, &from, &pk, &m).unwrap();
 
         // Decrypt before switch.
-        let dec_pre = decrypt(&from, &sk, &ct);
+        let dec_pre = try_decrypt(&from, &sk, &ct).unwrap();
         assert_eq!(dec_pre, m, "pre-switch decrypt");
 
         // Switch.
-        let to = next_level_params(&from);
+        let to = try_next_level_params(&from).unwrap();
         assert_eq!(to.k(), 1);
-        let ct2 = mod_switch(&from, &to, &ct);
+        let ct2 = try_mod_switch(&from, &to, &ct).unwrap();
         let sk2 = sk.at_level(&to).unwrap();
 
         // Decrypt after switch.
-        let dec_post = decrypt(&to, &sk2, &ct2);
+        let dec_post = try_decrypt(&to, &sk2, &ct2).unwrap();
         assert_eq!(dec_post, m, "post-switch decrypt");
     }
 
     #[test]
     fn three_to_two_to_one() {
         // 3 primes → 2 primes → 1 prime.
-        let from = RnsBfvParams::new_auto_psi(4, vec![7681, 65537, 12289], 8, crate::SecretDist::UniformTernary, 1);
+        let from = RnsBfvParams::try_new_auto_psi(4, vec![7681, 65537, 12289], 8, crate::SecretDist::UniformTernary, 1).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0xDD; 32]);
         let (sk, pk) = keygen(&mut rng, &from);
 
         let m = vec![5u64, 2, 7, 3];
-        let ct = encrypt(&mut rng, &from, &pk, &m);
+        let ct = try_encrypt(&mut rng, &from, &pk, &m).unwrap();
 
-        let mid = next_level_params(&from);
-        let ct_mid = mod_switch(&from, &mid, &ct);
+        let mid = try_next_level_params(&from).unwrap();
+        let ct_mid = try_mod_switch(&from, &mid, &ct).unwrap();
         let sk_mid = sk.at_level(&mid).unwrap();
-        let dec_mid = decrypt(&mid, &sk_mid, &ct_mid);
+        let dec_mid = try_decrypt(&mid, &sk_mid, &ct_mid).unwrap();
         assert_eq!(dec_mid, m, "mid-level decrypt");
 
-        let low = next_level_params(&mid);
+        let low = try_next_level_params(&mid).unwrap();
         assert_eq!(low.k(), 1);
-        let ct_low = mod_switch(&mid, &low, &ct_mid);
+        let ct_low = try_mod_switch(&mid, &low, &ct_mid).unwrap();
         let sk_low = sk_mid.at_level(&low).unwrap();
-        let dec_low = decrypt(&low, &sk_low, &ct_low);
+        let dec_low = try_decrypt(&low, &sk_low, &ct_low).unwrap();
         assert_eq!(dec_low, m, "low-level decrypt");
     }
 }

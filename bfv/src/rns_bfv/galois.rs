@@ -31,6 +31,7 @@ extern crate alloc;
 /// (`Result` 판은 [`try_galois_elt_from_step`]).
 /// `3^k mod 2N` 은 square-and-multiply (O(log N)). 이전 구현은 `step.abs()` (release 에서 `i64::MIN` 이
 /// 그대로 음수) 와 k 번 반복 곱이라 `step = i64::MIN` 에서 ~2^63 회 loop 로 멈췄다 (BFV-2).
+#[deprecated(since = "0.2.0", note = "use try_galois_elt_from_step: returns bfv::Error instead of panicking on invalid input")]
 pub fn galois_elt_from_step(n: usize, step: i64) -> u64 {
     try_galois_elt_from_step(n, step).unwrap_or_else(|e| panic!("galois_elt_from_step: {e}"))
 }
@@ -173,6 +174,7 @@ impl GaloisKeys {
 
 /// 주어진 회전 step 들 (0 = 열 교환) 에 대한 Galois key 생성. step 이 범위 밖이거나 `sk` 가 다른 level 의 것이면
 /// panic — `Result` 판은 [`try_keygen_galois`].
+#[deprecated(since = "0.2.0", note = "use try_keygen_galois: returns bfv::Error instead of panicking on invalid input")]
 pub fn keygen_galois<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams, sk: &RnsSecretKey, steps: &[i64]) -> GaloisKeys {
     try_keygen_galois(rng, params, sk, steps).unwrap_or_else(|e| panic!("rns_bfv::keygen_galois: {e}"))
 }
@@ -208,6 +210,7 @@ pub fn try_keygen_galois<R: RngCore + CryptoRng>(
 }
 
 /// 2 성분 암호문에 σ_g 적용 + key switch. 입력이 틀리면 panic — `Result` 판은 [`try_apply_galois`].
+#[deprecated(since = "0.2.0", note = "use try_apply_galois: returns bfv::Error instead of panicking on invalid input")]
 pub fn apply_galois(params: &RnsBfvParams, ct: &RnsCiphertext, g: u64, gk: &GaloisKeys) -> RnsCiphertext {
     try_apply_galois(params, ct, g, gk).unwrap_or_else(|e| panic!("rns_bfv::apply_galois: {e}"))
 }
@@ -235,6 +238,7 @@ pub fn try_apply_galois(
 
 /// 행 회전 (SEAL `rotate_rows`): step > 0 왼쪽, < 0 오른쪽. `|step| < N/2`, step ≠ 0. 입력이 틀리면 panic —
 /// `Result` 판은 [`try_rotate_rows`].
+#[deprecated(since = "0.2.0", note = "use try_rotate_rows: returns bfv::Error instead of panicking on invalid input")]
 pub fn rotate_rows(params: &RnsBfvParams, ct: &RnsCiphertext, step: i64, gk: &GaloisKeys) -> RnsCiphertext {
     try_rotate_rows(params, ct, step, gk).unwrap_or_else(|e| panic!("rns_bfv::rotate_rows: {e}"))
 }
@@ -254,6 +258,7 @@ pub fn try_rotate_rows(
 }
 
 /// 두 행 교환 (SEAL `rotate_columns`). 입력이 틀리면 panic — `Result` 판은 [`try_rotate_columns`].
+#[deprecated(since = "0.2.0", note = "use try_rotate_columns: returns bfv::Error instead of panicking on invalid input")]
 pub fn rotate_columns(params: &RnsBfvParams, ct: &RnsCiphertext, gk: &GaloisKeys) -> RnsCiphertext {
     try_rotate_columns(params, ct, gk).unwrap_or_else(|e| panic!("rns_bfv::rotate_columns: {e}"))
 }
@@ -267,8 +272,8 @@ pub fn try_rotate_columns(params: &RnsBfvParams, ct: &RnsCiphertext, gk: &Galois
 mod tests {
     use super::*;
     use crate::encoder::BatchEncoder;
-    use crate::rns_bfv::decrypt::{decrypt, invariant_noise_budget};
-    use crate::rns_bfv::encrypt::encrypt;
+    use crate::rns_bfv::decrypt::{try_decrypt, try_invariant_noise_budget};
+    use crate::rns_bfv::encrypt::try_encrypt;
     use crate::rns_bfv::keygen::keygen;
     use lattice_math::primes::find_primitive_2n_root;
     use rand_chacha::rand_core::SeedableRng;
@@ -277,25 +282,25 @@ mod tests {
     #[test]
     fn rotations_permute_matrix_slots_like_seal() {
         let (n, t) = (1024usize, 65537u64);
-        let p = RnsBfvParams::new_auto_psi(n, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], t, crate::SecretDist::UniformTernary, 21);
-        let enc = BatchEncoder::new(n, t, find_primitive_2n_root(n, t));
+        let p = RnsBfvParams::try_new_auto_psi(n, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], t, crate::SecretDist::UniformTernary, 21).unwrap();
+        let enc = BatchEncoder::try_new(n, t, find_primitive_2n_root(n, t)).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0x9A; 32]);
         let (sk, pk) = keygen(&mut rng, &p);
-        let gk = keygen_galois(&mut rng, &p, &sk, &[1, 5, -3, 0]);
+        let gk = try_keygen_galois(&mut rng, &p, &sk, &[1, 5, -3, 0]).unwrap();
         let slots: Vec<u64> = (0..n as u64).map(|i| i * 31 + 7).collect();
-        let ct = encrypt(&mut rng, &p, &pk, &enc.encode_matrix(&slots));
+        let ct = try_encrypt(&mut rng, &p, &pk, &enc.try_encode_matrix(&slots).unwrap()).unwrap();
         let row = n / 2;
-        let before = invariant_noise_budget(&p, &sk, &ct);
+        let before = try_invariant_noise_budget(&p, &sk, &ct).unwrap();
         for step in [1i64, 5, -3] {
-            let r = rotate_rows(&p, &ct, step, &gk);
-            let got = enc.decode_matrix(&decrypt(&p, &sk, &r));
+            let r = try_rotate_rows(&p, &ct, step, &gk).unwrap();
+            let got = enc.try_decode_matrix(&try_decrypt(&p, &sk, &r).unwrap()).unwrap();
             let want: Vec<u64> = (0..n)
                 .map(|i| slots[(i / row) * row + ((i % row) as i64 + step).rem_euclid(row as i64) as usize])
                 .collect();
             assert_eq!(got, want, "rotate_rows({step})");
-            assert!(before - invariant_noise_budget(&p, &sk, &r) <= 1, "rotation must cost ≤ 1 bit");
+            assert!(before - try_invariant_noise_budget(&p, &sk, &r).unwrap() <= 1, "rotation must cost ≤ 1 bit");
         }
-        let sw = enc.decode_matrix(&decrypt(&p, &sk, &rotate_columns(&p, &ct, &gk)));
+        let sw = enc.try_decode_matrix(&try_decrypt(&p, &sk, &try_rotate_columns(&p, &ct, &gk).unwrap()).unwrap()).unwrap();
         let want: Vec<u64> = (0..n).map(|i| slots[(i + row) % n]).collect();
         assert_eq!(sw, want, "rotate_columns swaps the rows");
     }
@@ -318,9 +323,9 @@ mod tests {
             RnsPoly { residues }.into_ntt(params.ntt_tables())
         };
         let small = [
-            RnsBfvParams::new_auto_psi(2, vec![17, 41], 2, u, 1),
-            RnsBfvParams::new_auto_psi(4, vec![17, 41], 2, u, 1),
-            RnsBfvParams::new_auto_psi(16, vec![7681, 65537, 12289], 8, u, 1),
+            RnsBfvParams::try_new_auto_psi(2, vec![17, 41], 2, u, 1).unwrap(),
+            RnsBfvParams::try_new_auto_psi(4, vec![17, 41], 2, u, 1).unwrap(),
+            RnsBfvParams::try_new_auto_psi(16, vec![7681, 65537, 12289], 8, u, 1).unwrap(),
         ];
         for p in &small {
             let poly = RnsPoly { residues: p.basis.primes().iter().map(|&q| sample_uniform_poly(&mut rng, p.n, q)).collect() };
@@ -329,10 +334,10 @@ mod tests {
                 assert_eq!(apply_galois_poly(&poly, &perm), coefficient_domain(p, &poly, g), "n={} g={g}", p.n);
             }
         }
-        let big = RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 65537, u, 21);
+        let big = RnsBfvParams::try_new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 65537, u, 21).unwrap();
         let poly = RnsPoly { residues: big.basis.primes().iter().map(|&q| sample_uniform_poly(&mut rng, big.n, q)).collect() };
         for step in [0i64, 1, -1, 5, 511, -511] {
-            let g = galois_elt_from_step(big.n, step);
+            let g = try_galois_elt_from_step(big.n, step).unwrap();
             let perm = galois_ntt_permutation(big.n, g);
             // permutation 이어야 한다 (모든 index 가 정확히 한 번).
             let mut seen = vec![false; big.n];
@@ -343,6 +348,8 @@ mod tests {
     }
 
     /// BFV-2 회귀: 극단 step 이 hang / wrap 없이 즉시 panic, 정상 step 은 이전 (반복 곱) 구현과 같은 값.
+    // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
+    #[allow(deprecated)]
     #[test]
     fn galois_elt_from_step_handles_extreme_steps() {
         for step in [i64::MIN, i64::MIN + 1, i64::MAX, 2048, -2048] {
@@ -358,19 +365,19 @@ mod tests {
                 }
                 let k = if step < 0 { half + step } else { step } as u64;
                 let naive = (0..k).fold(1u64, |acc, _| acc * 3 % m);
-                assert_eq!(galois_elt_from_step(n, step), naive, "n={n} step={step}");
+                assert_eq!(try_galois_elt_from_step(n, step).unwrap(), naive, "n={n} step={step}");
             }
         }
-        assert_eq!(galois_elt_from_step(2, 0), 3);
+        assert_eq!(try_galois_elt_from_step(2, 0).unwrap(), 3);
     }
 
     #[test]
     fn galois_elements_match_seal_rule() {
-        assert_eq!(galois_elt_from_step(4096, 0), 8191);
-        assert_eq!(galois_elt_from_step(4096, 1), 3);
-        assert_eq!(galois_elt_from_step(4096, 2), 9);
+        assert_eq!(try_galois_elt_from_step(4096, 0).unwrap(), 8191);
+        assert_eq!(try_galois_elt_from_step(4096, 1).unwrap(), 3);
+        assert_eq!(try_galois_elt_from_step(4096, 2).unwrap(), 9);
         // −1 → 3^(N/2 − 1) mod 2N; 3^(N/2) ≡ 1 (mod 2N) 이므로 3^(−1).
-        let g = galois_elt_from_step(4096, -1);
+        let g = try_galois_elt_from_step(4096, -1).unwrap();
         assert_eq!(g * 3 % 8192, 1);
     }
 }

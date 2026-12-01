@@ -16,18 +16,21 @@
 
 use bfv::rns_bfv::{
     ciphertext::RnsCiphertext,
-    decrypt::{decrypt, try_decrypt, try_invariant_noise_budget},
-    encrypt::{encrypt, try_encrypt},
+    decrypt::{try_decrypt, try_invariant_noise_budget},
+    encrypt::try_encrypt,
     galois::{
-        keygen_galois, try_apply_galois, try_galois_elt_from_step, try_keygen_galois, try_rotate_columns,
-        try_rotate_rows, GaloisKeys,
+        try_apply_galois, try_galois_elt_from_step, try_keygen_galois, try_rotate_columns, try_rotate_rows, GaloisKeys,
     },
     keygen::{keygen, RnsPublicKey, RnsSecretKey},
-    mod_switch::{next_level_params, try_mod_switch},
-    ops::{hom_add, hom_mul, try_hom_add, try_hom_mul},
+    mod_switch::{try_mod_switch, try_next_level_params},
+    ops::{try_hom_add, try_hom_mul},
     params::RnsBfvParams,
-    relin::{keygen_relin, relinearize, try_relinearize, KeySwitchKey, RnsRelinKey},
+    relin::{try_keygen_relin, try_relinearize, KeySwitchKey, RnsRelinKey},
 };
+// deprecated panic wrapper (결정 A3) — 성질 3 ("검증을 통과한 입력에서는 panic 판도 panic 없이 같은 값") 을 보려고
+// 일부러 부른다. 호출 자리마다 `#[allow(deprecated)]` 를 단 `let` 으로만 쓴다.
+#[allow(deprecated)]
+use bfv::rns_bfv::{decrypt::decrypt, ops::hom_add, relin::relinearize};
 use bfv::{BfvParams, Ciphertext, SecretDist};
 use lattice_math::rns_poly::RnsPoly;
 use libfuzzer_sys::fuzz_target;
@@ -69,21 +72,21 @@ struct Single {
 thread_local! {
     static RNS: Rns = {
         let u = SecretDist::UniformTernary;
-        let top = RnsBfvParams::new_auto_psi(N, PRIMES.to_vec(), T, u, 1);
-        let mid = next_level_params(&top);
-        let low = next_level_params(&mid);
+        let top = RnsBfvParams::try_new_auto_psi(N, PRIMES.to_vec(), T, u, 1).unwrap();
+        let mid = try_next_level_params(&top).unwrap();
+        let low = try_next_level_params(&mid).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0xF3; 32]);
         let (sk, pk) = keygen(&mut rng, &top);
         let sk_mid = sk.at_level(&mid).unwrap();
         let sk_low = sk_mid.at_level(&low).unwrap();
-        let rk = keygen_relin(&mut rng, &top, &sk);
-        let gk = keygen_galois(&mut rng, &top, &sk, &[1, -2, 0]);
+        let rk = try_keygen_relin(&mut rng, &top, &sk).unwrap();
+        let gk = try_keygen_galois(&mut rng, &top, &sk, &[1, -2, 0]).unwrap();
         let m: Vec<u64> = (0..N as u64).map(|i| (i * 7 + 1) % T).collect();
-        let ct = encrypt(&mut rng, &top, &pk, &m);
-        let ct3 = hom_mul(&top, &ct, &ct);
+        let ct = try_encrypt(&mut rng, &top, &pk, &m).unwrap();
+        let ct3 = try_hom_mul(&top, &ct, &ct).unwrap();
         Rns {
-            other_special: RnsBfvParams::new_with_special_prime(N, PRIMES.to_vec(), 786433, T, u, 1),
-            other_n: RnsBfvParams::new_with_special_prime(N / 2, PRIMES.to_vec(), top.special_prime(), T, u, 1),
+            other_special: RnsBfvParams::try_with_special_prime(N, PRIMES.to_vec(), 786433, T, u, 1).unwrap(),
+            other_n: RnsBfvParams::try_with_special_prime(N / 2, PRIMES.to_vec(), top.special_prime(), T, u, 1).unwrap(),
             levels: [top, mid, low],
             sks: [sk, sk_mid, sk_low],
             pk,
@@ -95,13 +98,13 @@ thread_local! {
         }
     };
     static SINGLE: Single = {
-        let p = BfvParams::new_auto_psi(N, Q1, T, SecretDist::UniformTernary, 1);
+        let p = BfvParams::try_new_auto_psi(N, Q1, T, SecretDist::UniformTernary, 1).unwrap();
         let mut rng = ChaCha20Rng::from_seed([0xF4; 32]);
         let (sk, pk) = bfv::keygen(&mut rng, &p);
-        let rk = bfv::relin::keygen_relin(&mut rng, &p, &sk, 8);
+        let rk = bfv::relin::try_keygen_relin(&mut rng, &p, &sk, 8).unwrap();
         let m: Vec<u64> = (0..N as u64).map(|i| (i * 3 + 2) % T).collect();
-        let ct = bfv::encrypt::encrypt(&mut rng, &p, &pk, &m);
-        let ct3 = bfv::ops::hom_mul(&p, &ct, &ct);
+        let ct = bfv::encrypt::try_encrypt(&mut rng, &p, &pk, &m).unwrap();
+        let ct3 = bfv::ops::try_hom_mul(&p, &ct, &ct).unwrap();
         Single { p, sk, pk, rk, m, ct, ct3 }
     };
 }
@@ -258,7 +261,9 @@ fn rns_case(b: &mut Bytes) {
         assert_eq!(dec.is_ok(), valid, "try_decrypt vs validate");
         assert_eq!(try_invariant_noise_budget(p, sk, &bad).is_ok(), valid);
         if valid {
-            assert_eq!(decrypt(p, sk, &bad), dec.unwrap(), "panicking decrypt must agree");
+            #[allow(deprecated)] // 성질 3: panic 판과 대조
+            let panicking = decrypt(p, sk, &bad);
+            assert_eq!(panicking, dec.unwrap(), "panicking decrypt must agree");
         }
         // 다른 level 의 sk 는 항상 Err.
         assert!(try_decrypt(p, &f.sks[(level + 1) % 3], &bad).is_err());
@@ -269,7 +274,9 @@ fn rns_case(b: &mut Bytes) {
             assert_eq!(r.is_ok(), valid, "try_hom_add vs validate");
             if let Ok(sum) = r {
                 assert!(sum.validate(p).is_ok(), "hom_add output out of range");
-                assert_eq!(hom_add(p, x, y), sum);
+                #[allow(deprecated)] // 성질 3: panic 판과 대조
+                let panicking = hom_add(p, x, y);
+                assert_eq!(panicking, sum);
             }
         }
         // --- HomMul
@@ -285,7 +292,9 @@ fn rns_case(b: &mut Bytes) {
         assert_eq!(r.is_ok(), valid && dim == 3, "try_relinearize vs validate");
         if let Ok(out) = r {
             assert!(out.validate(p).is_ok() && out.dim() == 2);
-            assert_eq!(relinearize(p, &bad, &f.rk), out);
+            #[allow(deprecated)] // 성질 3: panic 판과 대조
+            let panicking = relinearize(p, &bad, &f.rk);
+            assert_eq!(panicking, out);
         }
         // --- Galois: 임의 원소 / step
         let g = match b.u8() % 4 {

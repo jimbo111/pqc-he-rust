@@ -12,7 +12,7 @@ use lattice_math::primes::SEAL_N4096_Q_PRIMES;
 /// SEAL 과 같은 구조의 파라미터: `coeff_modulus` 의 **마지막 prime = special prime**, 나머지가 data level.
 /// uniform ternary, CBD η = 21 (SEAL 기본 오류 분포와 같은 σ ≈ 3.2).
 pub fn seal_params(n: usize, coeff_modulus: &[u64], t: u64) -> RnsBfvParams {
-    RnsBfvParams::from_coeff_modulus(n, coeff_modulus.to_vec(), t, SecretDist::UniformTernary, 21)
+    RnsBfvParams::try_from_coeff_modulus(n, coeff_modulus.to_vec(), t, SecretDist::UniformTernary, 21).unwrap()
 }
 
 /// SEAL `BFVDefault(4096)` 그대로: data = 처음 2 prime (72 bit), special = 마지막 prime (37 bit) → 합 109 bit,
@@ -30,7 +30,7 @@ pub const SMALL_T: u64 = 17;
 
 /// [`SMALL_N`] / [`SMALL_PRIMES`] / [`SMALL_T`] 로 만든 파라미터 (special prime 은 자동).
 pub fn small_rns_params() -> RnsBfvParams {
-    RnsBfvParams::new_auto_psi(SMALL_N, SMALL_PRIMES.to_vec(), SMALL_T, SecretDist::UniformTernary, 1)
+    RnsBfvParams::try_new_auto_psi(SMALL_N, SMALL_PRIMES.to_vec(), SMALL_T, SecretDist::UniformTernary, 1).unwrap()
 }
 
 /// 재현 가능한 의사 난수 평문: 계수 `n` 개, 각 `[0, t)`. 같은 `(n, t, seed)` 는 같은 평문.

@@ -93,6 +93,7 @@ impl RelinKey {
 
 /// Generate a relin key from `sk`. `base_bits ∉ 1..=32` 이거나 `sk` 가 다른 params 의 것이면 panic —
 /// `Result` 판은 [`try_keygen_relin`].
+#[deprecated(since = "0.2.0", note = "use try_keygen_relin: returns bfv::Error instead of panicking on invalid input")]
 pub fn keygen_relin<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &BfvParams,
@@ -149,6 +150,7 @@ pub fn try_keygen_relin<R: RngCore + CryptoRng>(
 
 /// Relinearize a 3-component ciphertext to 2-component. 입력이 3 성분이 아니거나 암호문 / 키가 검증을
 /// 통과하지 못하면 panic — `Result` 판은 [`try_relinearize`].
+#[deprecated(since = "0.2.0", note = "use try_relinearize: returns bfv::Error instead of panicking on invalid input")]
 pub fn relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Ciphertext {
     try_relinearize(params, ct, rk).unwrap_or_else(|e| panic!("bfv::relinearize: {e}"))
 }
@@ -195,10 +197,10 @@ pub fn try_relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decrypt::decrypt;
-    use crate::encrypt::encrypt;
+    use crate::decrypt::try_decrypt;
+    use crate::encrypt::try_encrypt;
     use crate::keygen::keygen;
-    use crate::ops::hom_mul;
+    use crate::ops::try_hom_mul;
     use lattice_math::mod_arith::Modulus;
     use lattice_math::poly::Poly;
     use rand_chacha::rand_core::SeedableRng;
@@ -209,16 +211,16 @@ mod tests {
         let params = BfvParams::toy_n4();
         let mut rng = ChaCha20Rng::from_seed([0xAA; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let rk = keygen_relin(&mut rng, &params, &sk, 4);
+        let rk = try_keygen_relin(&mut rng, &params, &sk, 4).unwrap();
 
         let m1 = vec![2u64, 0, 0, 0];
         let m2 = vec![3u64, 0, 0, 0];
-        let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-        let ct_prod = hom_mul(&params, &ct1, &ct2);
+        let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+        let ct_prod = try_hom_mul(&params, &ct1, &ct2).unwrap();
         assert_eq!(ct_prod.dim(), 3);
 
-        let ct_relin = relinearize(&params, &ct_prod, &rk);
+        let ct_relin = try_relinearize(&params, &ct_prod, &rk).unwrap();
         assert_eq!(ct_relin.dim(), 2);
     }
 
@@ -227,17 +229,17 @@ mod tests {
         let params = BfvParams::toy_n4();
         let mut rng = ChaCha20Rng::from_seed([0xBB; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let rk = keygen_relin(&mut rng, &params, &sk, 4);
+        let rk = try_keygen_relin(&mut rng, &params, &sk, 4).unwrap();
 
         let m1 = vec![2u64, 0, 0, 0];
         let m2 = vec![3u64, 0, 0, 0];
-        let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-        let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-        let ct_mul = hom_mul(&params, &ct1, &ct2);
-        let ct_relin = relinearize(&params, &ct_mul, &rk);
+        let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+        let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+        let ct_mul = try_hom_mul(&params, &ct1, &ct2).unwrap();
+        let ct_relin = try_relinearize(&params, &ct_mul, &rk).unwrap();
 
-        let dec_no_relin = decrypt(&params, &sk, &ct_mul);
-        let dec_relin = decrypt(&params, &sk, &ct_relin);
+        let dec_no_relin = try_decrypt(&params, &sk, &ct_mul).unwrap();
+        let dec_relin = try_decrypt(&params, &sk, &ct_relin).unwrap();
         assert_eq!(dec_no_relin, vec![6, 0, 0, 0]);
         assert_eq!(dec_relin, vec![6, 0, 0, 0]);
     }
@@ -248,7 +250,7 @@ mod tests {
         let plain_mod = Modulus::new(params.t());
         let mut rng = ChaCha20Rng::from_seed([0xCC; 32]);
         let (sk, pk) = keygen(&mut rng, &params);
-        let rk = keygen_relin(&mut rng, &params, &sk, 4);
+        let rk = try_keygen_relin(&mut rng, &params, &sk, 4).unwrap();
 
         let mut seed = 0xDEADu64;
         for _ in 0..15 {
@@ -265,13 +267,13 @@ mod tests {
             let expected = Poly::from_coeffs(m1.clone())
                 .mul_schoolbook(&Poly::from_coeffs(m2.clone()), &plain_mod);
 
-            let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-            let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-            let ct_mul = hom_mul(&params, &ct1, &ct2);
-            let ct_relin = relinearize(&params, &ct_mul, &rk);
+            let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+            let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+            let ct_mul = try_hom_mul(&params, &ct1, &ct2).unwrap();
+            let ct_relin = try_relinearize(&params, &ct_mul, &rk).unwrap();
 
-            let dec_mul = decrypt(&params, &sk, &ct_mul);
-            let dec_relin = decrypt(&params, &sk, &ct_relin);
+            let dec_mul = try_decrypt(&params, &sk, &ct_mul).unwrap();
+            let dec_relin = try_decrypt(&params, &sk, &ct_relin).unwrap();
             assert_eq!(dec_mul, expected.coeffs);
             assert_eq!(dec_relin, expected.coeffs);
         }

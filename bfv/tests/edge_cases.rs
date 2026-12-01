@@ -6,7 +6,7 @@
 //! - HomMul of constant polynomials in different positions
 //! - Cross-key decryption fails (using wrong sk)
 
-use bfv::{decrypt::decrypt, encrypt::encrypt, keygen::keygen, ops::{hom_add, hom_mul}, params::BfvParams, relin::{keygen_relin, relinearize}};
+use bfv::{decrypt::try_decrypt, encrypt::try_encrypt, keygen::keygen, ops::{try_hom_add, try_hom_mul}, params::BfvParams, relin::{try_keygen_relin, try_relinearize}};
 use cross_test_harness::Lcg64;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -17,14 +17,14 @@ fn hom_mul_squaring() {
     let params = BfvParams::toy_n4();
     let mut rng = ChaCha20Rng::from_seed([0xA1; 32]);
     let (sk, pk) = keygen(&mut rng, &params);
-    let rk = keygen_relin(&mut rng, &params, &sk, 4);
+    let rk = try_keygen_relin(&mut rng, &params, &sk, 4).unwrap();
 
     let m = vec![3u64, 0, 0, 0];
-    let ct = encrypt(&mut rng, &params, &pk, &m);
-    let ct2 = encrypt(&mut rng, &params, &pk, &m);
-    let ct_sq = hom_mul(&params, &ct, &ct2);
-    let ct_sq_relin = relinearize(&params, &ct_sq, &rk);
-    let dec = decrypt(&params, &sk, &ct_sq_relin);
+    let ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+    let ct2 = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+    let ct_sq = try_hom_mul(&params, &ct, &ct2).unwrap();
+    let ct_sq_relin = try_relinearize(&params, &ct_sq, &rk).unwrap();
+    let dec = try_decrypt(&params, &sk, &ct_sq_relin).unwrap();
     assert_eq!(dec, vec![1, 0, 0, 0]); // 3*3=9 mod 8 = 1
 }
 
@@ -36,11 +36,11 @@ fn hom_add_identity_with_zero_ct() {
 
     let m = vec![3u64, 1, 4, 1];
     let zero = vec![0u64; 4];
-    let ct_m = encrypt(&mut rng, &params, &pk, &m);
-    let ct_zero = encrypt(&mut rng, &params, &pk, &zero);
+    let ct_m = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+    let ct_zero = try_encrypt(&mut rng, &params, &pk, &zero).unwrap();
 
-    let ct_sum = hom_add(&params, &ct_m, &ct_zero);
-    let dec = decrypt(&params, &sk, &ct_sum);
+    let ct_sum = try_hom_add(&params, &ct_m, &ct_zero).unwrap();
+    let dec = try_decrypt(&params, &sk, &ct_sum).unwrap();
     assert_eq!(dec, m, "ct + Enc(0) should decrypt to original plaintext");
 }
 
@@ -52,12 +52,12 @@ fn hom_add_chain_noise_growth() {
     let (sk, pk) = keygen(&mut rng, &params);
 
     let m = vec![1u64, 0, 0, 0];
-    let mut ct_acc = encrypt(&mut rng, &params, &pk, &m);
-    let ct_one = encrypt(&mut rng, &params, &pk, &m);
+    let mut ct_acc = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+    let ct_one = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
 
     for i in 1..=7 {
-        ct_acc = hom_add(&params, &ct_acc, &ct_one);
-        let dec = decrypt(&params, &sk, &ct_acc);
+        ct_acc = try_hom_add(&params, &ct_acc, &ct_one).unwrap();
+        let dec = try_decrypt(&params, &sk, &ct_acc).unwrap();
         let expected = (i + 1) % params.t();
         assert_eq!(dec[0], expected, "after {} adds, expected {} got {}", i, expected, dec[0]);
     }
@@ -74,14 +74,14 @@ fn cross_key_decryption_fails() {
     let (sk_b, _pk_b) = keygen(&mut rng, &params);
 
     let m: Vec<u64> = (0..params.n() as u64).map(|i| (i * 7 + 3) % params.t()).collect();
-    let ct = encrypt(&mut rng, &params, &pk_a, &m);
+    let ct = try_encrypt(&mut rng, &params, &pk_a, &m).unwrap();
 
     // Correct key
-    let dec_a = decrypt(&params, &sk_a, &ct);
+    let dec_a = try_decrypt(&params, &sk_a, &ct).unwrap();
     assert_eq!(dec_a, m);
 
     // Wrong key
-    let dec_b = decrypt(&params, &sk_b, &ct);
+    let dec_b = try_decrypt(&params, &sk_b, &ct).unwrap();
     assert_ne!(dec_b, m, "wrong sk should not decrypt to original (would be a key-binding bug)");
 }
 
@@ -95,10 +95,10 @@ fn hom_mul_constant_at_different_positions() {
     // X^2 * X = X^3
     let m1 = vec![0u64, 0, 1, 0];
     let m2 = vec![0u64, 1, 0, 0];
-    let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-    let ct2 = encrypt(&mut rng, &params, &pk, &m2);
-    let ct_prod = hom_mul(&params, &ct1, &ct2);
-    let dec = decrypt(&params, &sk, &ct_prod);
+    let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+    let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
+    let ct_prod = try_hom_mul(&params, &ct1, &ct2).unwrap();
+    let dec = try_decrypt(&params, &sk, &ct_prod).unwrap();
     assert_eq!(dec, vec![0, 0, 0, 1]); // X^3
 }
 
@@ -110,14 +110,14 @@ fn hom_add_commutativity() {
 
     let m1 = vec![3, 1, 4, 1];
     let m2 = vec![5, 7, 2, 6]; // all < t=8
-    let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-    let ct2 = encrypt(&mut rng, &params, &pk, &m2);
+    let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+    let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
 
-    let ct_ab = hom_add(&params, &ct1, &ct2);
-    let ct_ba = hom_add(&params, &ct2, &ct1);
+    let ct_ab = try_hom_add(&params, &ct1, &ct2).unwrap();
+    let ct_ba = try_hom_add(&params, &ct2, &ct1).unwrap();
 
-    let dec_ab = decrypt(&params, &sk, &ct_ab);
-    let dec_ba = decrypt(&params, &sk, &ct_ba);
+    let dec_ab = try_decrypt(&params, &sk, &ct_ab).unwrap();
+    let dec_ba = try_decrypt(&params, &sk, &ct_ba).unwrap();
     assert_eq!(dec_ab, dec_ba);
 }
 
@@ -129,14 +129,14 @@ fn hom_mul_commutativity() {
 
     let m1 = vec![2u64, 1, 0, 0];
     let m2 = vec![3u64, 0, 1, 0];
-    let ct1 = encrypt(&mut rng, &params, &pk, &m1);
-    let ct2 = encrypt(&mut rng, &params, &pk, &m2);
+    let ct1 = try_encrypt(&mut rng, &params, &pk, &m1).unwrap();
+    let ct2 = try_encrypt(&mut rng, &params, &pk, &m2).unwrap();
 
-    let ct_ab = hom_mul(&params, &ct1, &ct2);
-    let ct_ba = hom_mul(&params, &ct2, &ct1);
+    let ct_ab = try_hom_mul(&params, &ct1, &ct2).unwrap();
+    let ct_ba = try_hom_mul(&params, &ct2, &ct1).unwrap();
 
-    let dec_ab = decrypt(&params, &sk, &ct_ab);
-    let dec_ba = decrypt(&params, &sk, &ct_ba);
+    let dec_ab = try_decrypt(&params, &sk, &ct_ab).unwrap();
+    let dec_ba = try_decrypt(&params, &sk, &ct_ba).unwrap();
     assert_eq!(dec_ab, dec_ba, "HomMul commutativity");
 }
 
@@ -149,8 +149,8 @@ fn n1024_random_roundtrip_many() {
     let mut lcg = Lcg64::new(0xCAFE);
     for _ in 0..5 {
         let m = lcg.vec_below(params.n(), 2); // t=2 binary
-        let ct = encrypt(&mut rng, &params, &pk, &m);
-        let dec = decrypt(&params, &sk, &ct);
+        let ct = try_encrypt(&mut rng, &params, &pk, &m).unwrap();
+        let dec = try_decrypt(&params, &sk, &ct).unwrap();
         assert_eq!(dec, m);
     }
 }

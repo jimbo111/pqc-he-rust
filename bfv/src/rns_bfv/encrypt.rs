@@ -13,6 +13,7 @@ extern crate alloc;
 /// Encrypt a plaintext polynomial `m ∈ R_t` (coefficient domain, each ∈ [0, t)).
 ///
 /// 입력이 틀리면 (평문 길이 / 범위, 공개키 모양) panic — `Result` 판은 [`try_encrypt`].
+#[deprecated(since = "0.2.0", note = "use try_encrypt: returns bfv::Error instead of panicking on invalid input")]
 pub fn encrypt<R: RngCore + CryptoRng>(
     rng: &mut R,
     params: &RnsBfvParams,
@@ -101,14 +102,14 @@ mod tests {
     fn ephemeral_u_is_uniform_even_for_sparse_secret_params() {
         let n = 1024;
         let primes = vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001];
-        let p = RnsBfvParams::new_auto_psi(n, primes, 2, SecretDist::SparseTernary(64), 21);
+        let p = RnsBfvParams::try_new_auto_psi(n, primes, 2, SecretDist::SparseTernary(64), 21).unwrap();
         let big = 1u64 << 20;
         let pk = RnsPublicKey {
             b_ntt: RnsPoly { residues: vec![vec![big; n]; 2] },
             a_ntt: RnsPoly { residues: vec![vec![0; n]; 2] },
         };
         let mut rng = ChaCha20Rng::from_seed([0x67; 32]);
-        let ct = encrypt(&mut rng, &p, &pk, &vec![0u64; n]);
+        let ct = try_encrypt(&mut rng, &p, &pk, &vec![0u64; n]).unwrap();
         let mut c0 = ct.components[0].clone();
         c0.ntt_inverse_assign(p.ntt_tables());
         let q0 = p.basis.primes()[0];
