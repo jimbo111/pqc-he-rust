@@ -173,25 +173,21 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &RnsBfvParams) -> (Rn
     let mut s_ntt = s_coeff.clone(); // s_coeff·s_ntt 는 RnsSecretKey 로 이동 → ZeroizeOnDrop
     s_ntt.ntt_forward_assign(&params.ntt_tables);
 
-    // 2. a ← uniform R_Q, per-prime
-    let mut a_ntt_residues = vec![vec![0u64; n]; k];
-    for (i, &q) in basis.primes.iter().enumerate() {
-        a_ntt_residues[i] = sample_uniform_poly(rng, n, q);
-    }
-    let a_ntt_coeff = RnsPoly { residues: a_ntt_residues };
-    let mut a_ntt = a_ntt_coeff;
-    a_ntt.ntt_forward_assign(&params.ntt_tables);
+    // 2. a ← uniform R_Q, per-prime (계수 도메인 — NTT 는 kernel 이).
+    let a_coeff: Vec<Vec<u64>> = basis.primes.iter().map(|&q| sample_uniform_poly(rng, n, q)).collect();
 
     // 3. e ← CBD error. e 노출 = s 노출 (b = −a·s + e) → drop 시 zeroize (REVIEW R-07).
     let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
-    let mut e_ntt = Zeroizing::new(signed_to_rns(&e_signed, basis));
-    e_ntt.ntt_forward_assign(&params.ntt_tables);
 
-    // 4. b = -(a*s) + e (per-prime NTT pointwise)
-    let mut b_ntt = a_ntt.clone();
-    b_ntt.pointwise_mul_assign(&s_ntt, basis); // a*s
-    b_ntt.neg_assign(basis); // -a*s
-    b_ntt.add_assign(&e_ntt, basis); // -a*s + e
+    // 4. b = -(a*s) + e — prime 별 kernel (single-prime 판과 공유).
+    let mut b_rows = Vec::with_capacity(k);
+    let mut a_rows = Vec::with_capacity(k);
+    for ((a, s), tab) in a_coeff.into_iter().zip(&s_ntt.residues).zip(params.ntt_tables.iter()) {
+        let (b, a) = crate::kernel::public_key_row(a, s, &e_signed, tab);
+        b_rows.push(b);
+        a_rows.push(a);
+    }
+    let (b_ntt, a_ntt) = (RnsPoly { residues: b_rows }, RnsPoly { residues: a_rows });
 
     (RnsSecretKey::from_polys(params, s_coeff, s_ntt), RnsPublicKey { b_ntt, a_ntt })
 }

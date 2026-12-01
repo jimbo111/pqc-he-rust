@@ -19,25 +19,13 @@ fn phase_rns(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> Re
     ct.validate(params)?;
     sk.check_shape(params)?;
 
-    let basis = &params.basis;
-
-    // Σ ct[i] · s^i (NTT domain pointwise).
-    // s^i 사본, c_i·s^i, 누적값 (= Δm + noise) 은 모두 secret → drop 시 zeroize (REVIEW R-07).
-    let mut acc_ntt = Zeroizing::new(ct.components[0].clone());
-    let mut s_pow_ntt: Zeroizing<RnsPoly> = Zeroizing::new(sk.s_ntt.clone());
-
-    for i in 1..ct.dim() {
-        let mut term = Zeroizing::new(ct.components[i].clone());
-        term.pointwise_mul_assign(&s_pow_ntt, basis);
-        acc_ntt.add_assign(&term, basis);
-        if i + 1 < ct.dim() {
-            s_pow_ntt.pointwise_mul_assign(&sk.s_ntt, basis);
-        }
+    // Σ ct[i] · s^i → INTT, prime 별 kernel (Horner — s^i 사본 / 항별 임시 다항식 없음).
+    // 누적값 (= Δm + noise) 은 secret → drop 시 zeroize (REVIEW R-07).
+    let mut m_tilde_rns = Zeroizing::new(RnsPoly::zero(params.n, params.k()));
+    for (i, (acc, tab)) in m_tilde_rns.residues.iter_mut().zip(params.ntt_tables.iter()).enumerate() {
+        let rows = ct.components.iter().map(|c| c.residues[i].as_slice());
+        crate::kernel::phase_row_into(acc, rows, &sk.s_ntt.residues[i], tab);
     }
-
-    // INTT → coefficient domain per prime.
-    let mut m_tilde_rns = acc_ntt;
-    m_tilde_rns.ntt_inverse_assign(&params.ntt_tables);
     Ok(m_tilde_rns)
 }
 
@@ -94,7 +82,7 @@ pub fn try_invariant_noise_budget(
     let phase = phase_rns(params, sk, ct)?;
     let basis = &params.basis;
     let k = basis.primes.len();
-    let t_mod_q: Vec<u64> = basis.moduli.iter().map(|m| params.t % m.q).collect();
+    let t_mod_q = params.hps.t_mod_q();
     let mut residues = Zeroizing::new(vec![0u64; k]);
     let mut max_bits = 0u32;
     for j in 0..params.n {

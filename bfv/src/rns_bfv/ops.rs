@@ -50,12 +50,13 @@ pub fn hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> R
 pub fn try_hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> Result<RnsCiphertext, Error> {
     a.validate_dim(params, 2)?;
     b.validate_dim(params, 2)?;
-    let comps = params.hps.hom_mul(
+    // 같은 암호문끼리 (`hom_mul(p, &ct, &ct)`) 면 HPS 가 확장을 한 번만 한다 (slice 주소 비교).
+    let comps = params.hps.hom_mul_rows(
         &params.ntt_tables,
-        [&a.components[0], &a.components[1]],
-        [&b.components[0], &b.components[1]],
+        [&a.components[0].residues, &a.components[1].residues],
+        [&b.components[0].residues, &b.components[1].residues],
     );
-    Ok(RnsCiphertext { components: comps.into() })
+    Ok(RnsCiphertext { components: comps.into_iter().map(RnsPoly::from_residues).collect() })
 }
 
 #[cfg(test)]
@@ -67,6 +68,17 @@ mod tests {
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
     use alloc::vec;
+
+    /// PERF-5: 같은 암호문끼리의 곱 (HPS 가 확장을 한 번만 하는 경로) 은 사본과의 곱과 bit-exact.
+    #[test]
+    fn squaring_fast_path_matches_the_general_path() {
+        let p = RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001, 0x3FFFFFFF000001], 257, crate::SecretDist::UniformTernary, 21);
+        let mut rng = ChaCha20Rng::from_seed([0x52; 32]);
+        let (_, pk) = keygen(&mut rng, &p);
+        let m: Vec<u64> = (0..p.n as u64).map(|i| (i * 5 + 1) % 257).collect();
+        let ct = encrypt(&mut rng, &p, &pk, &m);
+        assert_eq!(hom_mul(&p, &ct, &ct), hom_mul(&p, &ct, &ct.clone()));
+    }
 
     /// 이전 lifted-CRT i128 tensor (O(N²), `t·N·Q² + Q < 2^128` 한정) — HPS 와의 bit-exact 비교용 참조.
     /// **Bound**: centered 계수 `|x| ≤ Q/2` → `|d_1| ≤ N·Q²/2`, `t·d_1 + Q/2` 가 i128 에 들어가야 함

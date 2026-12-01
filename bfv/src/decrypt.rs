@@ -1,7 +1,6 @@
 //! BFV decryption: m = ⌊(t/q) · (c_0 + c_1·s + c_2·s² + ...)⌉ mod t.
 
 use alloc::vec::Vec;
-use lattice_math::ntt::ntt_inverse;
 use lattice_math::rns_poly::RnsPoly;
 use zeroize::Zeroizing;
 
@@ -18,28 +17,9 @@ extern crate alloc;
 ///
 /// 호출 전에 `ct.validate(params)` 와 `sk.check_shape(params)` 가 통과해야 한다 (`try_*` 가 보장).
 fn phase(params: &BfvParams, sk: &SecretKey, ct: &Ciphertext) -> Zeroizing<Vec<u64>> {
-    let modulus = &params.modulus;
-
-    // Σ ct[i] · s^i  in NTT domain. s^i 사본과 누적값 (= Δm + noise) 은 secret → drop 시 zeroize.
-    let mut acc_ntt = Zeroizing::new(ct.components_ntt[0].clone());
-    let mut s_pow_ntt = Zeroizing::new(sk.s_ntt.clone()); // s^1
-
-    for i in 1..ct.dim() {
-        let term = &ct.components_ntt[i];
-        for ((acc, &c), &sp) in acc_ntt.iter_mut().zip(term).zip(s_pow_ntt.iter()) {
-            *acc = modulus.add(*acc, modulus.mul(c, sp));
-        }
-        // Next power: s^(i+1) = s^i · s. Only compute if needed.
-        if i + 1 < ct.dim() {
-            for (sp, &s) in s_pow_ntt.iter_mut().zip(&sk.s_ntt) {
-                *sp = modulus.mul(*sp, s);
-            }
-        }
-    }
-
-    // INTT → coefficient domain.
-    let mut m_tilde = acc_ntt;
-    ntt_inverse(&mut m_tilde, &params.ntt);
+    // Horner + INTT — RNS 판과 같은 prime 별 kernel. 누적값 (= Δm + noise) 은 secret → drop 시 zeroize.
+    let mut m_tilde = Zeroizing::new(alloc::vec![0u64; params.n]);
+    crate::kernel::phase_row_into(&mut m_tilde, ct.components_ntt.iter().map(Vec::as_slice), &sk.s_ntt, &params.ntt);
     m_tilde
 }
 

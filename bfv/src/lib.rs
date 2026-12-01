@@ -121,6 +121,7 @@
 extern crate alloc;
 
 pub mod error;
+mod kernel;
 pub mod params;
 pub mod secret;
 pub mod security;
