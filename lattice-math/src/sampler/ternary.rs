@@ -1,6 +1,7 @@
 //! Ternary `{-1, 0, 1}` sampling.
 //!
-//! - [`sample_ternary_uniform_signed`] / [`sample_ternary_uniform`]: 각 계수 독립 균등 {−1, 0, 1}.
+//! - [`sample_ternary_uniform_signed`]: 각 계수 독립 균등 {−1, 0, 1} (mod-q 표현은
+//!   [`crate::sampler::signed_to_mod`] 로 — RNS 에서는 같은 signed 벡터를 prime 마다 옮긴다).
 //!   HE Standard 보안 표와 SEAL 이 전제하는 분포 (결정 B11 기본값). **constant-time** —
 //!   byte 를 뽑아 255 를 버리고 (확률 1/256, 출력과 독립) `mod 3` 후 branchless 매핑.
 //! - [`sample_ternary_hw`]: 정확히 h 개만 ±1 인 sparse 벡터 (Fisher-Yates, index 는 rejection sampling —
@@ -37,14 +38,6 @@ pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i
         *c = r - 3 * is_two;
     }
     buf.fill(0);
-    out
-}
-
-/// 균등 ternary, `[0, q)` 표현 (`−1 → q − 1`). Constant-time.
-pub fn sample_ternary_uniform<R: RngCore>(rng: &mut R, n: usize, q: u64) -> Vec<u64> {
-    let mut signed = sample_ternary_uniform_signed(rng, n);
-    let out = signed.iter().map(|&x| crate::sampler::signed_to_mod(x, q)).collect();
-    signed.fill(0);
     out
 }
 
@@ -105,11 +98,6 @@ mod tests {
         for v in [-1, 0, 1] {
             // 기대 10_000, σ ≈ 82 → ±5σ.
             assert!((count(v) - 10_000.0).abs() < 410.0, "value {v}: {}", count(v));
-        }
-        let q = 7681u64;
-        let m = sample_ternary_uniform(&mut ChaCha20Rng::from_seed([9u8; 32]), 30_000, q);
-        for (x, y) in s.iter().zip(&m) {
-            assert_eq!(crate::sampler::signed_to_mod(*x, q), *y);
         }
     }
 

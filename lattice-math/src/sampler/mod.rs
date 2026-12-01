@@ -18,7 +18,7 @@ pub mod ternary;
 pub mod uniform;
 
 pub use cbd::{sample_cbd_poly, sample_cbd_signed};
-pub use ternary::{sample_ternary_hw, sample_ternary_uniform, sample_ternary_uniform_signed};
+pub use ternary::{sample_ternary_hw, sample_ternary_uniform_signed};
 pub use uniform::sample_uniform_poly;
 
 /// signed `x` (|x| < q) → `[0, q)` 표현, **branchless** (secret 값 의존 분기 없음).

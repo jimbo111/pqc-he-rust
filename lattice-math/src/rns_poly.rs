@@ -55,6 +55,10 @@ impl RnsPoly {
 
     /// Lift each coefficient from RNS to u128 via exact CRT. **Q < 2^127 전용** (`basis.q_total` 이 `Some`).
     /// Output length = N, each value ∈ [0, Q).
+    ///
+    /// **테스트 reference 전용** — 문서에서 숨긴다 (variable-time u128 `%`, 큰 Q 에서 panic). `bfv` 의 lifted
+    /// reference 테스트가 쓰므로 feature 로 가리지는 않는다.
+    #[doc(hidden)]
     pub fn to_lifted_u128(&self, basis: &RnsBasis) -> Vec<u128> {
         let n = self.n();
         assert_eq!(self.k(), basis.primes.len());
@@ -67,6 +71,9 @@ impl RnsPoly {
     }
 
     /// Construct RnsPoly from lifted u128 coefficients (each ∈ [0, Q)).
+    ///
+    /// **테스트 reference 전용** — 문서에서 숨긴다 ([`Self::to_lifted_u128`] 의 짝).
+    #[doc(hidden)]
     pub fn from_lifted_u128(lifted: &[u128], basis: &RnsBasis) -> Self {
         let n = lifted.len();
         let k = basis.primes.len();
