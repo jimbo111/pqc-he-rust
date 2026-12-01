@@ -1,9 +1,10 @@
-//! prime 하나에 대한 BFV 핵심 loop — single-prime ([`crate::keygen`], [`crate::encrypt`], [`crate::decrypt`]) 과
-//! RNS ([`crate::rns_bfv`], prime 마다 한 번씩 호출) 이 **같은 코드**를 쓴다 (REF-13).
+//! prime 하나에 대한 BFV 핵심 loop — [`crate::rns_bfv`] 가 prime 마다 한 번씩 부른다.
 //!
-//! single-prime BFV 는 k = 1 인 RNS 다: RNG 를 쓰는 순서 (`s`, `a`, `e` / `u`, `e1`, `e2`) 가 같고 prime 별 산술이
-//! 같으므로, 같은 seed 에서 두 경로의 키 · 암호문은 bit 단위로 같다 (테스트
-//! `single_prime_is_bit_identical_to_k1_rns`). RNG 는 여기서 쓰지 않는다 — 호출자가 signed 표본을 넘긴다.
+//! single-prime BFV 는 k = 1 인 RNS 다 (REF-13): 최상위 모듈의 keygen / encrypt / decrypt / HomAdd / HomMul 은
+//! 자체 산술 없이 [`crate::rns_bfv`] 의 본체를 k = 1 로 부른다 ([`crate::BfvParams`] 가 k = 1 params 를 감싸고,
+//! 암호문 · 키는 `slice::from_ref` 로 한 행짜리 view 가 된다 — 복사 없음). 그래서 같은 seed 에서 두 변종의 키 ·
+//! 암호문은 bit 단위로 같다 (테스트 `single_prime_is_bit_identical_to_k1_rns`,
+//! `single_prime_fixed_seed_pipeline_hash_is_pinned`). RNG 는 여기서 쓰지 않는다 — 호출자가 signed 표본을 넘긴다.
 //!
 //! 모든 함수는 secret 을 다룬다 (오차, ephemeral `u`, 평문, phase). 산술은 Barrett / Shoup 곱과 mask 보정뿐이고
 //! (secret 의존 분기 · 나눗셈 없음), secret 임시값은 `Zeroizing` 이다. 여러 항의 합은 u128 에 모아 Barrett 을
@@ -13,6 +14,12 @@ use alloc::vec::Vec;
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::sampler::signed_to_mod;
 use zeroize::Zeroizing;
+
+/// k = 1 RNS 다항식 (행 하나) 의 그 행을 꺼낸다 — single-prime 타입으로 옮길 때 (복사 없음). 행이 없으면 panic.
+pub(crate) fn only_row(rows: Vec<Vec<u64>>) -> Vec<u64> {
+    debug_assert_eq!(rows.len(), 1, "single-prime view must have exactly one RNS row");
+    rows.into_iter().next().expect("k = 1")
+}
 
 /// signed 작은 계수 (`|x| < q`) → mod q (branchless) → NTT.
 pub(crate) fn signed_to_ntt(x: &[i64], tab: &NttTables) -> Vec<u64> {

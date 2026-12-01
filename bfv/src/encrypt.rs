@@ -1,28 +1,14 @@
 //! BFV encryption: ct = (b*u + e_1 + Δ*m, a*u + e_2) in NTT domain.
 
-use lattice_math::sampler::sample_cbd_signed;
+use alloc::vec::Vec;
 use rand_core::{CryptoRng, RngCore};
-use zeroize::Zeroizing;
 
 use crate::ciphertext::Ciphertext;
 use crate::error::Error;
 use crate::keygen::PublicKey;
 use crate::params::BfvParams;
-use crate::secret::SecretDist;
 
 extern crate alloc;
-
-/// 평문 검증: 길이 N, 모든 계수 `< t`. 평문은 secret 이므로 **위치에 따라 일찍 끝내지 않는다** (전체를 훑어
-/// 결과 하나만 분기).
-pub(crate) fn check_plaintext(m_coeff: &[u64], n: usize, t: u64) -> Result<(), Error> {
-    if m_coeff.len() != n {
-        return Err(Error::Dimension { what: "plaintext", expected: n, got: m_coeff.len() });
-    }
-    if m_coeff.iter().fold(false, |bad, &c| bad | (c >= t)) {
-        return Err(Error::PlaintextRange);
-    }
-    Ok(())
-}
 
 /// Encrypt a plaintext polynomial `m ∈ R_t` (coefficient domain, each coefficient ∈ [0, t)).
 ///
@@ -44,37 +30,17 @@ pub fn try_encrypt<R: RngCore + CryptoRng>(
     pk: &PublicKey,
     m_coeff: &[u64],
 ) -> Result<Ciphertext, Error> {
-    check_plaintext(m_coeff, params.n(), params.t())?;
-    pk.validate(params)?;
-
-    let n = params.n();
-
-    // Sample u (ternary), e1, e2 (CBD). 모두 ephemeral secret — u 를 알면 이 암호문이 복호화됨
-    // (c0 − b·u − e1 = Δm). → 전부 drop 시 zeroize (REVIEW R-07).
-    // u 는 `params.secret_dist()` 와 무관하게 **항상 uniform ternary** (BFV-6): sparse 는 장기 secret s 의
-    // noise 를 줄이려는 opt-in 이고, u 까지 sparse 면 암호문마다 sparse-secret RLWE 표본 (a, a·u + e2) 이 된다.
-    let u_signed = SecretDist::UniformTernary.sample_signed(rng, n);
-    let e1_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta()));
-    let e2_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta()));
-
-    // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 — RNS 판과 같은 prime 별 kernel.
-    let (c0_ntt, c1_ntt) = crate::kernel::encrypt_row(
-        &u_signed,
-        &e1_signed,
-        &e2_signed,
-        m_coeff,
-        params.delta(),
-        &pk.b_ntt,
-        &pk.a_ntt,
-        params.ntt_tables(),
-    );
-
-    Ok(Ciphertext { components_ntt: vec![c0_ntt, c1_ntt] })
+    // k = 1 RNS 암호화 그대로 (REF-13): 공개키는 한 행짜리 view, 출력 행은 옮겨 담는다 — 표본 (`u` 는 항상 uniform
+    // ternary — BFV-6, `e1`, `e2`), RNG 순서, zeroize 는 [`crate::rns_bfv::encrypt`] 의 본체가 한다.
+    let row = core::slice::from_ref::<Vec<u64>>;
+    let rows = crate::rns_bfv::encrypt::encrypt_rows(rng, params.rns(), row(&pk.b_ntt), row(&pk.a_ntt), m_coeff)?;
+    Ok(Ciphertext::from_rows(rows))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SecretDist;
     use lattice_math::ntt::ntt_inverse;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;

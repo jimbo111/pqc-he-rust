@@ -4,6 +4,11 @@
 //! - 최상위 모듈: **single-prime** (`q` 64-bit 1개) — keygen/encrypt/decrypt/HomAdd/HomMul/relin (base 2^w)/batching.
 //! - [`rns_bfv`]: **multi-prime RNS** — keygen/encrypt/decrypt/HomAdd/HomMul/relin (special prime)/mod switch.
 //!
+//! **산술 구현은 하나다** (REF-13): single-prime 변종은 k = 1 인 RNS 변종이다. [`BfvParams`] 는 data prime 하나짜리
+//! `RnsBfvParams` (special prime 없음) 를 감싸고, 최상위 keygen / encrypt / decrypt / noise budget / HomAdd / HomMul
+//! 은 [`rns_bfv`] 의 본체를 그대로 부른다 — 암호문 · 키는 한 행짜리 view 로 넘어가 다항식 복사가 없고, 같은 seed 에서
+//! 두 변종의 출력은 bit 단위로 같다. single-prime 쪽에 따로 남는 알고리즘은 base-2^w relin ([`relin`]) 뿐이다.
+//!
 //! HomMul 은 두 변종 모두 **HPS** ([`rns_bfv::hps`]) — 보조 basis 위 NTT tensor + exact RNS scale-and-round,
 //! Q 크기 제한 없음 (SEAL n=4096, Q≈2^109 동작). 이전 lifted-i128 구현은 bit-exact 비교용 test reference 로만
 //! 남는다. SEAL cross-check 는 stub (build.rs 없음 — 결정 B2).

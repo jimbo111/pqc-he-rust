@@ -1,6 +1,5 @@
 //! Multi-prime BFV encrypt.
 
-use lattice_math::rns_poly::RnsPoly;
 use lattice_math::sampler::sample_cbd_signed;
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
@@ -8,7 +7,7 @@ use zeroize::Zeroizing;
 use super::ciphertext::RnsCiphertext;
 use super::keygen::RnsPublicKey;
 use super::params::RnsBfvParams;
-use crate::error::Error;
+use crate::error::{check_rows, Error};
 use crate::secret::SecretDist;
 
 extern crate alloc;
@@ -33,8 +32,35 @@ pub fn try_encrypt<R: RngCore + CryptoRng>(
     pk: &RnsPublicKey,
     m_coeff: &[u64],
 ) -> Result<RnsCiphertext, Error> {
-    crate::encrypt::check_plaintext(m_coeff, params.n, params.t)?;
-    pk.validate(params)?;
+    let [c0, c1] = encrypt_rows(rng, params, &pk.b_ntt.residues, &pk.a_ntt.residues, m_coeff)?;
+    Ok(RnsCiphertext::from_rows([c0, c1]))
+}
+
+/// 평문 검증: 길이 N, 모든 계수 `< t`. 평문은 secret 이므로 **위치에 따라 일찍 끝내지 않는다** (전체를 훑어
+/// 결과 하나만 분기).
+fn check_plaintext(m_coeff: &[u64], n: usize, t: u64) -> Result<(), Error> {
+    if m_coeff.len() != n {
+        return Err(Error::Dimension { what: "plaintext", expected: n, got: m_coeff.len() });
+    }
+    if m_coeff.iter().fold(false, |bad, &c| bad | (c >= t)) {
+        return Err(Error::PlaintextRange);
+    }
+    Ok(())
+}
+
+/// 암호화의 본체 — 검증 (평문, 공개키 행) + 표본 + prime 별 kernel. 출력 `[c0, c1]`, 각각 `[prime][계수]` (NTT).
+/// RNS 와 single-prime (k = 1 view: `pk_b` / `pk_a` 가 한 행짜리 slice) 이 공유한다 (REF-13). 오류면 RNG 를 쓰지
+/// 않는다.
+pub(crate) fn encrypt_rows<R: RngCore + CryptoRng>(
+    rng: &mut R,
+    params: &RnsBfvParams,
+    pk_b: &[Vec<u64>],
+    pk_a: &[Vec<u64>],
+    m_coeff: &[u64],
+) -> Result<[Vec<Vec<u64>>; 2], Error> {
+    check_plaintext(m_coeff, params.n, params.t)?;
+    check_rows("public key b", pk_b, params.basis.primes(), params.n)?;
+    check_rows("public key a", pk_a, params.basis.primes(), params.n)?;
     let n = params.n;
     let k = params.k();
 
@@ -45,7 +71,7 @@ pub fn try_encrypt<R: RngCore + CryptoRng>(
     let e1_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
     let e2_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta));
 
-    // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 (NTT) — prime 별 kernel (single-prime 판과 공유).
+    // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 (NTT) — prime 별 kernel (single-prime 판은 이 함수를 k = 1 로 부른다).
     let mut c0 = Vec::with_capacity(k);
     let mut c1 = Vec::with_capacity(k);
     for (i, tab) in params.ntt_tables().iter().enumerate() {
@@ -55,21 +81,20 @@ pub fn try_encrypt<R: RngCore + CryptoRng>(
             &e2_signed,
             m_coeff,
             params.delta_rns[i],
-            &pk.b_ntt.residues[i],
-            &pk.a_ntt.residues[i],
+            &pk_b[i],
+            &pk_a[i],
             tab,
         );
         c0.push(r0);
         c1.push(r1);
     }
-    let (c0, c1) = (RnsPoly { residues: c0 }, RnsPoly { residues: c1 });
-
-    Ok(RnsCiphertext { components: vec![c0, c1] })
+    Ok([c0, c1])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lattice_math::rns_poly::RnsPoly;
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 

@@ -72,6 +72,12 @@ impl BfvParams {
         self.rns.hps()
     }
 
+    /// k = 1 RNS view — single-prime 연산이 [`crate::rns_bfv`] 의 구현으로 위임할 때 쓴다. special prime 이 없으므로
+    /// crate 밖으로 내주지 않는다.
+    pub(crate) fn rns(&self) -> &RnsBfvParams {
+        &self.rns
+    }
+
     /// secret 분포만 바꾼 사본 — **다시 검증한다** (`SparseTernary(h)` 의 h 범위 등). table 은 공유.
     /// 필드를 직접 고치던 `params.secret_dist() = …` 의 대체.
     pub fn with_secret_dist(self, secret_dist: SecretDist) -> Result<Self, ParamError> {

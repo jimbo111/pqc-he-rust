@@ -1,16 +1,18 @@
 //! BFV key generation — sk (ternary), pk = (-a*s + e, a).
 //!
 //! sk 는 coefficient 도메인 (decrypt 직관성 위해), pk 는 NTT 도메인 (encrypt mul 빠르게).
+//!
+//! 키 생성 · 외부 키 검증은 k = 1 인 RNS 구현 ([`mod@crate::rns_bfv::keygen`]) 을 그대로 부른다 (REF-13) — 이 모듈은
+//! single-prime 키 타입 (공개 API) 과 그 모양 검사만 갖는다.
 
 use alloc::vec::Vec;
-use lattice_math::mod_arith::ct_mask;
-use lattice_math::ntt::ntt_forward;
-use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
 use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{check_rows, Error};
+use crate::kernel::only_row;
 use crate::params::BfvParams;
+use crate::rns_bfv::RnsSecretKey;
 
 extern crate alloc;
 
@@ -52,28 +54,20 @@ impl PublicKey {
     }
 }
 
-/// `c` 가 mod `q` 의 ternary 표현 ({0, 1, q − 1}) 이 **아니면** 0 이 아닌 값. secret 에 분기하지 않는다
-/// (비교 결과를 [`ct_mask`] 로 mask 화).
-pub(crate) fn not_ternary(c: u64, q: u64) -> u64 {
-    !(ct_mask(c == 0) | ct_mask(c == 1) | ct_mask(c == q - 1))
-}
-
 impl SecretKey {
     /// 외부 계수 (coefficient 도메인, mod q 의 ternary 표현 {0, 1, q − 1}) 로부터 생성. NTT cache 는 여기서
     /// 만든다. 길이 ≠ N → [`Error::Dimension`], ternary 가 아님 → [`Error::InvalidSecretKey`] (어느 계수가
     /// 틀렸는지는 알리지 않는다 — 전체를 훑은 뒤 결과 하나만 분기). 입력 벡터는 키로 이동하거나 zeroize 된다.
     pub fn from_coeffs(params: &BfvParams, coeffs: Vec<u64>) -> Result<Self, Error> {
-        let coeffs = Zeroizing::new(coeffs);
-        if coeffs.len() != params.n() {
-            return Err(Error::Dimension { what: "secret key", expected: params.n(), got: coeffs.len() });
-        }
-        if coeffs.iter().fold(0u64, |bad, &c| bad | not_ternary(c, params.q())) != 0 {
-            return Err(Error::InvalidSecretKey);
-        }
-        let s_coeff = coeffs.to_vec();
-        let mut s_ntt = s_coeff.clone();
-        ntt_forward(&mut s_ntt, params.ntt_tables());
-        Ok(SecretKey { s_coeff, s_ntt })
+        // k = 1 RNS 키의 검증 (길이, ternary — mask 산술) 과 NTT 를 그대로 쓴다 (REF-13). 입력 벡터는 그쪽에서
+        // `Zeroizing` 으로 감싸진다.
+        RnsSecretKey::from_coeff_residues(params.rns(), alloc::vec![coeffs]).map(Self::from_rns)
+    }
+
+    /// k = 1 RNS 비밀키의 두 행 (계수 · NTT) 을 옮겨 담는다 — 복사 없음. 비워진 RNS 키는 여기서 drop 된다.
+    fn from_rns(sk: RnsSecretKey) -> Self {
+        let (s_coeff, s_ntt) = sk.into_single_rows();
+        SecretKey { s_coeff, s_ntt }
     }
 
     /// coefficient 도메인 계수의 사본 (mod q 의 ternary 표현) — drop 시 zeroize. 직렬화 / 외부 oracle 용.
@@ -94,27 +88,11 @@ impl SecretKey {
 
 /// BFV keygen. Returns `(sk, pk)`.
 pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &BfvParams) -> (SecretKey, PublicKey) {
-    let n = params.n();
-
-    // 1. s ← params.secret_dist (기본 uniform ternary, CT). s_coeff / s_ntt 는 SecretKey 로 이동
-    //    (ZeroizeOnDrop) — signed 중간값만 Zeroizing.
-    let s_signed = params.secret_dist().sample_signed(rng, n);
-    let s_coeff: Vec<u64> = s_signed.iter().map(|&x| signed_to_mod(x, params.q())).collect();
-    let mut s_ntt = s_coeff.clone();
-    ntt_forward(&mut s_ntt, params.ntt_tables());
-
-    // 2. a ← uniform R_q
-    let a_coeff = sample_uniform_poly(rng, n, params.q());
-
-    // 3. e ← CBD error
-    // e 는 s 만큼 민감: b = −a·s + e 이므로 e 를 알면 NTT 도메인에서 s = (e − b)/a.
-    // → drop 시 zeroize (REVIEW R-07).
-    let e_signed = Zeroizing::new(sample_cbd_signed(rng, n, params.cbd_eta()));
-
-    // 4. b = -a*s + e (NTT domain pointwise) — RNS 판과 같은 prime 별 kernel.
-    let (b_ntt, a_ntt) = crate::kernel::public_key_row(a_coeff, &s_ntt, &e_signed, params.ntt_tables());
-
-    (SecretKey { s_coeff, s_ntt }, PublicKey { b_ntt, a_ntt })
+    // k = 1 RNS keygen 그대로 (REF-13): 표본 (`s`, `a`, `e`) 과 RNG 순서, `e` 의 zeroize 는 그쪽 본체가 한다.
+    // 키의 행은 single-prime 타입으로 옮긴다 (복사 없음; `SecretKey` 도 `ZeroizeOnDrop`).
+    let (sk, pk) = crate::rns_bfv::keygen(rng, params.rns());
+    let pk = PublicKey { b_ntt: only_row(pk.b_ntt.residues), a_ntt: only_row(pk.a_ntt.residues) };
+    (SecretKey::from_rns(sk), pk)
 }
 
 #[cfg(test)]

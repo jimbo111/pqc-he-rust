@@ -3,8 +3,9 @@
 use alloc::vec::Vec;
 use zeroize::Zeroize;
 
-use crate::error::{check_dim, check_rows, Error, MAX_CIPHERTEXT_COMPONENTS};
+use crate::error::{Error, MAX_CIPHERTEXT_COMPONENTS};
 use crate::params::BfvParams;
+use crate::rns_bfv::ciphertext::{validate_rows, CtRows};
 
 extern crate alloc;
 
@@ -18,7 +19,22 @@ pub struct Ciphertext {
     pub components_ntt: Vec<Vec<u64>>,
 }
 
+/// single-prime 암호문 = 성분마다 행이 하나인 RNS 암호문 (k = 1) — 복사 없이 그렇게 읽는다 (REF-13).
+impl CtRows for Ciphertext {
+    fn dim(&self) -> usize {
+        self.components_ntt.len()
+    }
+    fn rows(&self, i: usize) -> &[Vec<u64>] {
+        core::slice::from_ref(&self.components_ntt[i])
+    }
+}
+
 impl Ciphertext {
+    /// k = 1 RNS 연산 본체의 출력 (성분 × 한 행) 을 옮겨 담는다 — 다항식 복사 없음.
+    pub(crate) fn from_rows(components: impl IntoIterator<Item = Vec<Vec<u64>>>) -> Self {
+        Self { components_ntt: components.into_iter().map(crate::kernel::only_row).collect() }
+    }
+
     /// 차원 (= length of components, k+1 for k-degree).
     pub fn dim(&self) -> usize {
         self.components_ntt.len()
@@ -31,16 +47,12 @@ impl Ciphertext {
 
     /// 모양·범위 검증 (BFV-3): 성분 2..=[`MAX_CIPHERTEXT_COMPONENTS`] 개, 각 성분 길이 N, 모든 residue `< q`.
     pub fn validate(&self, params: &BfvParams) -> Result<(), Error> {
-        check_dim(self.dim(), 2, MAX_CIPHERTEXT_COMPONENTS)?;
-        self.components_ntt.iter().try_for_each(|c| {
-            check_rows("ciphertext component", core::slice::from_ref(c), &[params.q()], params.n())
-        })
+        validate_rows(self, params.rns(), 2, MAX_CIPHERTEXT_COMPONENTS)
     }
 
-    /// [`Self::validate`] + 성분 수가 정확히 `dim`.
+    /// [`Self::validate`] + 성분 수가 정확히 `dim` (`2..=MAX_CIPHERTEXT_COMPONENTS` 안의 값).
     pub(crate) fn validate_dim(&self, params: &BfvParams, dim: usize) -> Result<(), Error> {
-        check_dim(self.dim(), dim, dim)?;
-        self.validate(params)
+        validate_rows(self, params.rns(), dim, dim)
     }
 }
 

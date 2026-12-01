@@ -4,11 +4,10 @@
 //! - HomMul: HPS ([`super::hps`]) — O(k'·N log N), Q 크기 제한 없음 (REVIEW R-22, R-26).
 
 use alloc::vec::Vec;
-use lattice_math::rns_poly::RnsPoly;
 
-use super::ciphertext::RnsCiphertext;
+use super::ciphertext::{validate_rows, CtRows, RnsCiphertext};
 use super::params::RnsBfvParams;
-use crate::error::Error;
+use crate::error::{Error, MAX_CIPHERTEXT_COMPONENTS};
 
 extern crate alloc;
 
@@ -22,20 +21,28 @@ pub fn hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> R
 /// [`hom_add`] 의 `Result` 판 (BFV-3). residue ≥ q_i 인 입력은 이전에 release 빌드에서 panic 없이 q_i 이상인
 /// residue 를 그대로 내보냈다 (오염된 결과가 이후 연산으로 퍼짐) — 이제 [`Error::ResidueOutOfRange`].
 pub fn try_hom_add(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> Result<RnsCiphertext, Error> {
-    a.validate(params)?;
-    b.validate(params)?;
-    let max_dim = a.dim().max(b.dim());
-    let k = params.k();
-    let zero_poly = || RnsPoly::zero(params.n, k);
-    let mut comps = Vec::with_capacity(max_dim);
-    for i in 0..max_dim {
-        let mut row = if i < a.dim() { a.components[i].clone() } else { zero_poly() };
-        if i < b.dim() {
-            row.add_assign(&b.components[i], &params.basis);
-        }
-        comps.push(row);
-    }
-    Ok(RnsCiphertext { components: comps })
+    Ok(RnsCiphertext::from_rows(add_rows(params, a, b)?))
+}
+
+/// HomAdd 의 본체 — 검증 + 성분별 · prime 별 덧셈. 출력 `[성분][prime][계수]`. RNS 와 single-prime (k = 1 view)
+/// 이 공유한다 (REF-13). 한쪽에만 있는 성분 (2 성분 + 3 성분) 은 그대로 복사된다 (0 을 더한 것과 같은 값).
+pub(crate) fn add_rows(params: &RnsBfvParams, a: &impl CtRows, b: &impl CtRows) -> Result<Vec<Vec<Vec<u64>>>, Error> {
+    validate_rows(a, params, 2, MAX_CIPHERTEXT_COMPONENTS)?;
+    validate_rows(b, params, 2, MAX_CIPHERTEXT_COMPONENTS)?;
+    let moduli = params.basis.moduli();
+    Ok((0..a.dim().max(b.dim()))
+        .map(|i| match (i < a.dim(), i < b.dim()) {
+            (true, true) => a
+                .rows(i)
+                .iter()
+                .zip(b.rows(i))
+                .zip(moduli)
+                .map(|((x, y), m)| x.iter().zip(y).map(|(&x, &y)| m.add(x, y)).collect())
+                .collect(),
+            (true, false) => a.rows(i).to_vec(),
+            _ => b.rows(i).to_vec(),
+        })
+        .collect())
 }
 
 /// HomMul (2-comp × 2-comp → 3-comp) — HPS. 입력·출력 NTT 도메인.
@@ -48,19 +55,22 @@ pub fn hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> R
 /// [`hom_mul`] 의 `Result` 판 (BFV-3): 두 입력 모두 정확히 2 성분 ([`Error::ComponentCount`]) + 모양·범위.
 /// 이전엔 첫 성분의 N 만 봐서 둘째 성분의 소수 개수가 다르면 HPS 안쪽에서 panic 했다.
 pub fn try_hom_mul(params: &RnsBfvParams, a: &RnsCiphertext, b: &RnsCiphertext) -> Result<RnsCiphertext, Error> {
-    a.validate_dim(params, 2)?;
-    b.validate_dim(params, 2)?;
+    Ok(RnsCiphertext::from_rows(mul_rows(params, a, b)?))
+}
+
+/// HomMul 의 본체 — 검증 (정확히 2 성분) + HPS. 출력 `[성분; 3][prime][계수]`. RNS 와 single-prime (k = 1 view)
+/// 이 공유한다 (REF-13).
+pub(crate) fn mul_rows(params: &RnsBfvParams, a: &impl CtRows, b: &impl CtRows) -> Result<[Vec<Vec<u64>>; 3], Error> {
+    validate_rows(a, params, 2, 2)?;
+    validate_rows(b, params, 2, 2)?;
     // 같은 암호문끼리 (`hom_mul(p, &ct, &ct)`) 면 HPS 가 확장을 한 번만 한다 (slice 주소 비교).
-    let comps = params.hps.hom_mul_rows(
-        [&a.components[0].residues, &a.components[1].residues],
-        [&b.components[0].residues, &b.components[1].residues],
-    );
-    Ok(RnsCiphertext { components: comps.into_iter().map(RnsPoly::from_residues).collect() })
+    Ok(params.hps.hom_mul_rows([a.rows(0), a.rows(1)], [b.rows(0), b.rows(1)]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lattice_math::rns_poly::RnsPoly;
     use crate::rns_bfv::decrypt::decrypt;
     use crate::rns_bfv::encrypt::encrypt;
     use crate::rns_bfv::keygen::keygen;
