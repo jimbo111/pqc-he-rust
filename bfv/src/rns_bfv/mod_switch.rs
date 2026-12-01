@@ -17,20 +17,12 @@ extern crate alloc;
 ///
 /// ψ_i 는 `params.psis` 에서 그대로 가져온다 — 재탐색 없음. (이전 brute-force 재탐색은
 /// 36-bit SEAL prime 에서 비현실적이었고, 다른 ψ 를 고르면 상위 level 의 NTT-domain 데이터와
-/// 호환되지 않는 table 이 생겼다.)
+/// 호환되지 않는 table 이 생겼다.) **special prime 은 그대로 유지**한다 — 상위 level 에서 만든
+/// relin / Galois key 가 하위 level 에서도 동작하고, `security_level()` 은 `bits(Q') + bits(P)` 로 판정.
 pub fn next_level_params(params: &RnsBfvParams) -> RnsBfvParams {
     let k = params.k();
     assert!(k >= 2, "cannot drop prime from single-prime basis");
-    let new_primes: Vec<u64> = params.basis.primes[..k - 1].to_vec();
-    let new_psis: Vec<u64> = params.psis[..k - 1].to_vec();
-    RnsBfvParams::new(
-        params.n,
-        new_primes,
-        new_psis,
-        params.t,
-        params.secret_dist,
-        params.cbd_eta,
-    )
+    params.try_lower_level(k - 1).unwrap_or_else(|e| panic!("RnsBfvParams: {e}"))
 }
 
 /// Switch ciphertext from `from` (basis Q) to `to` (basis Q' = Q / q_ℓ, 마지막 prime 제거).

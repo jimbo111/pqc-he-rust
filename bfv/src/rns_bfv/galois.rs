@@ -7,7 +7,8 @@
 //!
 //! 암호문에 σ_g 를 성분별로 적용하면 `c0(X^g) + c1(X^g)·s(X^g)` — 비밀이 `s(X^g)` 로 바뀐다. 그래서
 //! `c1(X^g)` 를 `s(X^g) → s` key-switching key ([`super::relin::KeySwitchKey`], relin 과 같은 special-prime
-//! hybrid 방식) 로 바꿔 `(c0(X^g) + δ_b, δ_a)` 를 만든다. 잡음 비용 ≈ relin (≤ 1 bit).
+//! hybrid 방식) 로 바꿔 `(c0(X^g) + δ_b, δ_a)` 를 만든다. 잡음 비용: special prime 이 61 bit 면 ≤ 1 bit,
+//! SEAL 구조 (P ≈ q_i) 면 fresh 암호문에서 ≈ 3 bit (SEAL 과 동일 — `dir/noise-notes.md` §3.5).
 //!
 //! 2026-11-10: SEAL 4.3.2 `rotate_rows` / `rotate_columns` 와 대조 (`bfv/tests/cross_check_seal.rs` 시나리오 7).
 

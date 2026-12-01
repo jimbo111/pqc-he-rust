@@ -7,6 +7,8 @@
 //! - secret 이 [`SecretDist::UniformTernary`] 가 아니면 `None` — sparse secret 은 표의 전제 밖.
 //! - error 표준편차 `σ = √(η/2)` 가 3.19 미만 (`η < 21`) 이면 `None` — 표는 σ ≈ 3.19 기준.
 //! - `log₂ q` 는 SEAL 처럼 **각 prime 비트 수의 합** (곱의 비트 수보다 크거나 같음 → 보수적).
+//! - RNS 변종은 data prime 에 **key-switching special prime 을 더한** 비트 수로 판정한다
+//!   ([`crate::rns_bfv::RnsBfvParams::total_modulus_bits`]) — eval key 가 `R_{Q·P}` 위의 RLWE 표본이기 때문.
 //! - 표에 없는 N (< 1024 등) 은 `None`.
 //!
 //! `None` 은 "안전하지 않다" 가 아니라 "이 표로 주장할 수 없다" 는 뜻이다.

@@ -19,6 +19,8 @@
 //!   (Fisher-Yates), 공개값 전용 `pow`/`inv`. 컴파일러 수준 CT 보장은 아니다.
 //! - 보안 수준: [`params::BfvParams::security_level`] / [`rns_bfv::RnsBfvParams::security_level`] —
 //!   HE Standard ternary 표, uniform secret + CBD η ≥ 21 일 때만 값을 낸다. preset (`toy_*`) 은 `None`.
+//!   RNS 변종은 **key-switching special prime 까지 포함한 `Q·P`** 로 판정한다 (relin / Galois key 가 그 modulus
+//!   위의 RLWE 표본) — SEAL 과 같은 구조는 [`rns_bfv::RnsBfvParams::from_coeff_modulus`].
 //!
 //! Phase 진행 상태는 [`../../dir/README.md`](../../dir/README.md) 참조.
 

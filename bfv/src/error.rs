@@ -61,6 +61,9 @@ pub enum ParamError {
     },
     /// `SparseTernary(h)` 의 h 가 0 이거나 N 초과.
     SparseWeight(usize),
+    /// key-switching special prime P 가 소수가 아니거나, 범위 `[3, 2^62)` 밖이거나, `2N ∤ P − 1` 이거나,
+    /// data prime 과 겹침 (RNS BFV 전용).
+    BadSpecialPrime(u64),
 }
 
 impl fmt::Display for ParamError {
@@ -85,6 +88,10 @@ impl fmt::Display for ParamError {
                 write!(f, "CBD η = {eta} out of [1, 32] or too large for smallest prime {min_q}")
             }
             ParamError::SparseWeight(h) => write!(f, "sparse ternary weight h = {h} must be in 1..=N"),
+            ParamError::BadSpecialPrime(p) => write!(
+                f,
+                "special prime P = {p} must be a prime in [3, 2^62) with 2N | P − 1 that is not a data prime"
+            ),
         }
     }
 }
@@ -157,4 +164,38 @@ pub(crate) fn validate(
         }
         None => Ok(primes.iter().map(|&q| find_primitive_2n_root(n, q)).collect()),
     }
+}
+
+/// `2^61` 아래에서 가장 큰 `≡ 1 mod 2N` 소수 중 `q_primes` 에 없는 것 — special prime 을 따로 주지 않는
+/// 생성자의 기본 선택. `n` 은 [`validate`] 를 통과한 값이어야 한다.
+pub(crate) fn choose_special_prime(n: usize, q_primes: &[u64]) -> u64 {
+    let two_n = 2 * n as u64;
+    let mut cand = ((1u64 << 61) - 1) / two_n * two_n + 1;
+    loop {
+        // 2^60..2^61 구간의 `≡ 1 mod 2N` 소수는 매우 많다 — data prime ≤ 64 개로는 못 없앤다.
+        assert!(cand > 1u64 << 60, "no 61-bit special prime found");
+        if is_prime_u64(cand) && !q_primes.contains(&cand) {
+            return cand;
+        }
+        cand -= two_n;
+    }
+}
+
+/// special prime P 검증 (data prime 은 [`validate`] 를 이미 통과). P 는 소수, `[3, 2^62)`, `2N | P − 1`,
+/// data prime 과 다름, `2η < P` (signed 오차의 mod P 표현).
+///
+/// `q_i < P` 는 **요구하지 않는다** — ModDown `round(x / P)` 은 서로 소인 임의의 P 에서 정확하다. P 가 작으면
+/// key-switch 잡음 `Σ d_i·e_i / P` (`d_i < q_i`) 가 그만큼 커질 뿐이다 (`dir/noise-notes.md` §3.5).
+pub(crate) fn validate_special_prime(n: usize, primes: &[u64], p: u64, eta: usize) -> Result<(), ParamError> {
+    if !(3..Modulus::MAX_Q).contains(&p)
+        || !is_prime_u64(p)
+        || (p - 1) % (2 * n as u64) != 0
+        || primes.contains(&p)
+    {
+        return Err(ParamError::BadSpecialPrime(p));
+    }
+    if 2 * (eta as u64) >= p {
+        return Err(ParamError::EtaOutOfRange { eta, min_q: p });
+    }
+    Ok(())
 }
