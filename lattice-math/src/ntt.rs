@@ -70,12 +70,19 @@ impl NttTables {
         let log_n = n.trailing_zeros() as usize;
         let psi_inv = m.inv(psi);
 
+        // `table[i] = ψ^{br(i)}` ⇔ `table[br(e)] = ψ^e` (bit-reversal 은 involution) — 지수 e 오름차순의
+        // running product 를 bit-reversed 위치에 쓴다. 항목마다 `pow` (O(log q) 곱) 를 하던 이전 판과 같은
+        // 표, 곱셈은 항목당 1 번 (PERF-9: n = 32768 에서 prime 당 ~9.4 ms → ~1 ms).
+        let psi = psi % q;
         let mut psi_powers = vec![0u64; n];
         let mut psi_inv_powers = vec![0u64; n];
-        for i in 0..n {
-            let br = bit_reverse(i as u32, log_n) as u64;
-            psi_powers[i] = m.pow(psi, br);
-            psi_inv_powers[i] = m.pow(psi_inv, br);
+        let (mut cur, mut cur_inv) = (1u64, 1u64);
+        for e in 0..n {
+            let br = bit_reverse(e as u32, log_n) as usize;
+            psi_powers[br] = cur;
+            psi_inv_powers[br] = cur_inv;
+            cur = m.mul(cur, psi);
+            cur_inv = m.mul(cur_inv, psi_inv);
         }
 
         let n_inv = m.inv(n as u64);
@@ -210,15 +217,11 @@ pub fn ntt_inverse(a: &mut [u64], tab: &NttTables) {
     }
 }
 
-/// `bit_reverse(x, log_n)` — log_n 비트 reversal.
+/// `bit_reverse(x, log_n)` — log_n 비트 reversal (`log_n ≤ 32`, `x < 2^log_n`).
 #[inline]
-fn bit_reverse(mut x: u32, log_n: usize) -> u32 {
-    let mut r = 0u32;
-    for _ in 0..log_n {
-        r = (r << 1) | (x & 1);
-        x >>= 1;
-    }
-    r
+fn bit_reverse(x: u32, log_n: usize) -> u32 {
+    // log_n = 0 이면 shift 가 32 → checked_shr 로 0.
+    x.reverse_bits().checked_shr(32 - log_n as u32).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -226,6 +229,49 @@ mod tests {
     use super::*;
     use crate::poly::Poly;
     use crate::primes::{find_primitive_2n_root, TOY_N4_PSI, TOY_N4_Q};
+
+    /// running-product 로 채운 표가 이전의 항목별 `pow` 구성 (`ψ^{br(i)}`, `ψ^{−br(i)}`) 과 같은지 +
+    /// 파생 상수 (Shoup, `N⁻¹`, 마지막 stage twiddle).
+    #[test]
+    fn tables_match_pow_based_construction() {
+        fn bit_reverse_loop(mut x: u32, log_n: usize) -> u32 {
+            let mut r = 0u32;
+            for _ in 0..log_n {
+                r = (r << 1) | (x & 1);
+                x >>= 1;
+            }
+            r
+        }
+        for log_n in 1..=12usize {
+            let n = 1usize << log_n;
+            let step = 2 * n as u64;
+            for start in [Modulus::MAX_Q - 1, (1u64 << 36) - 1, 1 << 16] {
+                let mut q = start / step * step + 1;
+                while !crate::primes::is_prime_u64(q) {
+                    q -= step;
+                }
+                let psi = find_primitive_2n_root(n, q);
+                let tab = NttTables::build(n, q, psi);
+                let m = Modulus::new(q);
+                let psi_inv = m.inv(psi);
+                for i in 0..n {
+                    let br = bit_reverse_loop(i as u32, log_n);
+                    assert_eq!(bit_reverse(i as u32, log_n), br);
+                    assert_eq!(tab.psi_powers[i], m.pow(psi, br as u64), "n={n} q={q} i={i}");
+                    assert_eq!(tab.psi_inv_powers[i], m.pow(psi_inv, br as u64), "n={n} q={q} i={i}");
+                    assert_eq!(tab.psi_powers_shoup[i], m.shoup(tab.psi_powers[i]));
+                    assert_eq!(tab.psi_inv_powers_shoup[i], m.shoup(tab.psi_inv_powers[i]));
+                }
+                assert_eq!(m.mul(tab.n_inv, n as u64 % q), 1);
+                assert_eq!(tab.last_inv_w, m.mul(m.pow(psi_inv, (n / 2) as u64), tab.n_inv));
+                assert_eq!(tab.last_inv_w_shoup, m.shoup(tab.last_inv_w));
+            }
+        }
+        // ψ 를 미정규화 (ψ + q) 로 넘겨도 같은 표.
+        let (n, q) = (8usize, 7681u64);
+        let psi = find_primitive_2n_root(n, q);
+        assert_eq!(NttTables::build(n, q, psi + q).psi_powers, NttTables::build(n, q, psi).psi_powers);
+    }
 
     /// strict inverse (butterfly 마다 `% q`, 끝에 `N⁻¹` 곱) — lazy 판과 bit-exact 비교용.
     fn ntt_inverse_strict(a: &mut [u64], tab: &NttTables) {
