@@ -13,6 +13,9 @@
 //   비밀키도 같은 형식 (ternary 계수의 mod q_i 표현).
 //
 // 반환값: 0 = 성공, 음수 = 실패 (메시지는 seal_last_error).
+//
+// 견고성 (BFV-7): 모든 함수는 NULL context / NULL 버퍼에 crash 하지 않고 음수를 돌려준다 (C++ 예외는 extern "C"
+// 경계를 넘지 않는다 — 할당 실패 포함). 평문 / 암호문 값은 범위 (< t, < q_i) 를 검사한다.
 
 #ifndef BFV_SEAL_SHIM_H
 #define BFV_SEAL_SHIM_H
@@ -27,9 +30,21 @@ extern "C" {
 typedef struct SealCtx SealCtx;
 
 // BFV context. `primes` = SEAL coeff_modulus 전체 (마지막 = special prime), `k_total` ≥ 2.
-// `seed` = 8 × u64 PRNG seed (SEAL Blake2xb) 또는 NULL (OS 난수). 보안 수준 검사는 끔 (sec_level none).
-SealCtx *seal_ctx_create(uint32_t n, const uint64_t *primes, size_t k_total, uint64_t t, const uint64_t *seed);
+// 보안 수준 검사는 끔 (sec_level none).
+//
+// `seed` = **NULL (OS 난수) 을 쓸 것.** NULL 이 아니면 8 × u64 를 SEAL `Blake2xbPRNGFactory(seed)` 의 default seed 로
+// 넣는데, SEAL 4.3.2 의 고정 seed factory 는 `create()` 마다 **같은 stream** 을 돌려준다 (randomgen.h:
+// `use_random_seed_ ? create_impl(random) : create_impl(default_seed_)`). `Encryptor` 는 암호화마다, `KeyGenerator`
+// 는 키마다 `create()` 를 부르므로 고정 seed 에서는 **모든 암호화가 같은 (u, e1, e2) 를 재사용**하고, 그 u 는
+// secret key 와 같은 ternary 표본이다. 결정적 재현이 꼭 필요한 디버깅에만 쓸 것 (테스트
+// `seeded_seal_context_reuses_encryption_randomness` 가 이 동작을 고정).
+//
+// 실패하면 NULL 을 돌려주고, `err` 가 NULL 이 아니면 원인 (SEAL 의 예외 메시지 / parameter_error_message) 을
+// NUL 종료 문자열로 `err[0..err_len)` 에 쓴다 (길면 잘림). 이전엔 실패 시 메시지가 사라졌다.
+SealCtx *seal_ctx_create(uint32_t n, const uint64_t *primes, size_t k_total, uint64_t t, const uint64_t *seed,
+                         char *err, size_t err_len);
 void seal_ctx_destroy(SealCtx *ctx);
+// 마지막 실패의 메시지 (context 별). `ctx` 가 NULL 이면 "null context".
 const char *seal_last_error(const SealCtx *ctx);
 
 // data level 의 prime 개수 (= k_total − 1).
@@ -41,7 +56,8 @@ int seal_keygen(SealCtx *ctx, uint64_t *sk_out);
 // 외부 sk (data-level 계수 residue, ternary) 를 SEAL 에 넣고 pk / relin key 를 그 sk 로 다시 만든다.
 int seal_set_secret_key(SealCtx *ctx, const uint64_t *sk_in);
 
-// SEAL public-key 암호화. m = N 계수 ∈ [0, t). 출력 2 성분 (2 × k_data × N).
+// SEAL public-key 암호화. m = N 계수 ∈ [0, t) — t 이상이면 실패 (이전엔 검사 없이 SEAL 에 넘겼다).
+// 출력 2 성분 (2 × k_data × N).
 int seal_encrypt(SealCtx *ctx, const uint64_t *m, uint64_t *ct_out);
 
 // SEAL 복호화. `dim` 성분 (2 또는 3) 암호문. 출력 N 계수 ∈ [0, t).
