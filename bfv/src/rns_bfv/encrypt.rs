@@ -69,7 +69,10 @@ pub(crate) fn encrypt_rows<R: RngCore + CryptoRng>(
     let e1_signed = params.error_dist.sample_signed(rng, n);
     let e2_signed = params.error_dist.sample_signed(rng, n);
 
-    // c0 = b*u + e1 + Δ*m, c1 = a*u + e2 (NTT) — prime 별 kernel (single-prime 판은 이 함수를 k = 1 로 부른다).
+    // 평문 scaling 의 반올림 항 (prime 과 무관): round(Q·m/t) = Δ·m + fix. 평문에서 나온 값 → zeroize.
+    let fix = crate::kernel::plain_rounding_fix(m_coeff, params.t, params.hps.q_mod_t());
+
+    // c0 = b*u + e1 + round(Q·m/t), c1 = a*u + e2 (NTT) — prime 별 kernel (single-prime 판은 이 함수를 k = 1 로 부른다).
     let mut c0 = Vec::with_capacity(k);
     let mut c1 = Vec::with_capacity(k);
     for (i, tab) in params.ntt_tables().iter().enumerate() {
@@ -78,6 +81,8 @@ pub(crate) fn encrypt_rows<R: RngCore + CryptoRng>(
             &e1_signed,
             &e2_signed,
             m_coeff,
+            &fix,
+            params.t,
             params.delta_rns[i],
             &pk_b[i],
             &pk_a[i],

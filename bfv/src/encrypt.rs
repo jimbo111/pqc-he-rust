@@ -1,4 +1,4 @@
-//! BFV encryption: ct = (b*u + e_1 + Δ*m, a*u + e_2) in NTT domain.
+//! BFV encryption: ct = (b*u + e_1 + round(q·m/t), a*u + e_2) in NTT domain (`round(q·m/t) = Δ·m + ⌊((q mod t)·m + ⌊(t+1)/2⌋)/t⌋`).
 
 use alloc::vec::Vec;
 use rand_core::{CryptoRng, RngCore};
