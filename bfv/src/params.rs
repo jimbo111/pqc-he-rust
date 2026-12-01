@@ -10,6 +10,7 @@ use lattice_math::ntt::NttTables;
 use lattice_math::primes::find_primitive_2n_root;
 
 use crate::error::ParamError;
+use crate::error_dist::ErrorDist;
 use crate::rns_bfv::hps::HpsContext;
 use crate::rns_bfv::RnsBfvParams;
 use crate::secret::SecretDist;
@@ -52,9 +53,21 @@ impl BfvParams {
         self.rns.secret_dist()
     }
 
-    /// CBD η (error 분산 η/2).
+    /// CBD η (error 분산 η/2). 오차 분포가 Gaussian ([`Self::with_error_dist`]) 이면 분산이 그 이상인 가장 작은
+    /// CBD 의 η = `⌈2σ²⌉` (σ = 3.19 → 21; [`ErrorDist::equivalent_cbd_eta`]) — 실제 분포는 [`Self::error_dist`].
     pub fn cbd_eta(&self) -> usize {
         self.rns.cbd_eta()
+    }
+
+    /// 오차 분포 — keygen `e`, 암호화 `e1` / `e2`, relin key 의 오차가 모두 이것으로 뽑힌다.
+    pub fn error_dist(&self) -> &ErrorDist {
+        self.rns.error_dist()
+    }
+
+    /// 오차 분포만 바꾼 사본 — **다시 검증한다** (`2·max|e| < q`, fresh 복호 조건). table 은 공유.
+    /// 자세한 것은 [`RnsBfvParams::with_error_dist`].
+    pub fn with_error_dist(self, error_dist: ErrorDist) -> Result<Self, ParamError> {
+        Ok(Self { rns: self.rns.with_error_dist(error_dist)? })
     }
 
     /// q 위의 negacyclic NTT table.
@@ -122,7 +135,7 @@ impl BfvParams {
     /// 표본이라 special prime 이 없다 (RNS 변종은 `Q·P` — [`RnsBfvParams::security_level`]).
     pub fn security_level(&self) -> Option<u32> {
         let bits = crate::security::total_bit_count(&[self.q()]);
-        crate::security::he_standard_level(self.n(), bits, self.secret_dist(), self.cbd_eta())
+        crate::security::he_standard_level_for(self.n(), bits, self.secret_dist(), self.error_dist())
     }
 
     /// 토이 parameter set — n=4, q=7681, t=8. correctness 테스트용. **보안 없음** (`security_level() == None`).
