@@ -190,6 +190,7 @@ impl Modulus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cross_test_harness::Lcg64;
 
     const Q_SMALL: u64 = 7681; // n=4 NTT 친화 prime
     // 50-bit prime ≡ 1 (mod 2^14). ⚠️ 이전 값 0x3FFFFFFFFA001 은 합성수였음 (REVIEW R-03).
@@ -310,12 +311,10 @@ mod tests {
     #[test]
     fn random_mul_consistency_small() {
         let m = Modulus::new(Q_SMALL);
-        let mut seed = 0xDEADBEEFu64;
+        let mut lcg = Lcg64::new(0xDEADBEEF);
         for _ in 0..10_000 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let a = (seed >> 17) % Q_SMALL;
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let b = (seed >> 17) % Q_SMALL;
+            let a = (lcg.next_u64() >> 17) % Q_SMALL;
+            let b = (lcg.next_u64() >> 17) % Q_SMALL;
             let expected = ((a as u128 * b as u128) % Q_SMALL as u128) as u64;
             assert_eq!(m.mul(a, b), expected);
         }
@@ -324,11 +323,8 @@ mod tests {
     /// Barrett: 경계값 + 임의 u128 (q 작은 것 / 2^62 근처 / 2) — 이전 `%` 와 bit-exact.
     #[test]
     fn barrett_reduce_matches_rem_for_all_u128() {
-        let mut seed = 0x0123_4567_89AB_CDEFu64;
-        let mut next = || {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            seed
-        };
+        let mut lcg = Lcg64::new(0x0123_4567_89AB_CDEF);
+        let mut next = || lcg.next_u64();
         for &q in &[2u64, 3, Q_SMALL, Q_LARGE, 0xFFFFEE001, Modulus::MAX_Q - 57] {
             let m = Modulus::new(q);
             let edges = [0u128, 1, q as u128 - 1, q as u128, (q as u128) * (q as u128) - 1, u128::MAX, u128::MAX - 1, 1u128 << 127];
@@ -346,14 +342,14 @@ mod tests {
 
     #[test]
     fn shoup_matches_mul_for_any_u64_x() {
-        let mut seed = 0xFEED_FACE_u64;
+        let mut lcg = Lcg64::new(0xFEED_FACE);
         for &q in &[3u64, Q_SMALL, Q_LARGE, Modulus::MAX_Q - 57] {
             let m = Modulus::new(q);
             for _ in 0..2_000 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let w = seed % q;
+                let r = lcg.next_u64();
+                let w = r % q;
                 let ws = m.shoup(w);
-                for x in [0u64, 1, q - 1, 4 * q - 1, u64::MAX, seed.rotate_left(17)] {
+                for x in [0u64, 1, q - 1, 4 * q - 1, u64::MAX, r.rotate_left(17)] {
                     let lazy = m.mul_shoup_lazy(x, w, ws);
                     assert!(lazy < 2 * q, "lazy range q={q} x={x} w={w}");
                     assert_eq!(m.mul_shoup(x, w, ws), m.mul(x, w), "q={q} x={x} w={w}");
@@ -379,12 +375,10 @@ mod tests {
     #[test]
     fn random_mul_consistency_large() {
         let m = Modulus::new(Q_LARGE);
-        let mut seed = 0xCAFE_BABE_DEAD_BEEFu64;
+        let mut lcg = Lcg64::new(0xCAFE_BABE_DEAD_BEEF);
         for _ in 0..10_000 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let a = seed % Q_LARGE;
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let b = seed % Q_LARGE;
+            let a = lcg.next_u64() % Q_LARGE;
+            let b = lcg.next_u64() % Q_LARGE;
             let expected = ((a as u128 * b as u128) % Q_LARGE as u128) as u64;
             assert_eq!(m.mul(a, b), expected);
         }

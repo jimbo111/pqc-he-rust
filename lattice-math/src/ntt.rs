@@ -250,6 +250,7 @@ fn bit_reverse(x: u32, log_n: usize) -> u32 {
 mod tests {
     use super::*;
     use crate::poly::Poly;
+    use cross_test_harness::Lcg64;
     use crate::primes::{find_primitive_2n_root, TOY_N4_PSI, TOY_N4_Q};
 
     /// running-product 로 채운 표가 이전의 항목별 `pow` 구성 (`ψ^{br(i)}`, `ψ^{−br(i)}`) 과 같은지 +
@@ -335,17 +336,14 @@ mod tests {
             }
             for q in qs {
                 let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
-                let mut seed = q ^ n as u64;
+                let mut lcg = Lcg64::new(q ^ n as u64);
                 for case in 0..5 {
                     let orig: Vec<u64> = (0..n)
                         .map(|i| match case {
                             0 => q - 1,
                             1 => 0,
                             2 => if i % 2 == 0 { q - 1 } else { 0 },
-                            _ => {
-                                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                                (seed >> 1) % q
-                            }
+                            _ => lcg.below(q),
                         })
                         .collect();
                     let (mut f, mut fs) = (orig.clone(), orig.clone());
@@ -395,16 +393,13 @@ mod tests {
         }
         for &q in &[q, 0xFFFFEE001u64, 12289] {
             let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
-            let mut seed = q;
+            let mut lcg = Lcg64::new(q);
             for case in 0..4 {
                 let orig: Vec<u64> = (0..n)
                     .map(|i| match case {
                         0 => q - 1, // 최댓값만
                         1 => if i % 2 == 0 { q - 1 } else { 0 },
-                        _ => {
-                            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                            seed % q
-                        }
+                        _ => lcg.next_u64() % q,
                     })
                     .collect();
                 let (mut lazy, mut strict) = (orig.clone(), orig.clone());
@@ -465,12 +460,11 @@ mod tests {
     #[test]
     fn round_trip_random_seeds() {
         let tab = toy_tables();
-        let mut seed = 0x12345678u64;
+        let mut lcg = Lcg64::new(0x12345678);
         for _ in 0..100 {
             let mut original = vec![0u64; 4];
             for c in original.iter_mut() {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *c = (seed >> 17) % TOY_N4_Q;
+                *c = (lcg.next_u64() >> 17) % TOY_N4_Q;
             }
             let mut a = original.clone();
             ntt_forward(&mut a, &tab);
@@ -518,17 +512,15 @@ mod tests {
     fn ntt_mul_matches_schoolbook_random_seeds() {
         let tab = toy_tables();
         let m = Modulus::new(TOY_N4_Q);
-        let mut seed = 0xDEAD_BEEF_CAFEu64;
+        let mut lcg = Lcg64::new(0xDEAD_BEEF_CAFE);
         for _ in 0..200 {
             let mut a_coeffs = vec![0u64; 4];
             let mut b_coeffs = vec![0u64; 4];
             for c in a_coeffs.iter_mut() {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *c = (seed >> 17) % TOY_N4_Q;
+                *c = (lcg.next_u64() >> 17) % TOY_N4_Q;
             }
             for c in b_coeffs.iter_mut() {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *c = (seed >> 17) % TOY_N4_Q;
+                *c = (lcg.next_u64() >> 17) % TOY_N4_Q;
             }
 
             let expected = Poly::from_coeffs(a_coeffs.clone())
@@ -610,11 +602,8 @@ mod tests {
         for (pi, &q) in SEAL_N4096_Q_PRIMES.iter().enumerate() {
             let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
             let m = Modulus::new(q);
-            let mut seed = 0x5EA1_0000 + pi as u64;
-            let mut rnd = || {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                (seed >> 1) % q
-            };
+            let mut lcg = Lcg64::new(0x5EA1_0000 + pi as u64);
+            let mut rnd = || lcg.below(q);
             let a: Vec<u64> = (0..n).map(|_| rnd()).collect();
             let b: Vec<u64> = (0..n).map(|_| rnd()).collect();
 

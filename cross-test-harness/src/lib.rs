@@ -3,8 +3,8 @@
 //! 각 crate 의 `[dev-dependencies]` 로만 쓴다 — 라이브러리 코드는 이 crate 에 의존하지 않는다.
 //!
 //! - [`hex`]: hex ↔ bytes (이전에 slh-dsa 안에 5 벌 중복).
-//! - [`Lcg64`]: 테스트용 결정적 PRNG. 기존 테스트의 손으로 쓴 `seed.wrapping_mul(…)` LCG 와 같은 상수 —
-//!   새 테스트는 이것을 쓸 것 (기존 것은 동작이 같으므로 그대로 둠).
+//! - [`Lcg64`]: 테스트용 결정적 PRNG. 이전에 테스트마다 손으로 쓰던 `seed.wrapping_mul(…)` LCG 와 같은 상수 ·
+//!   같은 수열 (REF-17 — lattice-math / slh-dsa / bfv 테스트가 모두 이것을 쓴다). 새 테스트도 이것을 쓸 것.
 //! - [`dudect`]: 상수 시간 smoke test (Welch t-test, 양성 대조군 포함) — Track 1 Phase 12.2.
 //! - `acvp` 모듈 (feature `acvp`): NIST ACVP-Server curated JSON vector 타입 + loader.
 
