@@ -303,20 +303,6 @@ fn sha256_chain(ctx: &Sha2Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32
     block[ADRSC..ADRSC + n].zeroize();
 }
 
-/// midstate 에서 이어서 SHA-256, n bytes 절단.
-fn sha256_trunc(ctx: &Sha2Ctx, parts: &[&[u8]], n: usize) -> Vec<u8> {
-    let mut out = alloc::vec![0u8; n];
-    s256::mid_into(&ctx.s256, parts, &mut out);
-    out
-}
-
-/// midstate 에서 이어서 SHA-512, n bytes 절단.
-fn sha512_trunc(ctx: &Sha2Ctx, parts: &[&[u8]], n: usize) -> Vec<u8> {
-    let mut out = alloc::vec![0u8; n];
-    s512::mid_into(&ctx.s512, parts, &mut out);
-    out
-}
-
 /// HMAC-SHA-256, output n bytes 절단.
 fn hmac_sha256_trunc(key: &[u8], parts: &[&[u8]], n: usize) -> Vec<u8> {
     let mut out = alloc::vec![0u8; n];
@@ -364,28 +350,44 @@ impl<const N: usize> HashFns for Sha2Hash<N> {
     }
 
     fn h(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8> {
+        let mut out = alloc::vec![0u8; N];
+        Self::h_into(ctx, adrs, m_left, m_right, &mut out);
+        out
+    }
+
+    fn h_into(ctx: &Sha2Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8], out: &mut [u8]) {
         let c = adrs.compressed_22();
         if Self::WIDE {
-            sha512_trunc(ctx, &[&c, m_left, m_right], N)
+            s512::mid_into(&ctx.s512, &[&c, m_left, m_right], out);
         } else {
-            sha256_trunc(ctx, &[&c, m_left, m_right], N)
+            s256::mid_into(&ctx.s256, &[&c, m_left, m_right], out);
         }
     }
 
     fn t_l(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8> {
+        let mut out = alloc::vec![0u8; N];
+        Self::t_l_into(ctx, adrs, m, &mut out);
+        out
+    }
+
+    fn t_l_into(ctx: &Sha2Ctx, adrs: &Adrs, m: &[u8], out: &mut [u8]) {
         let c = adrs.compressed_22();
         if Self::WIDE {
-            sha512_trunc(ctx, &[&c, m], N)
+            s512::mid_into(&ctx.s512, &[&c, m], out);
         } else {
-            sha256_trunc(ctx, &[&c, m], N)
+            s256::mid_into(&ctx.s256, &[&c, m], out);
         }
     }
 
     fn prf(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
-        // PRF always SHA-256 — same as F, regardless of n (FIPS 205 §11.2.2 + slhdsa-c).
         let mut out = alloc::vec![0u8; N];
         sha256_one_block_into(ctx, adrs, sk_seed, &mut out);
         out
+    }
+
+    fn prf_into(ctx: &Sha2Ctx, sk_seed: &[u8], adrs: &Adrs, out: &mut [u8]) {
+        // PRF always SHA-256 — same as F, regardless of n (FIPS 205 §11.2.2 + slhdsa-c).
+        sha256_one_block_into(ctx, adrs, sk_seed, out);
     }
 
     fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {

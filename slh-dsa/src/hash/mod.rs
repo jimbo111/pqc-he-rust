@@ -62,13 +62,31 @@ pub trait HashFns {
     /// `H(PK.seed, ADRS, M_1, M_2)` — tree node (2-input).
     fn h(ctx: &Self::Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8]) -> Vec<u8>;
 
+    /// [`Self::h`] 를 `out` (N bytes) 에 할당 없이 기록 — treehash / auth path climb 용 (audit SLH-2).
+    fn h_into(ctx: &Self::Ctx, adrs: &Adrs, m_left: &[u8], m_right: &[u8], out: &mut [u8]) {
+        out.copy_from_slice(&Self::h(ctx, adrs, m_left, m_right));
+    }
+
     /// `T_l(PK.seed, ADRS, M)` — l-input tweak. M 은 가변 길이.
     /// WOTS+ PK 압축 (len*n bytes), FORS roots 압축 (k*n bytes) 에서 사용.
     fn t_l(ctx: &Self::Ctx, adrs: &Adrs, m: &[u8]) -> Vec<u8>;
 
+    /// [`Self::t_l`] 을 `out` (N bytes) 에 할당 없이 기록.
+    fn t_l_into(ctx: &Self::Ctx, adrs: &Adrs, m: &[u8], out: &mut [u8]) {
+        out.copy_from_slice(&Self::t_l(ctx, adrs, m));
+    }
+
     /// `PRF(PK.seed, SK.seed, ADRS)` — 비밀 원소 유도.
     /// ADRS 의 type 은 WOTS_PRF (5) 또는 FORS_PRF (6) — caller 가 설정.
     fn prf(ctx: &Self::Ctx, sk_seed: &[u8], adrs: &Adrs) -> Vec<u8>;
+
+    /// [`Self::prf`] 를 `out` (N bytes) 에 할당 없이 기록 — secret 원소를 서명 버퍼 / stack slot 에 직접
+    /// 받아, 그 값을 담은 `Vec` 이 heap 에 생겼다 해제되는 일이 없게 한다 (audit SLH-2).
+    fn prf_into(ctx: &Self::Ctx, sk_seed: &[u8], adrs: &Adrs, out: &mut [u8]) {
+        let mut v = Self::prf(ctx, sk_seed, adrs);
+        out.copy_from_slice(&v);
+        zeroize::Zeroize::zeroize(&mut v);
+    }
 
     /// `PRF_msg(SK.prf, opt_rand, M)` — message randomizer `R`.
     /// SHAKE: `SHAKE256(SK.prf || opt_rand || M, 8n)`.

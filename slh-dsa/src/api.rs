@@ -24,11 +24,12 @@ use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
 
 use crate::adrs::{Adrs, AdrsType};
-use crate::fors::{fors_pk_from_sig, fors_sign};
+use crate::fors::{fors_pk_from_sig_into, fors_sign_into};
 use crate::hash::{h_msg_out_bytes, HashFns};
-use crate::ht::{ht_sign, ht_verify};
+use crate::ht::{ht_sign_into, ht_verify};
 use crate::params::SlhParam;
-use crate::xmss::xmss_node;
+use crate::xmss::xmss_node_into;
+use zeroize::Zeroize;
 
 /// FIPS 205 Algorithm 18 — `slh_keygen_internal`.
 ///
@@ -53,19 +54,21 @@ where
     let mut adrs = Adrs::new();
     adrs.set_layer_address((P::D - 1) as u32);
     adrs.set_tree_address(0);
-    let pk_root = xmss_node::<H, P>(sk_seed, 0, P::HP as u32, &H::ctx(pk_seed), &adrs);
+    let mut root_buf = [0u8; 32];
+    let pk_root = &mut root_buf[..P::N];
+    xmss_node_into::<H, P>(sk_seed, 0, P::HP as u32, &H::ctx(pk_seed), &adrs, pk_root);
 
     // SK = SK.seed || SK.prf || PK.seed || PK.root
     let mut sk = Vec::with_capacity(P::SK_BYTES);
     sk.extend_from_slice(sk_seed);
     sk.extend_from_slice(sk_prf);
     sk.extend_from_slice(pk_seed);
-    sk.extend_from_slice(&pk_root);
+    sk.extend_from_slice(pk_root);
 
     // PK = PK.seed || PK.root
     let mut pk = Vec::with_capacity(P::PK_BYTES);
     pk.extend_from_slice(pk_seed);
-    pk.extend_from_slice(&pk_root);
+    pk.extend_from_slice(pk_root);
 
     (sk, pk)
 }
@@ -96,12 +99,23 @@ where
     }
     let opt_rand: &[u8] = addrnd.unwrap_or(pk_seed);
 
+    // 서명 전체를 담을 **유일한** heap 버퍼. FORS / HT / XMSS / WOTS+ 각 층은 이 버퍼의 sub-slice 에 직접
+    // 쓴다 — 중간 `Vec` 이 없으므로, 호출자가 (verify-before-release 실패 시) `sig.zeroize()` 하면 서명
+    // bytes 의 사본이 heap 어디에도 남지 않는다 (audit SLH-2, 회귀 테스트 tests/fault_heap_residue.rs).
+    let n = P::N;
+    let fors_sig_len = P::K * (P::A + 1) * n;
+    let mut sig = alloc::vec![0u8; P::sig_bytes()];
+    let (r, rest) = sig.split_at_mut(n);
+    let (sig_fors, sig_ht) = rest.split_at_mut(fors_sig_len);
+
     // R = PRF_msg(SK.prf, opt_rand, M)
-    let r = H::prf_msg(sk_prf, opt_rand, msg);
+    let mut r_tmp = H::prf_msg(sk_prf, opt_rand, msg);
+    r.copy_from_slice(&r_tmp);
+    r_tmp.zeroize();
 
     // digest = H_msg(R, PK.seed, PK.root, M, m_bytes)
     let m_bytes = h_msg_out_bytes(P::K, P::A, P::H, P::D);
-    let digest = H::h_msg(&r, pk_seed, pk_root, msg, m_bytes);
+    let digest = H::h_msg(r, pk_seed, pk_root, msg, m_bytes);
 
     // Split digest → md, idx_tree, idx_leaf
     let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
@@ -114,17 +128,12 @@ where
     adrs.set_keypair_address(idx_leaf);
 
     let ctx = H::ctx(pk_seed);
-    let sig_fors = fors_sign::<H, P>(md, sk_seed, &ctx, &adrs);
-    let pk_fors = fors_pk_from_sig::<H, P>(&sig_fors, md, &ctx, &adrs);
+    fors_sign_into::<H, P>(md, sk_seed, &ctx, &adrs, sig_fors);
+    let mut pk_fors = [0u8; 32];
+    fors_pk_from_sig_into::<H, P>(sig_fors, md, &ctx, &adrs, &mut pk_fors[..n]);
 
     // HT sign on PK_FORS
-    let sig_ht = ht_sign::<H, P>(&pk_fors, sk_seed, &ctx, idx_tree, idx_leaf);
-
-    let mut sig = Vec::with_capacity(P::sig_bytes());
-    sig.extend_from_slice(&r);
-    sig.extend_from_slice(&sig_fors);
-    sig.extend_from_slice(&sig_ht);
-    debug_assert_eq!(sig.len(), P::sig_bytes());
+    ht_sign_into::<H, P>(&pk_fors[..n], sk_seed, &ctx, idx_tree, idx_leaf, sig_ht);
     sig
 }
 
@@ -158,10 +167,11 @@ where
     adrs.set_type_and_clear(AdrsType::ForsTree);
     adrs.set_keypair_address(idx_leaf);
     let ctx = H::ctx(pk_seed);
-    let pk_fors = fors_pk_from_sig::<H, P>(sig_fors, md, &ctx, &adrs);
+    let mut pk_fors = [0u8; 32];
+    fors_pk_from_sig_into::<H, P>(sig_fors, md, &ctx, &adrs, &mut pk_fors[..P::N]);
 
     // HT verify with PK.root
-    ht_verify::<H, P>(&pk_fors, sig_ht, &ctx, idx_tree, idx_leaf, pk_root)
+    ht_verify::<H, P>(&pk_fors[..P::N], sig_ht, &ctx, idx_tree, idx_leaf, pk_root)
 }
 
 /// FIPS 205 §10.2 — H_msg digest 의 split.

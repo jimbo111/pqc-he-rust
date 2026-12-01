@@ -5,64 +5,66 @@
 //! 주요 함수:
 //! - [`ht_sign`] (FIPS 205 Alg 12) — d 개 XMSS sig 의 concatenation.
 //! - [`ht_verify`] (Alg 13) — 모든 layer 의 root 재구성 → 최상위 = `PK.root` 검증.
+//!
+//! [`ht_sign_into`] 가 본체 (heap 할당 없음, 최종 서명 버퍼에 직접) — [`crate::wots`] 모듈 doc 의 버퍼 규율 참조.
 
 use alloc::vec::Vec;
 
 use crate::adrs::Adrs;
 use crate::hash::HashFns;
 use crate::params::SlhParam;
-use crate::xmss::{xmss_pk_from_sig, xmss_sign};
+use crate::xmss::{xmss_pk_from_sig_into, xmss_sign_into};
 
-/// FIPS 205 Algorithm 12 — `ht_sign`.
+/// FIPS 205 Algorithm 12 — `ht_sign`. HT 서명 (`D * (LEN + HP) * N` bytes) 을 `out` 에 직접 쓴다.
 ///
 /// Input: `msg` (n bytes — 보통 FORS pk root), seeds, 초기 `idx_tree` (layer-0 tree),
 ///   `idx_leaf` (layer-0 leaf).
-/// Output: HT signature = `D * (LEN + HP) * N` bytes.
-pub fn ht_sign<H, P>(
+pub fn ht_sign_into<H, P>(
     msg: &[u8],
     sk_seed: &[u8],
     pk_seed: &H::Ctx,
     mut idx_tree: u64,
     mut idx_leaf: u32,
-) -> Vec<u8>
+    out: &mut [u8],
+) where
+    H: HashFns,
+    P: SlhParam,
+{
+    let n = P::N;
+    let xmss_len = (P::LEN + P::HP) * n;
+    assert_eq!(msg.len(), n);
+    assert_eq!(out.len(), P::D * xmss_len);
+
+    // 각 layer 가 서명할 값: layer 0 은 msg, 그 위는 아래 layer 의 XMSS root.
+    let mut root = [0u8; 32];
+    root[..n].copy_from_slice(msg);
+    for (j, sig_layer) in out.chunks_exact_mut(xmss_len).enumerate() {
+        if j > 0 {
+            // Climb: 하위 h' bits → 새 idx_leaf, 나머지 → idx_tree.
+            idx_leaf = (idx_tree & ((1u64 << P::HP) - 1)) as u32;
+            idx_tree >>= P::HP;
+        }
+        let mut adrs = Adrs::new();
+        adrs.set_layer_address(j as u32);
+        adrs.set_tree_address(idx_tree);
+        xmss_sign_into::<H, P>(&root[..n], sk_seed, idx_leaf, pk_seed, &adrs, sig_layer);
+        // 마지막 layer 다음에는 root 필요 없음.
+        if j < P::D - 1 {
+            let mut next = [0u8; 32];
+            xmss_pk_from_sig_into::<H, P>(idx_leaf, sig_layer, &root[..n], pk_seed, &adrs, &mut next[..n]);
+            root = next;
+        }
+    }
+}
+
+/// [`ht_sign_into`] 의 `Vec` wrapper.
+pub fn ht_sign<H, P>(msg: &[u8], sk_seed: &[u8], pk_seed: &H::Ctx, idx_tree: u64, idx_leaf: u32) -> Vec<u8>
 where
     H: HashFns,
     P: SlhParam,
 {
-    let mut sig_ht = Vec::with_capacity(P::D * (P::LEN + P::HP) * P::N);
-
-    // Layer 0 — initial.
-    let mut adrs = Adrs::new();
-    adrs.set_layer_address(0);
-    adrs.set_tree_address(idx_tree);
-
-    let mut sig_layer = xmss_sign::<H, P>(msg, sk_seed, idx_leaf, pk_seed, &adrs);
-    sig_ht.extend_from_slice(&sig_layer);
-
-    // Layer 0 root for layer-1 signing.
-    let mut current_root = xmss_pk_from_sig::<H, P>(idx_leaf, &sig_layer, msg, pk_seed, &adrs);
-
-    // Layers 1..D.
-    for j in 1..P::D {
-        // Climb: 하위 h' bits → 새 idx_leaf, 나머지 → idx_tree.
-        idx_leaf = (idx_tree & ((1u64 << P::HP) - 1)) as u32;
-        idx_tree >>= P::HP;
-
-        adrs = Adrs::new();
-        adrs.set_layer_address(j as u32);
-        adrs.set_tree_address(idx_tree);
-
-        sig_layer = xmss_sign::<H, P>(&current_root, sk_seed, idx_leaf, pk_seed, &adrs);
-        sig_ht.extend_from_slice(&sig_layer);
-
-        // 마지막 layer 다음에는 root 필요 없음.
-        if j < P::D - 1 {
-            current_root =
-                xmss_pk_from_sig::<H, P>(idx_leaf, &sig_layer, &current_root, pk_seed, &adrs);
-        }
-    }
-
-    debug_assert_eq!(sig_ht.len(), P::D * (P::LEN + P::HP) * P::N);
+    let mut sig_ht = alloc::vec![0u8; P::D * (P::LEN + P::HP) * P::N];
+    ht_sign_into::<H, P>(msg, sk_seed, pk_seed, idx_tree, idx_leaf, &mut sig_ht);
     sig_ht
 }
 
@@ -79,34 +81,29 @@ where
     H: HashFns,
     P: SlhParam,
 {
-    if sig_ht.len() != P::D * (P::LEN + P::HP) * P::N {
+    let n = P::N;
+    let xmss_len = (P::LEN + P::HP) * n;
+    if sig_ht.len() != P::D * xmss_len || msg.len() != n {
         return false;
     }
-    let single_xmss_sig_len = (P::LEN + P::HP) * P::N;
 
-    let mut adrs = Adrs::new();
-    adrs.set_layer_address(0);
-    adrs.set_tree_address(idx_tree);
-
-    // Layer 0.
-    let sig_layer = &sig_ht[..single_xmss_sig_len];
-    let mut current_node = xmss_pk_from_sig::<H, P>(idx_leaf, sig_layer, msg, pk_seed, &adrs);
-
-    // Layers 1..D.
-    for j in 1..P::D {
-        idx_leaf = (idx_tree & ((1u64 << P::HP) - 1)) as u32;
-        idx_tree >>= P::HP;
-
-        adrs = Adrs::new();
+    let mut node = [0u8; 32];
+    node[..n].copy_from_slice(msg);
+    for (j, sig_layer) in sig_ht.chunks_exact(xmss_len).enumerate() {
+        if j > 0 {
+            idx_leaf = (idx_tree & ((1u64 << P::HP) - 1)) as u32;
+            idx_tree >>= P::HP;
+        }
+        let mut adrs = Adrs::new();
         adrs.set_layer_address(j as u32);
         adrs.set_tree_address(idx_tree);
-
-        let sig_layer = &sig_ht[j * single_xmss_sig_len..(j + 1) * single_xmss_sig_len];
-        current_node = xmss_pk_from_sig::<H, P>(idx_leaf, sig_layer, &current_node, pk_seed, &adrs);
+        let mut next = [0u8; 32];
+        xmss_pk_from_sig_into::<H, P>(idx_leaf, sig_layer, &node[..n], pk_seed, &adrs, &mut next[..n]);
+        node = next;
     }
 
     use subtle::ConstantTimeEq;
-    current_node.ct_eq(expected_pk_root).into()
+    node[..n].ct_eq(expected_pk_root).into()
 }
 
 #[cfg(test)]

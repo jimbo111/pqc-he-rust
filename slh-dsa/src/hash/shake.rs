@@ -96,8 +96,20 @@ impl<const N: usize> HashFns for ShakeHash<N> {
         shake256(N, &[ctx, adrs.as_bytes(), m_left, m_right])
     }
 
+    fn h_into(ctx: &[u8; N], adrs: &Adrs, m_left: &[u8], m_right: &[u8], out: &mut [u8]) {
+        shake256_into(&[ctx, adrs.as_bytes(), m_left, m_right], out);
+    }
+
     fn t_l(ctx: &[u8; N], adrs: &Adrs, m: &[u8]) -> Vec<u8> {
         shake256(N, &[ctx, adrs.as_bytes(), m])
+    }
+
+    fn t_l_into(ctx: &[u8; N], adrs: &Adrs, m: &[u8], out: &mut [u8]) {
+        shake256_into(&[ctx, adrs.as_bytes(), m], out);
+    }
+
+    fn prf_into(ctx: &[u8; N], sk_seed: &[u8], adrs: &Adrs, out: &mut [u8]) {
+        shake256_into(&[ctx, adrs.as_bytes(), sk_seed], out);
     }
 
     fn prf(ctx: &[u8; N], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
