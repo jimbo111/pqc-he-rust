@@ -18,6 +18,7 @@ pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i
     let mut pos = buf.len();
     for c in out.iter_mut() {
         // 255 거부 → 0..=254 는 3 의 배수 (255 개) → mod 3 이 정확히 균등.
+        let mut rejected = 0u32;
         let byte = loop {
             if pos == buf.len() {
                 rng.fill_bytes(&mut buf);
@@ -28,6 +29,9 @@ pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i
             if b != 255 {
                 break b;
             }
+            // 정상 RNG 에서 0xFF 가 32 번 연속일 확률은 2^-256 — 고장난 (stuck-at-1) RNG 에서 영원히 도는 대신 panic.
+            rejected += 1;
+            assert!(rejected < super::MAX_BYTE_REJECTIONS, "{}", super::STUCK_RNG);
         };
         // r ∈ {0,1,2} → {0, 1, −1}: r − 3·(r == 2), branchless.
         let r = (byte % 3) as i64;
@@ -48,12 +52,14 @@ fn uniform_index<R: RngCore>(rng: &mut R, bound: usize) -> usize {
     debug_assert!(bound >= 1);
     // bound − 1 의 최상위 bit 까지 덮는 mask (bound = 1 → 0).
     let mask = u64::MAX.checked_shr((bound as u64 - 1).leading_zeros()).unwrap_or(0);
-    loop {
+    for _ in 0..super::MAX_HALF_REJECTIONS {
         let r = rng.next_u64() & mask;
         if r < bound as u64 {
             return r as usize;
         }
     }
+    // 시도당 거부 확률 < 1/2 → 128 번 연속 거부는 2^-128 미만. 고장난 RNG 로 판단.
+    panic!("{}", super::STUCK_RNG);
 }
 
 /// Ternary `s ∈ {-1, 0, +1}^N` with exactly `h` non-zero positions. Returned in mod-q form.
@@ -99,6 +105,38 @@ mod tests {
             // 기대 10_000, σ ≈ 82 → ±5σ.
             assert!((count(v) - 10_000.0).abs() < 410.0, "value {v}: {}", count(v));
         }
+    }
+
+    /// 모든 bit 가 1 인 출력만 내는 고장난 RNG (stuck-at-1).
+    struct StuckRng;
+    impl RngCore for StuckRng {
+        fn next_u32(&mut self) -> u32 {
+            u32::MAX
+        }
+        fn next_u64(&mut self) -> u64 {
+            u64::MAX
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.fill(0xFF);
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    /// 이전엔 0xFF 만 내는 RNG 에서 rejection loop 가 끝나지 않았다 (hang). 이제 panic.
+    #[test]
+    #[should_panic(expected = "RNG appears to be stuck")]
+    fn uniform_ternary_panics_instead_of_hanging_on_stuck_rng() {
+        let _ = sample_ternary_uniform_signed(&mut StuckRng, 8);
+    }
+
+    /// bound 가 2 의 거듭제곱이 아니면 all-ones 는 항상 거부된다 — hang 대신 panic.
+    #[test]
+    #[should_panic(expected = "RNG appears to be stuck")]
+    fn fixed_weight_ternary_panics_instead_of_hanging_on_stuck_rng() {
+        let _ = sample_ternary_hw(&mut StuckRng, 5, 2, 7681);
     }
 
     /// 대본대로 값을 내는 RNG — index 추출 방식을 결정적으로 구분하기 위한 것.
