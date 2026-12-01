@@ -10,7 +10,7 @@
 
 use cross_test_harness::dudect::{measure, Report};
 use lattice_math::mod_arith::Modulus;
-use lattice_math::ntt::{ntt_forward, NttTables};
+use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::primes::{find_primitive_2n_root, SEAL_N4096_Q_PRIMES};
 use std::hint::black_box;
 
@@ -97,6 +97,12 @@ fn ntt_timing_zero_vs_random_input() {
         black_box(&buf);
     });
     report("ntt_forward n=1024 (lazy Harvey)", &r);
+    let r = measure(10_000, 22, |c| {
+        buf.copy_from_slice(&inputs[c as usize]);
+        ntt_inverse(black_box(&mut buf), &tab);
+        black_box(&buf);
+    });
+    report("ntt_inverse n=1024 (lazy GS + N^-1)", &r);
 }
 
 /// `BaseConverter::convert` (HPS decrypt / HomMul 의 basis 변환) — 입력 = phase (secret 의존).

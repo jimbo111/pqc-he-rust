@@ -14,7 +14,8 @@
 //! - forward (CT): 값은 `[0, 4q)` 에 머문다. `X ← X mod 2q` (보정 1 회), `T = W·Y ∈ [0, 2q)` (Shoup lazy),
 //!   `X' = X + T`, `Y' = X − T + 2q`. 마지막에 `[0, 4q) → [0, q)`.
 //! - inverse (GS): 값은 `[0, 2q)`. `X' = (X + Y) mod 2q`, `Y' = W·(X − Y + 2q) ∈ [0, 2q)`.
-//!   마지막 `N⁻¹` 곱 (Shoup) 에서 `[0, q)` 로.
+//!   마지막 stage 에 `N⁻¹` 을 병합 (`X' = (X + Y)·N⁻¹`, `Y' = (X − Y)·(W·N⁻¹)`, strict Shoup) 해 `[0, q)` 로.
+//! - forward 의 최종 `[0, 4q) → [0, q)` 보정도 마지막 stage (t = 1) 에 병합 — 두 방향 모두 별도 pass 없음 (PERF-6).
 //!
 //! `4q < 2^64` 이 필요 → `Modulus::new` 의 q < 2^62 (R-01). 입력은 `[0, q)`, 출력도 `[0, q)` —
 //! 외부 계약은 이전 strict 판과 같다 (bit-exact, 테스트 `lazy_ntt_matches_strict_reference`).
@@ -45,6 +46,10 @@ pub struct NttTables {
     psi_inv_powers_shoup: Vec<u64>,
     /// `n_inv` 의 Shoup 상수.
     n_inv_shoup: u64,
+    /// `psi_inv_powers[1] · N⁻¹` — inverse 의 마지막 stage 에 `N⁻¹` 을 병합하기 위한 twiddle.
+    last_inv_w: u64,
+    /// `last_inv_w` 의 Shoup 상수.
+    last_inv_w_shoup: u64,
 }
 
 impl NttTables {
@@ -77,6 +82,8 @@ impl NttTables {
         let psi_powers_shoup = psi_powers.iter().map(|&w| m.shoup(w)).collect();
         let psi_inv_powers_shoup = psi_inv_powers.iter().map(|&w| m.shoup(w)).collect();
         let n_inv_shoup = m.shoup(n_inv);
+        let last_inv_w = m.mul(psi_inv_powers[1], n_inv);
+        let last_inv_w_shoup = m.shoup(last_inv_w);
         Self {
             n,
             modulus: m,
@@ -86,6 +93,8 @@ impl NttTables {
             psi_powers_shoup,
             psi_inv_powers_shoup,
             n_inv_shoup,
+            last_inv_w,
+            last_inv_w_shoup,
         }
     }
 }
@@ -97,6 +106,13 @@ fn csub(x: u64, bound: u64) -> u64 {
 }
 
 /// Forward NTT (Cooley-Tukey, in-place, output in bit-reversed order). 입력·출력 ∈ [0, q).
+///
+/// stage 별 twiddle 은 `psi_powers[len..2·len]` 의 연속 구간 — block (`chunks_exact_mut`) 과 zip 해서 인덱스
+/// 계산·경계 검사를 없앤다. block 폭 4 (t = 2) / 2 (t = 1) 는 안쪽 loop 없이 펼친 전용 loop 이고, 마지막
+/// stage (t = 1) 가 최종 `[0, 4q) → [0, q)` 보정까지 한다 (별도 pass 없음). 보정은 모두 [`ct_mask`]
+/// (`csub`) — 값 의존 분기 없음.
+///
+/// [`ct_mask`]: crate::mod_arith::ct_mask
 pub fn ntt_forward(a: &mut [u64], tab: &NttTables) {
     assert_eq!(a.len(), tab.n);
     let q = tab.modulus.q;
@@ -106,26 +122,47 @@ pub fn ntt_forward(a: &mut [u64], tab: &NttTables) {
     let mut t = tab.n / 2;
     let mut len = 1;
     while t >= 1 {
-        for i in 0..len {
-            let (w, w_shoup) = (tab.psi_powers[len + i], tab.psi_powers_shoup[len + i]);
-            let k = 2 * i * t;
-            let (lo, hi) = a[k..k + 2 * t].split_at_mut(t);
-            for (x, y) in lo.iter_mut().zip(hi.iter_mut()) {
-                let u = csub(*x, two_q); // [0, 4q) → [0, 2q)
-                let v = m.mul_shoup_lazy(*y, w, w_shoup); // [0, 2q)
-                *x = u + v; // [0, 4q)
-                *y = u + two_q - v; // (0, 4q)
+        let tw = tab.psi_powers[len..2 * len].iter().zip(&tab.psi_powers_shoup[len..2 * len]);
+        if t == 1 {
+            // 마지막 stage + 최종 보정.
+            for (c, (&w, &w_shoup)) in a.chunks_exact_mut(2).zip(tw) {
+                let u = csub(c[0], two_q); // [0, 4q) → [0, 2q)
+                let v = m.mul_shoup_lazy(c[1], w, w_shoup); // [0, 2q)
+                c[0] = csub(csub(u + v, two_q), q);
+                c[1] = csub(csub(u + two_q - v, two_q), q);
+            }
+        } else if t == 2 {
+            for (c, (&w, &w_shoup)) in a.chunks_exact_mut(4).zip(tw) {
+                let u0 = csub(c[0], two_q);
+                let v0 = m.mul_shoup_lazy(c[2], w, w_shoup);
+                let u1 = csub(c[1], two_q);
+                let v1 = m.mul_shoup_lazy(c[3], w, w_shoup);
+                c[0] = u0 + v0;
+                c[2] = u0 + two_q - v0;
+                c[1] = u1 + v1;
+                c[3] = u1 + two_q - v1;
+            }
+        } else {
+            for (blk, (&w, &w_shoup)) in a.chunks_exact_mut(2 * t).zip(tw) {
+                let (lo, hi) = blk.split_at_mut(t);
+                for (x, y) in lo.iter_mut().zip(hi.iter_mut()) {
+                    let u = csub(*x, two_q); // [0, 4q) → [0, 2q)
+                    let v = m.mul_shoup_lazy(*y, w, w_shoup); // [0, 2q)
+                    *x = u + v; // [0, 4q)
+                    *y = u + two_q - v; // (0, 4q)
+                }
             }
         }
         len *= 2;
         t /= 2;
     }
-    for c in a.iter_mut() {
-        *c = csub(csub(*c, two_q), q);
-    }
 }
 
-/// Inverse NTT (Gentleman-Sande, in-place, output in natural order + final n_inv 곱). 입력·출력 ∈ [0, q).
+/// Inverse NTT (Gentleman-Sande, in-place, output in natural order, `N⁻¹` 포함). 입력·출력 ∈ [0, q).
+///
+/// 구조는 [`ntt_forward`] 와 같다 (zip, t = 1 / t = 2 전용 loop). **마지막 stage (len = 1) 에 `N⁻¹` 을 병합**:
+/// `x' = (u + v)·N⁻¹`, `y' = (u − v)·(w·N⁻¹)` — `w·N⁻¹` 과 그 Shoup 상수는 테이블에 미리 계산. 별도의
+/// 정규화 pass 가 없어진다. Shoup 곱은 임의의 u64 입력 (`u + v < 4q`) 에 정확하므로 결과는 이전과 bit-exact.
 pub fn ntt_inverse(a: &mut [u64], tab: &NttTables) {
     assert_eq!(a.len(), tab.n);
     let q = tab.modulus.q;
@@ -135,23 +172,41 @@ pub fn ntt_inverse(a: &mut [u64], tab: &NttTables) {
     let mut t = 1;
     let mut len = tab.n / 2;
     while len >= 1 {
-        for i in 0..len {
-            let (w, w_shoup) = (tab.psi_inv_powers[len + i], tab.psi_inv_powers_shoup[len + i]);
-            let k = 2 * i * t;
-            let (lo, hi) = a[k..k + 2 * t].split_at_mut(t);
+        let tw = tab.psi_inv_powers[len..2 * len].iter().zip(&tab.psi_inv_powers_shoup[len..2 * len]);
+        if len == 1 {
+            // 마지막 stage + N⁻¹ → [0, q). (N = 2 이면 t = 1 이기도 하므로 이 분기가 먼저.)
+            let (lo, hi) = a.split_at_mut(t);
             for (x, y) in lo.iter_mut().zip(hi.iter_mut()) {
                 let (u, v) = (*x, *y); // [0, 2q)
-                *x = csub(u + v, two_q);
-                *y = m.mul_shoup_lazy(u + two_q - v, w, w_shoup);
+                *x = m.mul_shoup(u + v, tab.n_inv, tab.n_inv_shoup);
+                *y = m.mul_shoup(u + two_q - v, tab.last_inv_w, tab.last_inv_w_shoup);
+            }
+        } else if t == 1 {
+            for (c, (&w, &w_shoup)) in a.chunks_exact_mut(2).zip(tw) {
+                let (u, v) = (c[0], c[1]);
+                c[0] = csub(u + v, two_q);
+                c[1] = m.mul_shoup_lazy(u + two_q - v, w, w_shoup);
+            }
+        } else if t == 2 {
+            for (c, (&w, &w_shoup)) in a.chunks_exact_mut(4).zip(tw) {
+                let (u0, v0, u1, v1) = (c[0], c[2], c[1], c[3]);
+                c[0] = csub(u0 + v0, two_q);
+                c[2] = m.mul_shoup_lazy(u0 + two_q - v0, w, w_shoup);
+                c[1] = csub(u1 + v1, two_q);
+                c[3] = m.mul_shoup_lazy(u1 + two_q - v1, w, w_shoup);
+            }
+        } else {
+            for (blk, (&w, &w_shoup)) in a.chunks_exact_mut(2 * t).zip(tw) {
+                let (lo, hi) = blk.split_at_mut(t);
+                for (x, y) in lo.iter_mut().zip(hi.iter_mut()) {
+                    let (u, v) = (*x, *y); // [0, 2q)
+                    *x = csub(u + v, two_q);
+                    *y = m.mul_shoup_lazy(u + two_q - v, w, w_shoup);
+                }
             }
         }
         t *= 2;
         len /= 2;
-    }
-
-    // Final 1/N normalization → [0, q).
-    for c in a.iter_mut() {
-        *c = m.mul_shoup(*c, tab.n_inv, tab.n_inv_shoup);
     }
 }
 
@@ -171,6 +226,75 @@ mod tests {
     use super::*;
     use crate::poly::Poly;
     use crate::primes::{find_primitive_2n_root, TOY_N4_PSI, TOY_N4_Q};
+
+    /// strict inverse (butterfly 마다 `% q`, 끝에 `N⁻¹` 곱) — lazy 판과 bit-exact 비교용.
+    fn ntt_inverse_strict(a: &mut [u64], tab: &NttTables) {
+        let (q, m) = (tab.modulus.q, &tab.modulus);
+        let (mut t, mut len) = (1, tab.n / 2);
+        while len >= 1 {
+            let mut k = 0;
+            for i in 0..len {
+                let zeta = tab.psi_inv_powers[len + i];
+                for j in k..(k + t) {
+                    let (u, v) = (a[j], a[j + t]);
+                    a[j] = (u + v) % q;
+                    a[j + t] = m.mul((u + q - v) % q, zeta);
+                }
+                k += 2 * t;
+            }
+            t *= 2;
+            len /= 2;
+        }
+        for c in a.iter_mut() {
+            *c = m.mul(*c, tab.n_inv);
+        }
+    }
+
+    /// 모든 크기 (전용 loop 가 겹치는 N = 2, 4, 8 포함) 에서 forward / inverse 가 strict reference 와 같은지.
+    #[test]
+    fn lazy_ntt_matches_strict_reference_all_sizes() {
+        for log_n in 1..=11u32 {
+            let n = 1usize << log_n;
+            let step = 2 * n as u64;
+            // 2^62 바로 아래 / 36-bit / 작은 prime.
+            let mut qs = Vec::new();
+            for start in [Modulus::MAX_Q - 1, (1u64 << 36) - 1, 1 << 16] {
+                let mut q = start / step * step + 1;
+                while !crate::primes::is_prime_u64(q) {
+                    q -= step;
+                }
+                qs.push(q);
+            }
+            for q in qs {
+                let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
+                let mut seed = q ^ n as u64;
+                for case in 0..5 {
+                    let orig: Vec<u64> = (0..n)
+                        .map(|i| match case {
+                            0 => q - 1,
+                            1 => 0,
+                            2 => if i % 2 == 0 { q - 1 } else { 0 },
+                            _ => {
+                                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                                (seed >> 1) % q
+                            }
+                        })
+                        .collect();
+                    let (mut f, mut fs) = (orig.clone(), orig.clone());
+                    ntt_forward(&mut f, &tab);
+                    ntt_forward_strict(&mut fs, &tab);
+                    assert_eq!(f, fs, "forward n={n} q={q} case={case}");
+                    // inverse 는 임의의 [0, q) 입력 (orig 자체) 에도 strict 와 같아야 한다.
+                    let (mut i1, mut i2) = (orig.clone(), orig.clone());
+                    ntt_inverse(&mut i1, &tab);
+                    ntt_inverse_strict(&mut i2, &tab);
+                    assert_eq!(i1, i2, "inverse n={n} q={q} case={case}");
+                    ntt_inverse(&mut f, &tab);
+                    assert_eq!(f, orig, "round trip n={n} q={q} case={case}");
+                }
+            }
+        }
+    }
 
     /// 이전 strict 판 (butterfly 마다 `% q`) — lazy 판과 bit-exact 비교용.
     fn ntt_forward_strict(a: &mut [u64], tab: &NttTables) {
