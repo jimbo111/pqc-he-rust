@@ -28,7 +28,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use lattice_math::mod_arith::Modulus;
+use lattice_math::mod_arith::{ct_mask, Modulus};
 use lattice_math::ntt::{ntt_forward, ntt_inverse, NttTables};
 use lattice_math::rns_poly::RnsPoly;
 use lattice_math::sampler::{sample_cbd_signed, sample_uniform_poly, signed_to_mod};
@@ -57,10 +57,14 @@ pub struct KeySwitchKey {
 pub type RnsRelinKey = KeySwitchKey;
 
 /// `sk` 의 signed 계수 (|s_j| ≤ 1) — q_0 residue 에서 복원. secret → `Zeroizing`.
+///
+/// secret 계수에 분기하지 않는다 (BFV-8): `c > q_0/2` 비교 결과를 [`ct_mask`] (optimizer 에 불투명) 로 mask 화해
+/// `c − (q_0 & mask)` 를 계산한다. 이전의 `if c > q0 / 2 { … } else { … }` 는 secret 의존 분기였다.
 pub(crate) fn secret_signed(params: &RnsBfvParams, sk: &RnsSecretKey) -> Zeroizing<Vec<i64>> {
     let q0 = params.basis.primes[0];
+    let half = q0 / 2;
     Zeroizing::new(
-        sk.s_coeff.residues[0].iter().map(|&c| if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 }).collect(),
+        sk.s_coeff.residues[0].iter().map(|&c| c.wrapping_sub(q0 & ct_mask(c > half)) as i64).collect(),
     )
 }
 
@@ -300,6 +304,32 @@ mod tests {
         assert!(costs[0] <= 2 && costs[1] <= 3, "costs {costs:?}");
         assert!(costs[3] <= 1, "61-bit P over 50-bit primes is (almost) free");
         assert!(costs[2] > costs[3], "a special prime below the data primes must cost noise");
+    }
+
+    /// BFV-8: mask 산술판 `secret_signed` 가 이전 분기판과 같은 값 (uniform / sparse, 작은 q_0 포함).
+    #[test]
+    fn secret_signed_matches_the_branching_reference() {
+        let u = crate::SecretDist::UniformTernary;
+        let cases = [
+            RnsBfvParams::new_auto_psi(4, vec![17, 41], 2, u, 1),
+            params(),
+            RnsBfvParams::new_auto_psi(1024, vec![0x3FFFFFFFFC001], 2, crate::SecretDist::SparseTernary(64), 21),
+            RnsBfvParams::new_auto_psi(1024, ntt_primes_below(1024, (1u64 << 62) - 1, 1), 2, u, 21),
+        ];
+        let mut rng = ChaCha20Rng::from_seed([0x35; 32]);
+        for p in &cases {
+            for _ in 0..4 {
+                let (sk, _) = keygen(&mut rng, p);
+                let q0 = p.basis.primes[0];
+                let reference: Vec<i64> = sk.s_coeff.residues[0]
+                    .iter()
+                    .map(|&c| if c > q0 / 2 { c as i64 - q0 as i64 } else { c as i64 })
+                    .collect();
+                let got = secret_signed(p, &sk);
+                assert_eq!(*got, reference);
+                assert!(got.iter().all(|x| (-1..=1).contains(x)));
+            }
+        }
     }
 
     #[test]
