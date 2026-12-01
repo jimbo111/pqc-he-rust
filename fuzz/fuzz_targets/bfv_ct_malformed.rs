@@ -2,7 +2,8 @@
 //!
 //! 정상 fixture (RNS n = 16 / 3 소수, single-prime n = 16) 의 암호문 · 공개키 · 평가 키 성분을 입력 byte 로
 //! 변형한다 — 성분 추가/삭제, residue 행 추가/삭제/길이 변경, 값 덮어쓰기 (`q_i`, `q_i − 1`, `u64::MAX`, 임의).
-//! 그리고 모든 `try_*` 를 부른다. 성질:
+//! 그리고 모든 `try_*` 를 부른다. fixture 는 오차 분포별로 3 벌 ([`POOLS`]: CBD(1), Gaussian σ = 3.19, Gaussian σ = 8)
+//! — 첫 byte 의 bit 2–3 이 고른다 (2026-12 campaign 에서 추가; bit 2–3 = 0 인 이전 입력은 그대로 CBD). 성질:
 //!
 //! 1. 어떤 입력에도 panic · hang 없음 (libFuzzer 가 panic 을 crash 로 잡는다).
 //! 2. `validate` 가 `Err` 인 입력을 받은 `try_*` 는 `Err` (조용히 계산하지 않는다).
@@ -11,7 +12,13 @@
 //! 4. 외부 성분으로 키를 만드는 `try_from_parts` / `RnsSecretKey::from_coeff_residues` / `SecretKey::from_coeffs`
 //!    가 `Ok` 면 그 키로 하는 연산은 panic 하지 않는다. 비밀키는 ternary · 소수 간 일관성이 맞을 때만 `Ok`.
 //!
-//! 입력 인코딩은 `fuzz/README.md`.
+//! 5. (2026-12 campaign) **공개키의 두 모양**: `k + 1` 행 (key level — 마지막 행은 special prime `P` 의 residue) 과
+//!    `k` 행 (data level) 을 모두 출발점으로 삼고, 행 수를 `k − 1 / k / k + 1 / k + 2` 로 (b 와 a 따로) 바꾸고, P 행
+//!    값을 `P`, `P − 1`, `u64::MAX` 로 덮어쓴다 — 모든 level 의 params 에서. `validate` / `try_encrypt` 의 판정은
+//!    하니스가 따로 쓴 참조 검사 ([`pk_reference_ok`]) 와 같아야 하고 (P 행은 **P 로** 범위 검사), `Ok` 면 암호문이
+//!    `validate` 를 통과한다 — P 행이 전부 `P − 1` 같은 극단값이어도. 변형되지 않은 키면 복호가 평문과 같다.
+//!
+//! 입력 인코딩은 `fuzz/README.md` (공개키 부분은 `dir/fuzz-campaign-bfv-2026-12.md` §3 — 이 campaign 에서 바뀜).
 #![no_main]
 
 use bfv::rns_bfv::{
@@ -30,8 +37,8 @@ use bfv::rns_bfv::{
 // deprecated panic wrapper (결정 A3) — 성질 3 ("검증을 통과한 입력에서는 panic 판도 panic 없이 같은 값") 을 보려고
 // 일부러 부른다. 호출 자리마다 `#[allow(deprecated)]` 를 단 `let` 으로만 쓴다.
 #[allow(deprecated)]
-use bfv::rns_bfv::{decrypt::decrypt, ops::hom_add, relin::relinearize};
-use bfv::{BfvParams, Ciphertext, SecretDist};
+use bfv::rns_bfv::{decrypt::decrypt, encrypt::encrypt, ops::hom_add, relin::relinearize};
+use bfv::{BfvParams, Ciphertext, ErrorDist, SecretDist};
 use lattice_math::rns_poly::RnsPoly;
 use libfuzzer_sys::fuzz_target;
 use rand_chacha::rand_core::SeedableRng;
@@ -69,13 +76,40 @@ struct Single {
     ct3: Ciphertext,
 }
 
-thread_local! {
-    static RNS: Rns = {
+/// fixture 의 오차 분포 pool: CBD(1) (이전 fixture 그대로), HE Standard Gaussian (σ = 3.19, |e| ≤ 44),
+/// 넓은 Gaussian (σ = 8, |e| ≤ 108 — 가장 작은 level `q = 12289` 의 fresh 복호 조건을 겨우 채운다).
+fn pool_dist(i: usize) -> Option<ErrorDist> {
+    match i {
+        0 => None,
+        1 => Some(ErrorDist::gaussian_he_standard()),
+        _ => Some(ErrorDist::try_gaussian(32, 4).unwrap()),
+    }
+}
+
+const POOL: usize = 3;
+
+struct Pools {
+    rns: [Rns; POOL],
+    single: [Single; POOL],
+}
+
+fn build_rns(pool: usize) -> Rns {
+    {
         let u = SecretDist::UniformTernary;
         let top = RnsBfvParams::try_new_auto_psi(N, PRIMES.to_vec(), T, u, 1).unwrap();
+        let top = match pool_dist(pool) {
+            None => top,
+            Some(d) => top.with_error_dist(d).unwrap(),
+        };
+        let other = |p: RnsBfvParams| match pool_dist(pool) {
+            None => p,
+            Some(d) => p.with_error_dist(d).unwrap(),
+        };
         let mid = try_next_level_params(&top).unwrap();
         let low = try_next_level_params(&mid).unwrap();
-        let mut rng = ChaCha20Rng::from_seed([0xF3; 32]);
+        // 하위 level 은 상위의 오차 분포를 이어받는다.
+        assert_eq!(low.error_dist(), top.error_dist());
+        let mut rng = ChaCha20Rng::from_seed([0xF3 ^ pool as u8; 32]);
         let (sk, pk) = keygen(&mut rng, &top);
         let sk_mid = sk.at_level(&mid).unwrap();
         let sk_low = sk_mid.at_level(&low).unwrap();
@@ -85,8 +119,10 @@ thread_local! {
         let ct = try_encrypt(&mut rng, &top, &pk, &m).unwrap();
         let ct3 = try_hom_mul(&top, &ct, &ct).unwrap();
         Rns {
-            other_special: RnsBfvParams::try_with_special_prime(N, PRIMES.to_vec(), 786433, T, u, 1).unwrap(),
-            other_n: RnsBfvParams::try_with_special_prime(N / 2, PRIMES.to_vec(), top.special_prime(), T, u, 1).unwrap(),
+            other_special: other(RnsBfvParams::try_with_special_prime(N, PRIMES.to_vec(), 786433, T, u, 1).unwrap()),
+            other_n: other(
+                RnsBfvParams::try_with_special_prime(N / 2, PRIMES.to_vec(), top.special_prime(), T, u, 1).unwrap(),
+            ),
             levels: [top, mid, low],
             sks: [sk, sk_mid, sk_low],
             pk,
@@ -96,17 +132,28 @@ thread_local! {
             ct,
             ct3,
         }
-    };
-    static SINGLE: Single = {
+    }
+}
+
+fn build_single(pool: usize) -> Single {
+    {
         let p = BfvParams::try_new_auto_psi(N, Q1, T, SecretDist::UniformTernary, 1).unwrap();
-        let mut rng = ChaCha20Rng::from_seed([0xF4; 32]);
+        let p = match pool_dist(pool) {
+            None => p,
+            Some(d) => p.with_error_dist(d).unwrap(),
+        };
+        let mut rng = ChaCha20Rng::from_seed([0xF4 ^ pool as u8; 32]);
         let (sk, pk) = bfv::keygen(&mut rng, &p);
         let rk = bfv::relin::try_keygen_relin(&mut rng, &p, &sk, 8).unwrap();
         let m: Vec<u64> = (0..N as u64).map(|i| (i * 3 + 2) % T).collect();
         let ct = bfv::encrypt::try_encrypt(&mut rng, &p, &pk, &m).unwrap();
         let ct3 = bfv::ops::try_hom_mul(&p, &ct, &ct).unwrap();
         Single { p, sk, pk, rk, m, ct, ct3 }
-    };
+    }
+}
+
+thread_local! {
+    static POOLS: Pools = Pools { rns: core::array::from_fn(build_rns), single: core::array::from_fn(build_single) };
 }
 
 /// 입력 byte 를 순서대로 소비 (끝나면 0).
@@ -223,6 +270,20 @@ fn mutate_polys(b: &mut Bytes, polys: &mut Vec<Vec<Vec<u64>>>, moduli: &[u64], s
     }
 }
 
+/// 공개키 행의 참조 검사 (라이브러리의 `check_public_key_rows` 와 **따로** 쓴 것): `b`, `a` 가 같은 행 수 —
+/// `k` (data level) 또는 `k + 1` (key level) — 이고, 각 행 길이 N, 값 `<` 그 행의 modulus (data 행은 `data[i]`,
+/// `k + 1` 번째 행은 special prime).
+fn pk_reference_ok(b: &[Vec<u64>], a: &[Vec<u64>], data: &[u64], special: u64) -> bool {
+    let k = data.len();
+    let rows_ok = |rows: &[Vec<u64>]| {
+        rows.iter().enumerate().all(|(i, row)| {
+            let q = data.get(i).copied().unwrap_or(special);
+            row.len() == N && row.iter().all(|&x| x < q)
+        })
+    };
+    (b.len() == k || b.len() == k + 1) && a.len() == b.len() && rows_ok(b) && rows_ok(a)
+}
+
 fn to_polys(ct: &RnsCiphertext) -> Vec<Vec<Vec<u64>>> {
     ct.components.iter().map(|c| c.residues.clone()).collect()
 }
@@ -232,8 +293,8 @@ fn from_polys(polys: Vec<Vec<Vec<u64>>>) -> RnsCiphertext {
     RnsCiphertext { components: polys.into_iter().map(|residues| RnsPoly { residues }).collect() }
 }
 
-fn rns_case(b: &mut Bytes) {
-    RNS.with(|f| {
+fn rns_case(b: &mut Bytes, f: &Rns) {
+    {
         let level = b.idx(3);
         let p = &f.levels[level];
         let sk = &f.sks[level];
@@ -340,17 +401,66 @@ fn rns_case(b: &mut Bytes) {
         if let Ok(out) = r {
             assert!(out.validate(pick(to)).is_ok());
         }
-    });
+    }
 }
 
-fn rns_key_case(b: &mut Bytes) {
-    RNS.with(|f| {
+fn rns_key_case(b: &mut Bytes, f: &Rns) {
+    {
         let top = &f.levels[0];
         let qp: Vec<u64> = PRIMES.iter().copied().chain([top.special_prime()]).collect();
-        // --- 공개키 + 평문
-        let mut pk_polys = vec![f.pk.b_ntt.residues.clone(), f.pk.a_ntt.residues.clone()];
+        // --- 공개키 + 평문 (성질 5). level 을 고르고, 그 level 의 key level (k + 1 행) / data level (k 행) 키에서 출발.
+        let pk_level = b.idx(3);
+        let lp = &f.levels[pk_level];
+        let kl = 3 - pk_level;
+        let sp = top.special_prime();
+        let level_moduli: Vec<u64> = PRIMES[..kl].iter().copied().chain([sp]).collect();
+        let shape = b.u8();
+        let start = |p: &RnsPoly| -> Vec<Vec<u64>> {
+            let mut rows = p.residues[..kl].to_vec();
+            if shape & 1 == 0 {
+                rows.push(p.residues[3].clone());
+            }
+            rows
+        };
+        let (b0, a0) = (start(&f.pk.b_ntt), start(&f.pk.a_ntt));
+        let mut pk_polys = vec![b0.clone(), a0.clone()];
+        // 행 수: b 와 a 를 따로 k − 1 / k / k + 1 / k + 2 로 (0 = 그대로). 늘릴 때 P 자리 (index k) 에는 진짜 P 행을,
+        // 그 밖에는 0 행을 넣는다 — data level 키를 key level 로 "올린" 것은 유효한 키다.
+        let row_counts = [((shape >> 1) % 5, &f.pk.b_ntt), ((shape >> 4) % 5, &f.pk.a_ntt)];
+        for (poly, (sel, src)) in pk_polys.iter_mut().zip(row_counts) {
+            if sel == 0 {
+                continue;
+            }
+            let want = kl - 1 + (sel as usize - 1);
+            poly.truncate(want);
+            while poly.len() < want {
+                poly.push(if poly.len() == kl { src.residues[3].clone() } else { vec![0; N] });
+            }
+        }
+        // P 행 (index k) / 마지막 행의 값: P, P − 1, u64::MAX, … — 한 칸 또는 행 전체.
+        for _ in 0..b.u8() % 4 {
+            let sel = b.u8();
+            let poly = &mut pk_polys[(sel & 1) as usize];
+            let row_idx = if sel & 2 == 0 { kl } else { poly.len().saturating_sub(1) };
+            let j = b.idx(N);
+            let v = match (sel >> 2) % 6 {
+                0 => sp,
+                1 => sp - 1,
+                2 => u64::MAX,
+                3 => 0,
+                4 => sp + 1 + b.u8() as u64,
+                _ => PRIMES[kl - 1], // 그 level 의 마지막 data prime — P 행에서는 (P 보다 작으니) 유효한 값
+            };
+            if let Some(row) = poly.get_mut(row_idx) {
+                if sel & 0x80 != 0 {
+                    row.fill(v);
+                } else if let Some(x) = row.get_mut(j) {
+                    *x = v;
+                }
+            }
+        }
         let steps = b.u8() as usize % 3;
-        mutate_polys(b, &mut pk_polys, &PRIMES, steps);
+        mutate_polys(b, &mut pk_polys, &level_moduli, steps);
         let mut m = f.m.clone();
         match b.u8() % 5 {
             0 => m[b.idx(N)] = T,
@@ -359,16 +469,33 @@ fn rns_key_case(b: &mut Bytes) {
             3 => m.push(0),
             _ => {}
         }
-        let mut rng = ChaCha20Rng::seed_from_u64(b.u64());
+        let seed = b.u64();
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
         if pk_polys.len() == 2 {
+            let untouched = pk_polys[0] == b0 && pk_polys[1] == a0;
+            let reference_ok = pk_reference_ok(&pk_polys[0], &pk_polys[1], &PRIMES[..kl], sp);
+            assert!(!untouched || reference_ok, "the fixture key (both shapes, every level) is valid");
             let a = RnsPoly { residues: pk_polys.pop().unwrap() };
             let pk = RnsPublicKey { b_ntt: RnsPoly { residues: pk_polys.pop().unwrap() }, a_ntt: a };
+            assert_eq!(pk.validate(lp).is_ok(), reference_ok, "RnsPublicKey::validate vs reference check");
             let m_ok = m.len() == N && m.iter().all(|&c| c < T);
-            let r = try_encrypt(&mut rng, top, &pk, &m);
-            assert_eq!(r.is_ok(), m_ok && pk.validate(top).is_ok(), "try_encrypt vs validate");
+            let r = try_encrypt(&mut rng, lp, &pk, &m);
+            assert_eq!(r.is_ok(), m_ok && reference_ok, "try_encrypt vs reference check");
             if let Ok(ct) = r {
-                assert!(ct.validate(top).is_ok());
+                assert!(ct.validate(lp).is_ok(), "encryption output out of range");
+                assert_eq!((ct.dim(), ct.k(), ct.n()), (2, kl, N));
+                // 검증을 통과한 (임의의) 키로 만든 암호문도 복호 · budget 은 panic 없이 돈다; 진짜 키면 평문이 나온다.
+                let dec = try_decrypt(lp, &f.sks[pk_level], &ct).expect("valid ciphertext");
+                try_invariant_noise_budget(lp, &f.sks[pk_level], &ct).expect("valid ciphertext");
+                if untouched {
+                    assert_eq!(dec, m, "fixture key (shape bit {}) at level {pk_level}", shape & 1);
+                }
+                #[allow(deprecated)] // 성질 3: panic 판 (같은 seed) 과 대조
+                let panicking = encrypt(&mut ChaCha20Rng::seed_from_u64(seed), lp, &pk, &m);
+                assert_eq!(panicking, ct);
             }
+            // 다른 N 의 params 로는 항상 Err.
+            assert!(try_encrypt(&mut rng, &f.other_n, &pk, &m).is_err());
         }
 
         // --- key-switching key 성분
@@ -449,15 +576,15 @@ fn rns_key_case(b: &mut Bytes) {
         let r = try_keygen_galois(&mut rng, top, &f.sks[0], &steps);
         assert_eq!(r.is_ok(), steps.iter().all(|s| s.unsigned_abs() < N as u64 / 2));
         assert!(try_keygen_galois(&mut rng, top, &f.sks[1], &[1]).is_err(), "sk of another level");
-    });
+    }
 }
 
-fn single_case(b: &mut Bytes) {
+fn single_case(b: &mut Bytes, f: &Single) {
     use bfv::decrypt::{try_decrypt, try_invariant_noise_budget};
     use bfv::encrypt::try_encrypt;
     use bfv::ops::{try_hom_add, try_hom_mul};
     use bfv::relin::{try_keygen_relin, try_relinearize, RelinKey};
-    SINGLE.with(|f| {
+    {
         let p = &f.p;
         let base = if b.u8() & 1 == 0 { &f.ct } else { &f.ct3 };
         // single-prime 성분 = 행 1 개짜리 다항식으로 보고 같은 변형기를 쓴다 (행 추가/삭제는 성분 길이 변형이 된다).
@@ -545,14 +672,17 @@ fn single_case(b: &mut Bytes) {
         if let Ok(sk) = r {
             try_decrypt(p, &sk, &f.ct).expect("validated secret key must decrypt without panicking");
         }
-    });
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes(data);
-    match b.u8() % 4 {
-        0 | 1 => rns_case(&mut b),
-        2 => rns_key_case(&mut b),
-        _ => single_case(&mut b),
-    }
+    // 첫 byte: bit 0–1 = 경우, bit 2–3 = fixture pool (오차 분포).
+    let first = b.u8();
+    let pool = (first as usize >> 2) % POOL;
+    POOLS.with(|pools| match first % 4 {
+        0 | 1 => rns_case(&mut b, &pools.rns[pool]),
+        2 => rns_key_case(&mut b, &pools.rns[pool]),
+        _ => single_case(&mut b, &pools.single[pool]),
+    });
 });
