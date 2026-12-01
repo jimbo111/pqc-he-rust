@@ -243,7 +243,8 @@ mod tests {
             ct = relinearize(&params, &hom_mul(&params, &ct, &f), &rk);
             let b = invariant_noise_budget(&params, &sk, &ct);
             let correct = decrypt(&params, &sk, &ct) == one;
-            // budget > 0 ⇒ 정확. (역은 아님: 0 이어도 운 좋게 맞을 수 있음.)
+            // 정상 회로 (잡음이 q/2 를 넘기 전) 에서는 budget > 0 ⇒ 정확 — 이 q ≈ 2^40 에서 wrap 한 암호문이
+            // 우연히 budget > 0 으로 보일 확률은 무시할 만하다. (역은 아님: 0 이어도 운 좋게 맞을 수 있음.)
             if b > 0 {
                 assert!(correct, "budget {b} > 0 but decryption failed");
                 assert!(b < prev, "budget must shrink after a multiplication ({prev} → {b})");

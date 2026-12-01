@@ -56,6 +56,12 @@ pub fn decrypt(params: &RnsBfvParams, sk: &RnsSecretKey, ct: &RnsCiphertext) -> 
 /// RNS 판 invariant noise budget (bits) — 정의는 [`crate::decrypt::invariant_noise_budget`] 와 같음
 /// (`bits(Q) − bits(max_j |[t·m̃_j]_Q|) − 1`, SEAL 과 같음).
 ///
+/// ⚠️ **진단값이지 정확성 증명이 아니다.** "budget > 0 ⇒ 복호 정확" 은 **잡음이 아직 `Q/2` 를 넘지 않은**
+/// (정상 회로를 거친) 암호문에서만 참이다. budget 은 `[t·m̃]_Q` 의 centered 크기만 보므로, 잡음이 이미 넘쳐
+/// wrap 한 계수는 `(−Q/2, Q/2)` 의 임의 값처럼 보이고 확률 ≈ 2^−B 로 "budget ≥ B" 가 된다 — 작은 Q 에서는
+/// 흔하다 (fuzz 실측: q = 17, t = 8 은 fresh 부터 budget 1 인데 복호가 틀림). 공격자가 만든 암호문은 임의의
+/// budget 을 보이게 할 수 있다. 0 이면 실패했거나 직전이다. (single-prime 판 doc 과 같은 주의.)
+///
 /// **Q 크기 제한 없음** (2026-11-10): `t·m̃ mod q_i` 를 RNS 로 만든 뒤 계수마다 Garner mixed-radix 로 정확히
 /// 재구성 ([`lattice_math::rns::RnsBasis::centered_abs_bits`]). 이전 u128 lift 판은 `(t+1)·Q < 2^128` 이 필요해
 /// n = 8192 급 Q (≈ 2^218) 에서 쓸 수 없었다. f64 는 잡음이 작을 때 상쇄 오차로 정밀도가 모자라 쓰지 않는다.
@@ -149,6 +155,25 @@ mod tests {
                 phase_lifted(&params, &sk, &ct).iter().map(|&c| (((t * c + q / 2) / q) % t) as u64).collect();
             assert_eq!(decrypt(&params, &sk, &ct), expected, "trial {trial}");
         }
+    }
+
+    /// doc 의 주의를 고정: budget 은 진단값이다 — `c0 += Δ` 로 변조한 암호문은 budget 이 그대로 (> 0) 인데
+    /// 평문은 원본과 다르다 (계수 0 이 +1). "budget > 0 ⇒ 원하는 평문" 이 임의 암호문에 성립하지 않는다.
+    #[test]
+    fn noise_budget_is_not_a_correctness_proof_for_arbitrary_ciphertexts() {
+        let params = larger_params();
+        let mut rng = ChaCha20Rng::from_seed([0x6C; 32]);
+        let (sk, pk) = keygen(&mut rng, &params);
+        let m = vec![1u64, 2, 3, 4];
+        let ct = encrypt(&mut rng, &params, &pk, &m);
+        let fresh = invariant_noise_budget(&params, &sk, &ct);
+        assert!(fresh > 0);
+        // Δ (상수 다항식) 의 NTT = 모든 점에서 Δ mod q_i.
+        let mut tampered = ct.clone();
+        let delta = RnsPoly::from_residues(params.delta_rns.iter().map(|&d| vec![d; params.n]).collect());
+        tampered.components[0].add_assign(&delta, &params.basis);
+        assert_eq!(invariant_noise_budget(&params, &sk, &tampered), fresh, "budget cannot see the tampering");
+        assert_eq!(decrypt(&params, &sk, &tampered), vec![2, 2, 3, 4]);
     }
 
     /// Garner 판 noise budget == 이전 u128 lift 판 (Q < 2^127 에서) — 정의 보존 확인.
