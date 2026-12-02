@@ -220,3 +220,41 @@ crash 가 나면 `fuzz/artifacts/<target>/crash-*` 에 입력이 남는다 — `
   인코딩 갱신, 이 문서 링크. (README 는 SLH campaign 결과와 함께 나중에 합친다.)
 - `CONTRIBUTING.md` 알려진 gap #2 의 BFV 부분 갱신.
 - §5.3 의 mutation 확인.
+
+## 8. 후속 조치 (2026-12-02 — 위 본문은 campaign 당시 기록 그대로)
+
+### 8.1 §5.3 의 mutation 확인 — `bfv_ct_malformed` 는 깨진 P 행 범위 검사를 잡는다
+
+라이브러리를 **commit 하지 않는 임시 수정** 으로 약하게 만든 뒤 target 을 빌드해 binary 만 따로 두고, 곧바로
+`git checkout -- bfv/` 로 되돌렸다 (`git diff -- bfv/` 비어 있음을 매번 확인). mutant 3 개:
+
+| mutant | 임시 수정 | commit 된 seed 75 개를 읽기만 (`-runs=0`) | 혼자서 crash 하는 seed | 그 seed 를 **뺀** corpus 에서 변이로 재발견 (libFuzzer `-seed=1 / 2 / 3`, 한도 300 s) |
+|---|---|---|---|---|
+| A — P 행 범위 검사 끔 | `encrypt.rs` `check_public_key_rows`: P 행의 modulus 를 `u64::MAX` 로 (`validate` 와 `try_encrypt` 가 공유하는 검사) | crash, 0.30 s | 6 개 (`pk_prow_eq_p_*`, `pk_prow_p_plus_*`) | 82 / 73 / 93 번째 실행 (seed 69 개 읽기 포함), 각 0.33–0.36 s |
+| B — `validate` 가 P 행을 건너뜀 | `keygen.rs` `RnsPublicKey::validate`: `k + 1` 행 키의 앞 `k` 행만 검사에 넘김 (`try_encrypt` 는 그대로) | crash, 0.29 s | 21 개 (`pk_prow_eq_p_*`, `pk_prow_max_*`, `pk_prow_p_plus_*`, `pk_lifted_*`, `pk_rows_b_only_3_*`, `pk_rows_both_{2,3}_*` — P 행의 모양 검사도 같이 빠지므로) | 98 / 61 / 100 번째 실행, 각 0.36–0.38 s |
+| C — off-by-one | `check_public_key_rows`: P 행의 modulus 를 `P + 1` 로 (`x = P` 를 받아들임) | crash, 0.39 s | 3 개 (`pk_prow_eq_p_*`) | 146 / 180 / 175 번째 실행, 각 0.38–0.43 s |
+
+세 mutant 모두 같은 단언에서 멈춘다 — `fuzz_targets/bfv_ct_malformed.rs:481`
+`RnsPublicKey::validate vs reference check` (`left: true, right: false`): 라이브러리는 받아들였는데 하니스의 독립 참조
+검사 `pk_reference_ok` 는 거부. 즉 (a) commit 된 seed 만으로 **첫 0.3–0.4 s 안에** 보고되고, (b) 그 seed 가 없어도
+P 행 전용 변형 (§3.1) 덕에 **수십–백여 번의 변이, 1 s 미만** 에 다시 찾는다. 대조: 되돌린 (정상) 라이브러리로 빌드한
+target 은 seed 75 개 `-runs=0` exit 0, 위 mutant 들의 crash 입력 3 개에도 exit 0.
+
+재현 (라이브러리 수정은 끝나면 반드시 되돌릴 것):
+
+```bash
+# 예: mutant A — bfv/src/rns_bfv/encrypt.rs 의 `special.map(|tab| tab.modulus().q())` 를 `special.map(|_| u64::MAX)` 로
+cd fuzz && cargo +nightly fuzz build -O bfv_ct_malformed
+mkdir /tmp/c && cp seeds/bfv_ct_malformed/* /tmp/c/
+target/x86_64-unknown-linux-gnu/release/bfv_ct_malformed /tmp/c -runs=0     # crash 가 나와야 한다
+git checkout -- ../bfv && git diff --exit-code -- ../bfv
+```
+
+한계: mutant 는 P 행의 **범위 · 모양 검사** 3 가지뿐이다 — 하니스 전체의 mutation score 가 아니다.
+
+### 8.2 그 밖
+
+- `fuzz_targets/bfv_ct_malformed.rs` 상단 주석의 "bit 2–3" → `(first ≫ 2) % 3` (bit 2–7) 로 고침 (§3.1 의 지적).
+- `fuzz/README.md` 통합 — §7 의 첫 항목: 8 target 표 (`bfv_enc_differential` 포함), 두 campaign 문서 링크, 권장 명령
+  (`bfv_params_try_new` 장시간 run 의 RSS 주의 포함), 경우 2 공개키 인코딩 · pool bit 갱신. §7 의 `CONTRIBUTING.md` 항목은
+  이 lane 밖이라 그대로 남아 있다.

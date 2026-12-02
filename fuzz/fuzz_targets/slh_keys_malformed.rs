@@ -20,6 +20,8 @@
 #[macro_use]
 #[path = "slh_common.rs"]
 mod common;
+#[path = "slh_fixtures.rs"]
+mod fixtures;
 
 use common::Cur;
 use libfuzzer_sys::fuzz_target;
@@ -28,19 +30,10 @@ use rand_chacha::ChaCha20Rng;
 use slh_dsa::hazmat;
 use slh_dsa::params::SlhParam;
 use slh_dsa::{Error, SigningKey, VerifyingKey};
-use std::sync::OnceLock;
 
-/// f 변종 (id < 6) 의 정상 (SK bytes, `b"fuzz"` / 빈 ctx 서명) — process 당 한 번.
-static HONEST: [OnceLock<(Vec<u8>, Vec<u8>)>; 6] = [const { OnceLock::new() }; 6];
-
+/// f 변종 (id < 6) 의 정상 (서명 키, `b"fuzz"` / 빈 ctx 서명) — commit 된 fixture (`slh_fixtures.rs`).
 fn honest<P: SlhParam>(id: usize) -> (SigningKey<P>, &'static [u8]) {
-    let (sk, sig) = HONEST[id].get_or_init(|| {
-        let n = P::N;
-        let sk = SigningKey::<P>::from_seeds(&vec![1; n], &vec![2; n], &vec![3; n]).unwrap();
-        let sig = sk.sign_deterministic(b"fuzz", b"").unwrap();
-        (sk.to_bytes().to_vec(), sig)
-    });
-    (SigningKey::<P>::from_bytes(sk).unwrap(), sig)
+    fixtures::honest_sk::<P>(id)
 }
 
 /// `try_fill_bytes` 가 실패하는 RNG (`fill_bytes` 는 panic — rand_core 관례).

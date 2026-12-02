@@ -12,13 +12,47 @@
 //! | 5 | SHAKE-256f | 11 | SHAKE-256s |
 //!
 //! 서명이 필요한 target 은 `% 6` (f 변종만 — s 변종 서명은 fuzz 하기엔 느리다), 검증만 하는 target 은 `% 12`.
+//!
+//! 정상 (키, 서명) fixture: `slh_verify_arbitrary` · `slh_keys_malformed` 는 셋마다 고정 시드 ([`honest_seeds`]) 의
+//! 키와 [`HONEST_MSG`] / [`HONEST_CTX`] 의 결정적 서명을 쓴다. 그 값은 `fuzz/fixtures/slh/` 에 commit 되어 있고
+//! (`slh_fixtures.rs` 가 `include_bytes!` 로 읽는다) [`honest_generate`] 가 유일한 정의다 — 생성기
+//! `examples/gen_slh_fixtures.rs` 가 이 함수를 부른다.
 #![allow(dead_code)]
+
+use slh_dsa::params::SlhParam;
+use slh_dsa::SigningKey;
 
 /// 파라미터 셋 이름 (panic 메시지용).
 pub const SET_NAMES: [&str; 12] = [
     "SHA2-128f", "SHA2-192f", "SHA2-256f", "SHAKE-128f", "SHAKE-192f", "SHAKE-256f",
     "SHA2-128s", "SHA2-192s", "SHA2-256s", "SHAKE-128s", "SHAKE-192s", "SHAKE-256s",
 ];
+
+/// fixture 파일 이름 줄기 (`fixtures/slh/<stem>.pk`, `<stem>.sig`) — 셋 번호 순.
+pub const SET_FILES: [&str; 12] = [
+    "sha2-128f", "sha2-192f", "sha2-256f", "shake-128f", "shake-192f", "shake-256f",
+    "sha2-128s", "sha2-192s", "sha2-256s", "shake-128s", "shake-192s", "shake-256s",
+];
+
+/// 정상 서명의 메시지.
+pub const HONEST_MSG: &[u8] = b"fuzz";
+/// 정상 서명의 ctx (빈 문자열).
+pub const HONEST_CTX: &[u8] = b"";
+
+/// 정상 키의 시드 `(SK.seed, SK.prf, PK.seed)` = `([1; N], [2; N], [3; N])` — 비밀이 아닌 고정 시험값.
+pub fn honest_seeds(n: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    (vec![1; n], vec![2; n], vec![3; n])
+}
+
+/// 정상 `(공개키 2N bytes, 서명)` 을 **계산** 한다 — s 변종은 느리다 (ASan 에서 수 초). fuzz target 은 이것을
+/// 부르지 않고 commit 된 fixture 를 읽는다; fixture 생성기 (와 그 `--check`) 만 부른다.
+pub fn honest_generate<P: SlhParam>(_id: usize) -> (Vec<u8>, Vec<u8>) {
+    let (sk_seed, sk_prf, pk_seed) = honest_seeds(P::N);
+    let sk = SigningKey::<P>::from_seeds(&sk_seed, &sk_prf, &pk_seed).unwrap();
+    let sig = sk.sign_deterministic(HONEST_MSG, HONEST_CTX).unwrap();
+    assert_eq!(sig.len(), P::sig_bytes());
+    (sk.verifying_key().as_bytes().to_vec(), sig)
+}
 
 /// `$f::<P>(id, args…)` 를 셋 번호 `$id` (0..12) 에 맞는 `P` 로 부른다.
 #[allow(unused_macros)]
