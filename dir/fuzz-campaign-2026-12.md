@@ -255,3 +255,16 @@ let vk = sk.verifying_key();
   사라진다 (60 s smoke: `slowest_unit_time_sec` 0). `slh_keys_malformed` (f 변종 6 셋 합): 1,387 ms → 43 ms.
   이 target 들은 더 이상 keygen · sign 코드를 실행하지 않으므로 `slh_verify_arbitrary` 의 cov 숫자는 §2 표와 비교할 수 없다
   (seed 만 읽은 `INITED` cov 3219).
+- **§5 모드 2 깊은 경로 seed 보강.** `seeds/slh_verify_arbitrary/set{9,3,10}_m2_full` (SHAKE-128s 7,858 B / SHAKE-128f
+  17,090 B / SHAKE-192s 16,226 B) 추가 — 서명 ≤ 20,000 B 인 여섯 셋 모두 full-length seed 가 있다. 깊은 경로에 닿는지는
+  실행 시간으로 확인했다 (ASan, 같은 process, ms): full-length seed = 정상 서명 verify 와 같고 (SHAKE-128f 13 / 13,
+  SHAKE-128s 4 / 4, SHAKE-192s 7 / 7), 마지막 1 byte 를 뗀 입력 = 0.
+  **서명 > 20,000 B 의 6 셋 (192f, 256f, 256s)**: 권장 `-max_len=20000` 에서는 모드 2 로 닿지 않는다. 대신
+  (a) 새 seed `set*_m1_honestpk` (12 셋 전부, 2N + 11 B) — 모드 1 에 **정상 공개키** · 정상 메시지 · 빈 ctx + 4-byte 순환
+  mask: 정상 키 아래에서 길이는 맞고 모든 byte 가 정상 서명과 다른 서명 (verify + `verify_strict` 로 깊은 경로 2 번 —
+  실행 시간이 정상 verify 의 ≈ 2 배인 것으로 확인), (b) 모드 4 kind 3 (넓은 영역 덮어쓰기), (c) 모드 0 이 길이 맞는 변형
+  서명을 본다. 모드 2 자체로 보고 싶으면 `python3 seeds/slh_gen_seeds.py --large corpus/slh_verify_arbitrary` (6 파일,
+  ≈ 230 KB, commit 안 함) + `-max_len=50000 -len_control=0` — 60 s 비교에서 130 exec/s (20,000 일 때 144), 0 crash.
+  한계: libFuzzer 는 새 feature 를 주는 입력만 corpus 에 남긴다 — full-length seed 는 시작할 때마다 한 번씩 실행되지만
+  (60 s smoke: 139 파일 중 135 개 · 44 KB 가 남음) 깊은 경로의 feature 를 짧은 `m1_honestpk` 가 먼저 덮으면 변이의
+  출발점으로는 빠질 수 있다.

@@ -3,12 +3,25 @@
 
 각 target 이 모든 파라미터 셋 / 모드를 처음부터 밟도록 (set, mode) 조합마다 짧은 입력 하나.
 내용은 결정적 (os.urandom 없음) — 다시 만들어도 같은 파일.
+
+`--large <dir>`: 서명이 20,000 B 를 넘는 6 셋의 모드 2 full-length seed (합 ≈ 230 KB) 를 `<dir>` 에 쓴다.
+commit 하지 않는다 — `-max_len=50000` 으로 돌릴 때만 corpus 에 직접 만든다 (fuzz/README.md):
+`python3 fuzz/seeds/slh_gen_seeds.py --large fuzz/corpus/slh_verify_arbitrary`.
+
+`slh_verify_arbitrary` 의 `set*_m1_honestpk` 는 `fuzz/fixtures/slh/<set>.pk` 를 읽는다 (fixture 를 다시 만들었으면
+seed 도 다시 만들 것 — `cargo run --release --example gen_slh_fixtures` 다음에 이 스크립트).
 """
 import hashlib
 import os
 import sys
 
 N = [16, 24, 32, 16, 24, 32, 16, 24, 32, 16, 24, 32]  # set id → N (slh_common.rs 표)
+# set id → 서명 길이 (FIPS 205 표 2) / fixture 파일 이름 줄기 (slh_common.rs `SET_FILES`)
+SIG_BYTES = [17088, 35664, 49856, 17088, 35664, 49856, 7856, 16224, 29792, 7856, 16224, 29792]
+SET_FILES = ["sha2-128f", "sha2-192f", "sha2-256f", "shake-128f", "shake-192f", "shake-256f",
+             "sha2-128s", "sha2-192s", "sha2-256s", "shake-128s", "shake-192s", "shake-256s"]
+MAX_LEN = 20000  # 권장 `-max_len` — 이보다 긴 seed 는 libFuzzer 가 잘라 읽는다
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "slh")
 
 
 def rnd(tag: str, n: int) -> bytes:
@@ -20,6 +33,20 @@ def write(root: str, target: str, name: str, data: bytes) -> None:
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, name), "wb") as f:
         f.write(data)
+
+
+def mode2_full(s: int) -> bytes:
+    """모드 2, 경계 selector 0 (ctx 빈 것) + 길이가 정확히 sig_bytes 인 의사난수 서명."""
+    return bytes([s, 2, 0]) + rnd(f"va2f{s}", SIG_BYTES[s] - 1)
+
+
+def large(out: str) -> None:
+    """서명 > 20,000 B 인 6 셋의 모드 2 full-length seed 를 `out` 에 (commit 하지 않음)."""
+    os.makedirs(out, exist_ok=True)
+    for s in range(12):
+        if SIG_BYTES[s] + 3 > MAX_LEN:
+            with open(os.path.join(out, f"set{s}_m2_full"), "wb") as f:
+                f.write(mode2_full(s))
 
 
 def main(root: str) -> None:
@@ -40,9 +67,19 @@ def main(root: str) -> None:
         for k in range(5):
             write(root, "slh_verify_arbitrary", f"set{s}_m4_{k}", bytes([s, 4, k]) + rnd(f"va4{s}{k}", 4 + n))
     # 모드 2 의 깊은 경로: 길이가 정확히 sig_bytes 인 임의 서명 (ctx 빈 것) — libFuzzer 의 길이 제어가 여기까지
-    # 자라지 않으므로 seed 로 준다 (`-max_len=20000 -len_control=0` 과 함께). 서명 ≤ 20,000 B 인 세 셋.
-    for s, sig_bytes in ((6, 7856), (0, 17088), (7, 16224)):
-        write(root, "slh_verify_arbitrary", f"set{s}_m2_full", bytes([s, 2, 0]) + rnd(f"va2f{s}", sig_bytes - 1))
+    # 자라지 않으므로 seed 로 준다 (`-max_len=20000 -len_control=0` 과 함께). 서명 ≤ 20,000 B 인 여섯 셋 전부
+    # (SHA2 / SHAKE 의 128s, 128f, 192s). tag 는 SHA-2 세 셋의 기존 seed 와 같은 byte 가 나오게 그대로 둔다.
+    for s in range(12):
+        if SIG_BYTES[s] + 3 <= MAX_LEN:
+            write(root, "slh_verify_arbitrary", f"set{s}_m2_full", mode2_full(s))
+    # 모드 1 + **정상 공개키** · 정상 메시지 · 빈 ctx + 4-byte 순환 mask: 정상 키 아래에서 길이 맞는 (모든 byte 가
+    # 정상 서명과 다른) 서명을 2N + 11 bytes 입력으로 — 12 셋 전부, 특히 모드 2 full-length seed 를 둘 수 없는
+    # 서명 > 20,000 B 의 6 셋 (192f, 256f, 256s) 이 정상 키로 FORS / hypertree 재계산 끝까지 가는 출발점.
+    for s in range(12):
+        with open(os.path.join(FIXTURES, SET_FILES[s] + ".pk"), "rb") as f:
+            pk = f.read()
+        assert len(pk) == 2 * N[s], "fixture public key length"
+        write(root, "slh_verify_arbitrary", f"set{s}_m1_honestpk", bytes([s, 1]) + pk + b"\x00" + b"fuzz" + b"\xa5\x5a\x3c\xc3")
     # slh_hash_batch_diff: hash ‖ shape ‖ count ‖ flags ‖ …
     for h in range(6):
         for shape in range(4):
@@ -71,4 +108,7 @@ def main(root: str) -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--large":
+        large(sys.argv[2])
+        sys.exit(0)
     main(sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__)))
