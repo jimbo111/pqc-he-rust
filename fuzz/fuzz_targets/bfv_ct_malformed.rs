@@ -3,7 +3,8 @@
 //! 정상 fixture (RNS n = 16 / 3 소수, single-prime n = 16) 의 암호문 · 공개키 · 평가 키 성분을 입력 byte 로
 //! 변형한다 — 성분 추가/삭제, residue 행 추가/삭제/길이 변경, 값 덮어쓰기 (`q_i`, `q_i − 1`, `u64::MAX`, 임의).
 //! 그리고 모든 `try_*` 를 부른다. fixture 는 오차 분포별로 3 벌 ([`POOLS`]: CBD(1), Gaussian σ = 3.19, Gaussian σ = 8)
-//! — 첫 byte 의 bit 2–3 이 고른다 (2026-12 campaign 에서 추가; bit 2–3 = 0 인 이전 입력은 그대로 CBD). 성질:
+//! — pool = `(first ≫ 2) % 3`, 즉 첫 byte 의 **bit 2–7 전부** 가 고른다 (2026-12 campaign 에서 추가; 이전 입력은
+//! `(first ≫ 2) % 3 = 0` 일 때만 이전과 같은 CBD fixture 로 해석된다). 성질:
 //!
 //! 1. 어떤 입력에도 panic · hang 없음 (libFuzzer 가 panic 을 crash 로 잡는다).
 //! 2. `validate` 가 `Err` 인 입력을 받은 `try_*` 는 `Err` (조용히 계산하지 않는다).
@@ -677,7 +678,7 @@ fn single_case(b: &mut Bytes, f: &Single) {
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes(data);
-    // 첫 byte: bit 0–1 = 경우, bit 2–3 = fixture pool (오차 분포).
+    // 첫 byte: bit 0–1 = 경우, fixture pool (오차 분포) = (bit 2–7) % 3.
     let first = b.u8();
     let pool = (first as usize >> 2) % POOL;
     POOLS.with(|pools| match first % 4 {
