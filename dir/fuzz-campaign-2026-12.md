@@ -268,3 +268,5 @@ let vk = sk.verifying_key();
   한계: libFuzzer 는 새 feature 를 주는 입력만 corpus 에 남긴다 — full-length seed 는 시작할 때마다 한 번씩 실행되지만
   (60 s smoke: 139 파일 중 135 개 · 44 KB 가 남음) 깊은 경로의 feature 를 짧은 `m1_honestpk` 가 먼저 덮으면 변이의
   출발점으로는 빠질 수 있다.
+- **`fuzz/README.md` 통합.** 8 target 표, 이 문서와 BFV campaign 문서로의 링크, 권장 명령 — §5 의 권고대로
+  `slh_sign_verify` 는 `-s none` (같은 seed · 60 s · 동시 실행: ASan 198 runs → 1,100 runs, 5.6 배).

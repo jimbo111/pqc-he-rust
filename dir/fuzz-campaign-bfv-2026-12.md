@@ -255,3 +255,6 @@ git checkout -- ../bfv && git diff --exit-code -- ../bfv
 ### 8.2 그 밖
 
 - `fuzz_targets/bfv_ct_malformed.rs` 상단 주석의 "bit 2–3" → `(first ≫ 2) % 3` (bit 2–7) 로 고침 (§3.1 의 지적).
+- `fuzz/README.md` 통합 — §7 의 첫 항목: 8 target 표 (`bfv_enc_differential` 포함), 두 campaign 문서 링크, 권장 명령
+  (`bfv_params_try_new` 장시간 run 의 RSS 주의 포함), 경우 2 공개키 인코딩 · pool bit 갱신. §7 의 `CONTRIBUTING.md` 항목은
+  이 lane 밖이라 그대로 남아 있다.
