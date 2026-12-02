@@ -242,3 +242,16 @@ let vk = sk.verifying_key();
 ```
 
 (`cargo build --release` — 워크스페이스 `Cargo.lock` 을 복사해 `--offline` 으로 빌드.)
+
+## 7. 후속 조치 (2026-12-02 — 위 본문은 캠페인 당시 기록 그대로)
+
+- **§4.2 개선안 1 (고정 fixture) 적용.** `slh_verify_arbitrary` · `slh_keys_malformed` 의 정상 (키, 서명) 은 이제
+  `fuzz/fixtures/slh/<set>.{pk,sig}` (24 파일, 313,536 B — 같은 시드 1 / 2 / 3 · `b"fuzz"` · 빈 ctx) 를 `include_bytes!` 로
+  읽는다 (`fuzz_targets/slh_fixtures.rs`). 셋마다 처음 쓸 때 길이 · `PK.seed` · `verify` 를 확인하고 틀리면 재생성 명령과
+  함께 panic 한다 (서명 1 byte 를 바꿔 확인: `stale fixture … signature does not verify`). 생성 · byte 비교:
+  `cd fuzz && cargo run --release --example gen_slh_fixtures [-- --check]` (stable, 수 초).
+  ASan 첫 입력 지연 (셋마다 `(set, 0)` 2-byte 입력, 같은 process, 12 셋 첫 실행 합, 3 회):
+  **25.7 / 23.6 / 26.9 s → 0.151 / 0.155 / 0.159 s**; SHAKE-192s 8.0–8.7 s → 13 ms (그중 verify 6 ms). slow unit 보고가
+  사라진다 (60 s smoke: `slowest_unit_time_sec` 0). `slh_keys_malformed` (f 변종 6 셋 합): 1,387 ms → 43 ms.
+  이 target 들은 더 이상 keygen · sign 코드를 실행하지 않으므로 `slh_verify_arbitrary` 의 cov 숫자는 §2 표와 비교할 수 없다
+  (seed 만 읽은 `INITED` cov 3219).

@@ -8,31 +8,23 @@
 //! 2026-12 변경: 이전 판은 `mode (1) ‖ 나머지` 에 SHA2-128f 고정이었다 — 앞에 `set` byte 가 생겼고 모드 4
 //! (구조 인식 변형) 가 추가되었다. 이전 corpus 는 버릴 것 (dir/fuzz-campaign-2026-12.md).
 //!
-//! 정상 (키, 서명) 은 셋마다 process 당 한 번 만든다 (s 변종은 ASan 에서 수 초).
+//! 정상 (키, 서명) 은 `fuzz/fixtures/slh/` 의 commit 된 fixture 다 (`slh_fixtures.rs` — 셋마다 처음 쓸 때 verify 로
+//! 한 번 확인). 이전에는 process 마다 키 생성 + 서명을 했다 (ASan 에서 12 셋 ≈ 26 s, SHAKE-192s ≈ 9 s).
 #![no_main]
 
 #[macro_use]
 #[path = "slh_common.rs"]
 mod common;
+#[path = "slh_fixtures.rs"]
+mod fixtures;
 
 use libfuzzer_sys::fuzz_target;
 use slh_dsa::params::SlhParam;
-use slh_dsa::{SigningKey, VerifyingKey};
-use std::sync::OnceLock;
+use slh_dsa::VerifyingKey;
 
-/// 셋별 정상 (검증 키, `b"fuzz"` / 빈 ctx 의 deterministic 서명). generic fn 안의 static 은 monomorphization
-/// 사이에 공유되므로 셋 번호로 index 한다.
-static HONEST: [OnceLock<(Vec<u8>, Vec<u8>)>; 12] = [const { OnceLock::new() }; 12];
-
+/// 셋별 정상 (검증 키, `b"fuzz"` / 빈 ctx 의 deterministic 서명) — commit 된 fixture (처음 쓸 때 한 번 검증).
 fn honest<P: SlhParam>(id: usize) -> (VerifyingKey<P>, &'static [u8]) {
-    let (pk, sig) = HONEST[id].get_or_init(|| {
-        let n = P::N;
-        let sk = SigningKey::<P>::from_seeds(&vec![1; n], &vec![2; n], &vec![3; n]).unwrap();
-        let sig = sk.sign_deterministic(b"fuzz", b"").unwrap();
-        assert_eq!(sig.len(), P::sig_bytes());
-        (sk.verifying_key().as_bytes().to_vec(), sig)
-    });
-    (VerifyingKey::<P>::from_bytes(pk).unwrap(), sig)
+    fixtures::honest_vk::<P>(id)
 }
 
 /// 정상 서명 XOR (`mask` 를 순환 반복) — 길이는 항상 맞다. `mask` 가 비면 정상 서명 그대로.
