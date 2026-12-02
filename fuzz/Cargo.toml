@@ -47,3 +47,24 @@ path = "fuzz_targets/bfv_ct_malformed.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "slh_hash_batch_diff"
+path = "fuzz_targets/slh_hash_batch_diff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slh_wots_fors_diff"
+path = "fuzz_targets/slh_wots_fors_diff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slh_keys_malformed"
+path = "fuzz_targets/slh_keys_malformed.rs"
+test = false
+doc = false
+bench = false
