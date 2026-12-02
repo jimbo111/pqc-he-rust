@@ -108,11 +108,13 @@ target 별 주의:
 
   (60 s 비교: 130 exec/s 대 20,000 일 때 144 exec/s.) libFuzzer 는 새 feature 를 주는 입력만 corpus 에 남기므로
   full-length seed 는 시작할 때마다 실행은 되지만 변이의 출발점으로는 빠질 수 있다.
-- **`bfv_params_try_new` 를 수 시간 돌릴 때는 RSS 를 볼 것.** 25 분 run 에서 RSS 가 394 MB → 982 MB 로 단조 증가했다
-  (LeakSanitizer 보고 없음, 다른 BFV target 은 ≈ 510–560 MB 에서 평평 — libFuzzer corpus / feature 표와 ASan quarantine
-  으로 보이나 확인은 안 함; BFV §4). 기본 `-rss_limit_mb=2048` 에 닿으면 `oom-*` artifact 가 "가짜" 로 나온다. 긴 run 은
-  `-rss_limit_mb=4096` 을 주거나 `-max_total_time` 을 30–60 분으로 끊어 같은 corpus 위에서 이어 돌리고, `oom-*` 가 나오면
-  그 입력을 단독으로 다시 실행해 (`cargo +nightly fuzz run -O bfv_params_try_new <file>`) 재현되는지 먼저 본다.
+- **장시간 campaign 은 [`longrun.sh`](./longrun.sh)** (`./longrun.sh A && ./longrun.sh B` — 4 target 씩 동시, target 당
+  ≈ 1 h 53 m, 끝난 chunk 는 건너뛰어 재개 가능, crash 는 `longrun-logs/FINDINGS`). 2026-12-02 실행: 8 target 0 crash
+  (BFV §9, SLH §8). chunk 마다 corpus 를 다시 읽는다 — `slh_keys_malformed` 는 ≈ 6 exec/s 라 재적재에 ≈ 7 분.
+- **`bfv_params_try_new` 의 RSS 증가는 ASan quarantine 이다 (누수 아님, BFV §9.3).** 1 h 53 m 한 process 에서 peak
+  999 MB; 고정 corpus 15 회 재생이 기본 ASan 에서는 600 → 975 MB 로 늘고 `ASAN_OPTIONS=quarantine_size_mb=0` 에서는
+  50–73 MB 로 평평하다. 긴 run 은 `-rss_limit_mb=4096` (`longrun.sh` 기본) 이면 되고, `oom-*` 가 나오면 그 입력을 단독으로
+  다시 실행해 (`cargo +nightly fuzz run -O bfv_params_try_new <file>`) 재현되는지 먼저 본다.
 - `-jobs` / `-fork` 로 worker 를 늘릴 때: SLH 하니스의 fixture 확인은 worker 마다 ≈ 0.15 s (이전 ≈ 26 s) 다.
 - exec/s 는 공유 4-core 머신 수치다 — 절대값보다 target 간 비율로 볼 것. cov / ft 는 target 사이에서 비교할 수 없다.
 

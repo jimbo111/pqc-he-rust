@@ -258,3 +258,54 @@ git checkout -- ../bfv && git diff --exit-code -- ../bfv
 - `fuzz/README.md` 통합 — §7 의 첫 항목: 8 target 표 (`bfv_enc_differential` 포함), 두 campaign 문서 링크, 권장 명령
   (`bfv_params_try_new` 장시간 run 의 RSS 주의 포함), 경우 2 공개키 인코딩 · pool bit 갱신. §7 의 `CONTRIBUTING.md` 항목은
   이 lane 밖이라 그대로 남아 있다.
+
+## 9. 장시간 campaign (2026-12-02 — 알려진 gap #2 의 "수 시간" 항목)
+
+8 target 전부를 target 당 **≈ 1 h 53 m** (25 분 campaign 의 4.5 배) 돌렸다. 0 crash · 0 timeout · 0 OOM · 0 leak.
+BFV 세 target 은 아래, SLH 다섯 target 은 [`fuzz-campaign-2026-12.md`](./fuzz-campaign-2026-12.md) §8.
+
+### 9.1 방법
+
+- driver: [`fuzz/longrun.sh`](../fuzz/longrun.sh) `A` 다음 `B` — 4-core 머신에서 phase 마다 target 4 개 동시
+  (phase A 17:30–19:23 UTC, phase B 19:23–21:16 UTC). `cargo +nightly fuzz build -O` (ASan) binary 를 직접 실행.
+- chunk 형: `-max_total_time=1690` × 4 를 **같은 corpus** 위에서 이어 감 (`-timeout=30 -rss_limit_mb=2048`). 끝난
+  chunk 는 `.done` 을 남겨 재실행 시 건너뛴다 — 첫 시도는 16:32 컨테이너 재시작으로 4 분 만에 모두 죽었고 (0 crash,
+  산출물 없음), 그 뒤 phase 하나를 추적되는 job 하나에 넣어 끝까지 돌렸다.
+- `bfv_params_try_new` 는 RSS 관찰을 위해 **끊지 않는 process 하나** (6,780 s, `-rss_limit_mb=4096`), 1 분마다 RSS 기록.
+- corpus 는 25 분 campaign 이 남긴 것에서 출발 (`fuzz/corpus/`, gitignore).
+
+### 9.2 결과
+
+| target | `-max_len` | runs (4 chunk 합) | cov (INITED → 끝) | ft (INITED → 끝) | corpus 파일 (끝) | peak rss | crash / timeout / OOM / leak |
+|---|---|---|---|---|---|---|---|
+| `bfv_ct_malformed` | 256 | 24,346,384 | 2886 → 2888 | 6112 → 6139 | 2,019 | 523 MB | 0 / 0 / 0 / 0 |
+| `bfv_enc_differential` | 640 | 2,419,494 | 2411 → 2609 | 5137 → 7686 | 1,163 | 564 MB | 0 / 0 / 0 / 0 |
+| `bfv_params_try_new` (1 process) | 600 | 2,307,426 | 2436 → 2442 | 9051 → 9440 | 1,698 | 999 MB | 0 / 0 / 0 / 0 |
+
+- `bfv_ct_malformed` 는 25 분 campaign 에서 이미 포화 — 1 h 53 m 동안 cov +2. 이 target 의 다음 이득은 시간이 아니라
+  새 변형 종류 (하니스) 에서 온다.
+- `bfv_enc_differential` 은 chunk 마다 ft 가 계속 늘었다 (7669 → 7675 → 7683 → 7686, cov 는 2609 에서 멈춤) — 여전히
+  천천히 새 경로를 찾는 유일한 BFV target.
+
+### 9.3 `bfv_params_try_new` 의 RSS 증가 = ASan quarantine (누수 아님)
+
+25 분 run 의 "RSS 단조 증가 (982 MB)" (§4) 를 확인했다:
+
+1. **장시간 추이** (1 분 표본, 15 분 평균): 641 → 715 → 722 → 728 → 749 → 764 → 795 → 772 MB, 최대 999 MB (peak).
+   증가 속도가 줄며 4096 MB 한도와는 거리가 멀다.
+2. **corpus 고정 재생** — 끝난 corpus (1,698 파일) 를 한 process 에서 15 번씩 실행 (`<binary> -runs=15 corpus/*`,
+   새 입력 0):
+   - 기본 ASan: 600 → 975 MB 로 **계속 증가** — corpus · feature 표 증가로는 설명이 안 됨.
+   - `ASAN_OPTIONS=quarantine_size_mb=0:allocator_release_to_os_interval_ms=500`: **50–73 MB 에서 평평**.
+3. LeakSanitizer 보고 없음, `lattice-math` · `bfv` 에는 전역 cache 가 없다 (`OnceLock` / `thread_local!` / `static`
+   grep 0); 하니스의 `PRIME_CACHE` 는 (bits ≤ 64) × (2N 64 종) 키 × 소수 ≤ 64 개로 유한하다.
+
+⇒ 증가는 ASan 이 해제된 block 을 quarantine 에 붙잡고 큰 할당 (N · 소수 수에 비례하는 NTT 표) 이 섞이며 생기는
+allocator 보유량이다. 라이브러리 누수 아님. 긴 run 은 `-rss_limit_mb=4096` 이면 충분하고, 메모리를 아끼려면 위
+`ASAN_OPTIONS` 를 주면 된다 (use-after-free 탐지 창이 줄어드는 대가).
+
+### 9.4 한계
+
+- worker 1 개 / target (`-jobs` · `-fork` 미사용) — 4 core 를 8 target 이 나눠 썼다.
+- chunk 마다 corpus 를 다시 읽는다 (이 BFV 셋은 수 초 — SLH `slh_keys_malformed` 는 ≈ 7 분, SLH §8).
+- 위 표의 cov / ft 는 25 분 campaign (§4) 과 숫자 그대로 비교할 수 없다 (그 사이 fixture · 하니스 변경).

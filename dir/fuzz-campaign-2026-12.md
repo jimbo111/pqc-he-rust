@@ -270,3 +270,25 @@ let vk = sk.verifying_key();
   출발점으로는 빠질 수 있다.
 - **`fuzz/README.md` 통합.** 8 target 표, 이 문서와 BFV campaign 문서로의 링크, 권장 명령 — §5 의 권고대로
   `slh_sign_verify` 는 `-s none` (같은 seed · 60 s · 동시 실행: ASan 198 runs → 1,100 runs, 5.6 배).
+
+## 8. 장시간 campaign (2026-12-02 — 알려진 gap #2 의 "수 시간" 항목)
+
+SLH 다섯 target 을 target 당 **≈ 1 h 53 m** 돌렸다 (§2 의 25 분 대비 4.5 배). **0 crash · 0 timeout · 0 OOM · 0 leak,
+slow unit 보고 0** (§7 의 고정 fixture 덕분 — §4.2 의 10 s slow unit 은 다시 나오지 않았다).
+방법 · driver ([`fuzz/longrun.sh`](../fuzz/longrun.sh)) · BFV 결과는 [`fuzz-campaign-bfv-2026-12.md`](./fuzz-campaign-bfv-2026-12.md) §9.
+모두 ASan 빌드 (`slh_sign_verify` 도 — README 권장 `-s none` 이면 ≈ 5 배 빠름).
+
+| target | `-max_len` | runs (4 chunk 합) | cov (INITED → 끝) | ft (INITED → 끝) | corpus 파일 (끝) | peak rss | crash / timeout / OOM / leak |
+|---|---|---|---|---|---|---|---|
+| `slh_verify_arbitrary` | 20000 | 605,445 | 3589 → 3635 | 9212 → 9786 | 2,402 | 405 MB | 0 / 0 / 0 / 0 |
+| `slh_keys_malformed` | 512 | 38,263 | 9500 → 9915 | 16518 → 19703 | 2,326 | 437 MB | 0 / 0 / 0 / 0 |
+| `slh_hash_batch_diff` | 2048 | 4,601,000 | 2825 → 3073 | 5092 → 9726 | 1,747 | 571 MB | 0 / 0 / 0 / 0 |
+| `slh_wots_fors_diff` | 4096 | 480,833 | 4674 → 5165 | 8223 → 13227 | 1,588 | 526 MB | 0 / 0 / 0 / 0 |
+| `slh_sign_verify` | 512 | 10,491 | 2918 → 2924 | 4702 → 7390 | 617 | 390 MB | 0 / 0 / 0 / 0 |
+
+- **`slh_hash_batch_diff` 4.6 M runs** — 4-way batched Keccak (`keccak_x4`) 과 scalar 경로의 byte 일치가 6 hash
+  인스턴스에서 한 번도 깨지지 않았다 (Task 13 에서 새로 들어온 코드의 차분 검사).
+- `slh_keys_malformed` · `slh_wots_fors_diff` · `slh_sign_verify` 는 마지막 chunk 까지 ft 가 늘었다 (포화 전) — 다음 장시간
+  run 의 우선순위. `slh_keys_malformed` 는 ≈ 6 exec/s (f 변종 서명이 입력마다 돈다) 라 chunk 시작마다 corpus 재적재에
+  ≈ 7 분이 든다 — 이 target 은 chunk 를 더 길게 (또는 끊지 않고) 돌리는 편이 낫다.
+- `slh_sign_verify` 는 ≈ 1.5 exec/s (ASan, 입력마다 keygen + sign) — 10 k runs 는 작다. `-s none` 권장 (§7).

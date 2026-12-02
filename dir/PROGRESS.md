@@ -771,11 +771,48 @@ Task 12 후 CONTRIBUTING.md "알려진 gap" #2–#5 와 AUDIT §4 의 보류 항
 
 ---
 
+## Task 14 — 장시간 fuzz campaign (2026-12-02)
+
+### What
+8 fuzz target 전부를 target 당 ≈ 1 h 53 m (25 분 campaign 의 4.5 배, 합 15 h) — **0 crash · 0 timeout · 0 OOM · 0 leak**.
+결과표: [`fuzz-campaign-bfv-2026-12.md`](./fuzz-campaign-bfv-2026-12.md) §9 (BFV 3 target) ·
+[`fuzz-campaign-2026-12.md`](./fuzz-campaign-2026-12.md) §8 (SLH 5 target). driver [`fuzz/longrun.sh`](../fuzz/longrun.sh) 추가.
+
+| target | runs | 비고 |
+|---|---|---|
+| `bfv_ct_malformed` | 24.3 M | 포화 (cov +2) |
+| `bfv_enc_differential` | 2.42 M | ft 계속 증가 |
+| `bfv_params_try_new` | 2.31 M (한 process) | RSS peak 999 MB = ASan quarantine |
+| `slh_hash_batch_diff` | 4.60 M | 4-way Keccak 대 scalar 차분 — 불일치 0 |
+| `slh_verify_arbitrary` | 605 k | slow unit 0 (fixture) |
+| `slh_wots_fors_diff` | 481 k | ft 계속 증가 |
+| `slh_keys_malformed` | 38 k | ≈ 6 exec/s, chunk 마다 corpus 재적재 ≈ 7 분 |
+| `slh_sign_verify` | 10 k | ASan — `-s none` 권장 |
+
+### Why
+알려진 gap #2 — 25 분 campaign 뒤에도 "수 시간 미실행" 과 `bfv_params_try_new` RSS 단조 증가 (982 MB) 가 남아 있었다.
+
+### How
+- 4-core, phase A/B 각 4 target 동시, chunk 형은 `-max_total_time=1690` × 4 를 같은 corpus 위에서, `.done` 표지로 재개.
+- 첫 시도는 detached process 로 띄웠다가 컨테이너 재시작 (16:32) 에 4 분 만에 전부 죽음 → phase 하나를 추적되는
+  background job (≤ 2 h) 하나에 넣어 끝까지 돌림.
+- RSS: 고정 corpus 15 회 재생 — 기본 ASan 600 → 975 MB 증가, `quarantine_size_mb=0` 이면 50–73 MB 평평 ⇒ 누수 아님.
+
+### Up to where
+gap #2 의 "수 시간" 항목 닫힘. 코드 변경 없음 (문서 + driver 스크립트).
+
+### Next
+1. 다중 worker (`-fork`) · 하루 단위 — 아직 ft 가 느는 4 target 우선 (`slh_keys_malformed` 는 끊지 않고).
+2. aarch64 에서 4-way Keccak 측정 후 활성화.
+3. (사용자 결정) AVX2 runtime dispatch 를 위한 `unsafe` 허용 여부 — 측정 먼저.
+
+---
+
 ## 작업 진행 통계
 
-| 항목 | 값 (2026-12-02 Task 13) |
+| 항목 | 값 (2026-12-02 Task 14) |
 |---|---|
-| 총 Task 수 | 13 |
+| 총 Task 수 | 14 |
 | 완료 Phase 수 | Track 1: 0–12 · Track 2: 1–12 + RNS infra |
 | 실 코드 라인 (Rust + shim) | ~24,100 |
 | 테스트 | **425 pass** (release, default) / **430** 모든 feature / **444** + SEAL (+16 `#[ignore]`: s 변종 6, timing · throughput 10) |
@@ -784,4 +821,4 @@ Task 12 후 CONTRIBUTING.md "알려진 gap" #2–#5 와 AUDIT §4 의 보류 항
 | REVIEW-2026-11 | 37 건 전부 처리, 결정 전부 확정 |
 | AUDIT-2026-12 | 보안 finding 전부 patch (High 1, Medium 4) |
 
-**다음 마일스톤**: 수 시간 fuzz, aarch64 Keccak 측정.
+**다음 마일스톤**: 다중 worker fuzz, aarch64 Keccak 측정.
