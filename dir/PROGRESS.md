@@ -735,17 +735,53 @@ HPS 이후에도 `RnsBasis` 의 u128 Q (Δ 계산, noise budget) 때문에 **n =
 
 ---
 
+## Task 13 — 알려진 gap 닫기 (2026-12-01 ~ 02)
+
+### What
+업무 단위 (파일 범위 분리, 순서 의존은 직렬로):
+
+| 업무 | 결과 | merge |
+|---|---|---|
+| gap #5 — 4-way batched Keccak (SHAKE SLH-DSA) | safe autovectorize, WOTS+ chain · PRF · FORS leaf 일괄. byte 동일, sign/verify 1.35× (기본) · 1.75× (x86-64-v3) · 5–7× (x86-64-v4) | `f1ca9b5` |
+| gap #3a — 상수 시간 CDT `D_{Z,σ}` (lattice-math) | σ = 319/100, 128-bit 표, B = 44, 통계 거리 < 2^−122, 표 전체 scan, χ² 10^6 | `e7056ef` |
+| gap #3b — bfv 에 `ErrorDist::{Cbd, Gaussian}` | 기본 CBD(21) 불변, Gaussian 은 budget 차 ≤ 1 bit, SEAL scenario 8 | `793a4bb` |
+| gap #4 — panic API deprecate (결정 A3 재결정) | 모든 panic 판 `#[deprecated(since = "0.2.0")]`, 호출부 `try_*`, 빠진 `try_*` 추가 | `0fe26c6` |
+| gap #2 — 장시간 fuzz (SLH 12 변종 / BFV) | SLH 5 target 7 run 1.23 M exec, BFV 3 target 7.0 M exec — **0 crash** | `6923547`, `ab856d4` |
+| REF-13 — single-prime = k=1 RNS | 공개 API · 고정 seed 출력 불변, hom_add −27 % | `e82406f` |
+| REF-17 — `Lcg64` · 공용 test helper | bfv tests + lattice-math / slh-dsa test 모듈, stream 동일 | `28cddaa`, `94a84df` |
+| (발견) `ct_mask` secret spill | `black_box` 를 공개 0 에만 — 차분 stack 테스트 | `39b3182` |
+| (발견) fresh budget SEAL 대비 −10 bit | `round(Q·m/t)` + key level 암호화 → 39 → 49 bit (= SEAL), mul+relin 11 → 22 | `4e9caf6` |
+
+### Why
+Task 12 후 CONTRIBUTING.md "알려진 gap" #2–#5 와 AUDIT §4 의 보류 항목 (REF-13/17) 이 남아 있었다.
+
+### Up to where
+- 테스트 **425** (release default) / 430 (feature) / 444 (+ SEAL). SEAL 15/15, liboqs 24/24, ACVP, s 변종 6/6,
+  clippy · rustdoc 0, MSRV 1.85 ✅, fuzz 8 target build 0 warning.
+- dudect (조용한 머신): lattice-math ≤ 2.4, SLH sign ≤ 2.3 — 부하 중 관측된 7.66 은 거짓 양성으로 확인.
+
+### Bugs / 발견
+- `black_box(secret)` 는 값을 stack 에 spill 한다 — CT 를 지키려던 장치가 잔여 비밀을 만들었다.
+- dudect 는 부하에 민감: 같은 binary 가 부하 중 7.66, 조용할 때 ≤ 2.2.
+
+### Next
+1. fuzz 수 시간 · 다중 worker (특히 `bfv_params_try_new` RSS 관찰).
+2. aarch64 에서 4-way Keccak 측정 후 활성화.
+3. (사용자 결정) AVX2 runtime dispatch 를 위한 `unsafe` 허용 여부 — 측정 먼저.
+
+---
+
 ## 작업 진행 통계
 
-| 항목 | 값 (2026-12-01 Task 12) |
+| 항목 | 값 (2026-12-02 Task 13) |
 |---|---|
-| 총 Task 수 | 12 |
+| 총 Task 수 | 13 |
 | 완료 Phase 수 | Track 1: 0–12 · Track 2: 1–12 + RNS infra |
-| 실 코드 라인 (Rust + shim) | ~18,700 |
-| 테스트 | **367 pass** (release, default) / **372** 모든 feature / **385** + SEAL (+13 `#[ignore]`: s 변종 6, timing 7) |
+| 실 코드 라인 (Rust + shim) | ~24,100 |
+| 테스트 | **425 pass** (release, default) / **430** 모든 feature / **444** + SEAL (+16 `#[ignore]`: s 변종 6, timing · throughput 10) |
 | 품질 게이트 | clippy `-D warnings` 0 · rustdoc 0 · MSRV 1.85 ✅ |
 | 외부 oracle 통합 | SLH-DSA 2 active (NIST ACVP 12 변종, liboqs 0.15.0 fast 6) · BFV **1** (SEAL 4.3.2) |
 | REVIEW-2026-11 | 37 건 전부 처리, 결정 전부 확정 |
 | AUDIT-2026-12 | 보안 finding 전부 patch (High 1, Medium 4) |
 
-**다음 마일스톤**: 장시간 fuzz, REF-13 나머지.
+**다음 마일스톤**: 수 시간 fuzz, aarch64 Keccak 측정.

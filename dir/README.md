@@ -2,7 +2,8 @@
 
 > KCMVP 검증대상 **외** PQC + 고급 암호 R&D. `/crypto-module` 본체와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
 
-**현재 단계 (2026-12-01 Task 12):** 보안 감사 · 리팩터 · 성능 — 보안 finding 전부 patch ([`AUDIT-2026-12.md`](./AUDIT-2026-12.md)), BFV 1.2–1.6× · SLH-DSA 1.16–1.36× (bit-exact), 테스트 367.
+**현재 단계 (2026-12-02 Task 13):** 알려진 gap #2–#5 닫힘 — 장시간 fuzz 0 crash, CDT Gaussian 선택 가능, panic API deprecated (`try_*` 우선), 4-way Keccak, fresh budget = SEAL. 테스트 425.
+이전 (2026-12-01 Task 12): 보안 감사 · 리팩터 · 성능 — 보안 finding 전부 patch ([`AUDIT-2026-12.md`](./AUDIT-2026-12.md)), BFV 1.2–1.6× · SLH-DSA 1.16–1.36× (bit-exact), 테스트 367.
 이전 (2026-11-10 Task 10): Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정. Track 1 Phase 12 ✅. dudect 로 찾은 lattice-math timing 누출 (LLVM 이 mask 를 분기로 되돌림) 수정.
 이전 (2026-11-09 Task 9): 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**, 외부 코드 빌드 권한 대기). 아래 표는 **코드 기준**.
 
