@@ -1,4 +1,4 @@
-# crypto-module-extra
+# pqc-he-rust
 
 Pure-Rust research implementations of two advanced cryptographic schemes:
 
