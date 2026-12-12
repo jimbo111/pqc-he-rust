@@ -1,5 +1,5 @@
-# crypto-module-extra workspace
-# KCMVP 검증대상 외 PQC + 고급 암호 R&D. root `/crypto-module` 와 path dependency 없음.
+# pqc-he-rust workspace
+# KCMVP 검증대상 외 PQC + 고급 암호 R&D. KCMVP 모듈 저장소 (crypto-module-kcmvp) 와 path dependency 없음.
 [workspace]
 resolver = "2"
 members = [

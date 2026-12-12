@@ -6,6 +6,9 @@
 name: ci
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 env:
   FEATURES: slh-dsa/nist-acvp,bfv/seal-interop
   RUSTDOCFLAGS: -D warnings
@@ -41,7 +44,7 @@ jobs:
       - run: cargo check --workspace --all-targets --features "$FEATURES"
 
   liboqs-interop:
-    # 결정 A5 (B3 와 함께): Homebrew liboqs 로 SLH-DSA 양방향 interop (fast 6 변종 × 2 방향).
+    # 결정 A5 (B3 와 함께): Homebrew liboqs 로 SLH-DSA 양방향 interop (12 변종 × 2 방향 = 24 test; release 빌드라 s 변종 포함).
     # slh-dsa/build.rs 는 macOS 에서 brew prefix 를 자동으로 찾는다 (LIBOQS_PREFIX 로 덮어쓰기 가능).
     # 이 job 이 처음 녹색이 되면 결정 A1 (oqs-sys 제거 + build.rs 재작성) 도 확인된 것.
     runs-on: macos-latest

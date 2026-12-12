@@ -1,6 +1,6 @@
-# crypto-module-extra — Implementation Status Board
+# pqc-he-rust — Implementation Status Board
 
-> KCMVP 검증대상 **외** PQC + 고급 암호 R&D. `/crypto-module` 본체와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
+> KCMVP 검증대상 **외** PQC + 고급 암호 R&D. KCMVP 모듈 저장소 (crypto-module-kcmvp) 와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
 
 **현재 단계 (2026-12-02 Task 14):** 장시간 fuzz campaign — 8 target × ≈ 1 h 53 m, 0 crash; `bfv_params_try_new` RSS 증가 = ASan quarantine (누수 아님). 테스트 425.
 
@@ -52,7 +52,7 @@
 | 2 | Poly<N> add/sub/schoolbook 부정형 다항식 곱 | ✅ 2026-05-10 (11 tests) |
 | 3 | Negacyclic NTT + KAT (n=4 q=7681 ψ=1925 hand-computed) | ✅ 2026-05-10 · 2026-11-09 Harvey lazy butterfly (n=4096 fwd+inv 460 → 60–80 µs, strict 판과 bit-exact) |
 | 4 | RNS + FastBconv basis extension | ✅ 2026-05-10 · 2026-11-09 **exact centered `BaseConverter`** (HPS float 보정, basis 크기 무제한) |
-| 5 | Uniform / Ternary / CBD samplers (Gaussian 근사) | ✅ 2026-05-10 · 2026-11-09 CT uniform ternary (기본, B11) + signed CBD. CDT + χ² gate 는 미구현. CBD(η) 는 SEAL 도 사용 (η=21) |
+| 5 | Uniform / Ternary / CBD samplers (Gaussian 근사) | ✅ 2026-05-10 · 2026-11-09 CT uniform ternary (기본, B11) + signed CBD · 2026-12-02 CDT discrete Gaussian (`sampler/cdt.rs`) + χ² 분포 검정 (`tests/sampler_distribution.rs`). 기본 오차 분포는 CBD(21) — SEAL 도 CBD 사용 |
 | 6 | BFV keygen + encrypt + decrypt (single-prime) | ✅ 2026-05-10 (8 tests, n=4 + n=1024) |
 | 7 | HomAdd + HomMul | ✅ 2026-05-10 lifted i128 · **2026-11-09 `f5137a0` HPS** (보조 basis NTT tensor + exact scale-and-round, Q 무제한, 이전 구현과 bit-exact). n=4096 single-prime 110 → 2.6 ms, SEAL-scale 6.8 ms. noise budget + `toy_n1024_q50` (uniform depth 3) |
 | 8 | Relinearization | ✅ 2026-05-10 single-prime base-2^w · **2026-11-09 `966d093` RNS special-prime hybrid key switching** (비용 ≤ 1 bit, mod switch 후에도 top-level key 사용) |
@@ -126,6 +126,8 @@
 ---
 
 ## 다음 액션
+
+> **이 절은 2026-09-15 ~ 2026-11-09 시점의 기록이다 (이력 보존용, 갱신하지 않음).** 아래 1–5 (HPS HomMul, SEAL cross-check, ACVP sigVer · `s` 변종, `SigningKey` 타입, fuzz · CT smoke) 는 그 뒤 모두 구현됐고, 아래 테스트 수 표도 당시 값이다. 현재 상태는 위 Phase 표와 [`../CONTRIBUTING.md`](../CONTRIBUTING.md) 의 "알려진 gap" 을 볼 것.
 
 > **2026-11-09 패치 (Task 8)**: REVIEW Batch 1–4 + R-06 완료 → **232 tests**, clippy/rustdoc 0 warning, MSRV 1.85 ✅, S1 0 건. 남은 항목 1–5 는 모두 결정 대기.
 >

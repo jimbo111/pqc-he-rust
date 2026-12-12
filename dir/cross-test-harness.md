@@ -1,6 +1,6 @@
 # Cross-Test Harness — liboqs / SEAL / OpenFHE 외부 oracle 통합
 
-**상태 (2026-09-15):** 🟡 ACVP (dep-free) + liboqs (raw FFI) 활성 · SEAL **stub** (shim 미컴파일) · OpenFHE 미착수 · CI 는 `.github/workflows/ci.yml` 에 unit + ACVP + informational clippy 만. `cross-test-harness` crate 는 빈 lib (feature marker) — 실 헬퍼 코드 없음.
+**상태 (2026-12-12 갱신):** ACVP + liboqs (raw FFI, 12 변종 × 2 방향) + SEAL 4.3.2 (`bfv/build.rs` 가 C++ shim 을 컴파일해 `libseal-4.3.a` 를 static link, `bfv/tests/cross_check_seal.rs`) 활성 · OpenFHE 미착수 · CI job 은 `.github/workflows/ci.yml` (unit, clippy, msrv, liboqs-interop, seal-interop). `cross-test-harness` crate 는 hex / LCG / dudect helper 와 ACVP JSON loader (feature `acvp`) 를 담는다. **아래 본문은 2026-09-15 시점의 계획 문서이며 일부가 현재 코드와 다르다** (예: SEAL 은 `SEAL_BUILD_SEAL_C` 없이 C++ 라이브러리를 직접 link 한다 — 빌드 옵션은 `ci.yml` 의 seal-interop job 참조).
 
 **Goal:** Track 1 (SLH-DSA) 와 Track 2 (BFV) 가 공유하는 cross-validation 인프라. 외부 오픈소스 라이브러리와 byte-exact (서명) / black-box equivalent (FHE) 검증을 자동화.
 
@@ -13,7 +13,7 @@
 | Library | 버전 (2026-05) | 설치 방법 | License | Track | Wire format |
 |---|---|---|---|---|---|
 | liboqs | 0.15.0 | `brew install liboqs` | MIT | Track 1 (SLH-DSA) | NIST FIPS 205 byte format |
-| RustCrypto `slh-dsa` | 0.1.x | crates.io (dev-dep) | Apache-2.0 | Track 1 (보조) | 동일 |
+| RustCrypto `slh-dsa` | 0.1.x | 계획만 — **사용하지 않음** (dev-dependency 에 없다) | Apache-2.0 | Track 1 (보조) | 동일 |
 | Microsoft SEAL | 4.3.2 | source + `SEAL_BUILD_SEAL_C=ON` | MIT | Track 2 (BFV) | raw coefficient I/O |
 | OpenFHE | 1.5.1 | source (brew formula 없음) | BSD-2 | Track 2 (stretch) | raw coefficient I/O via cxx shim |
 

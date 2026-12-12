@@ -1,6 +1,6 @@
 //! SLH-DSA / SPHINCS+ (FIPS 205) pure-Rust 구현.
 //!
-//! KCMVP 검증대상 **외** R&D crate. root `/crypto-module` 와 dep 격리.
+//! KCMVP 검증대상 **외** R&D crate. KCMVP 모듈 저장소 (crypto-module-kcmvp) 와 dep 격리.
 //!
 //! Phase 진행 상태는 [`../../dir/README.md`](../../dir/README.md) 참조.
 //!

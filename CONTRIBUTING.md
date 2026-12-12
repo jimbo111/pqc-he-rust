@@ -1,13 +1,13 @@
-# crypto-module-extra — 개발 가이드
+# pqc-he-rust — 개발 가이드
 
 > 기여 · 개발용 안내: 원칙, 문서 지도, 구현 함정, 빌드 / 테스트 명령, 알려진 gap. 사용자용 소개는 [README](./README.md).
 
 ## 프로젝트 개요
 
-KCMVP 검증대상 **외** PQC + 고급 암호 R&D 워크스페이스. 본체 `/crypto-module` 와 완전 분리 (path dependency 양방향 0).
+KCMVP 검증대상 **외** PQC + 고급 암호 R&D 워크스페이스. KCMVP 모듈 저장소 ([crypto-module-kcmvp](https://github.com/jimbo111/crypto-module-kcmvp)) 와 완전 분리 (path dependency 양방향 0).
 
-**현 상태 (2026-12-02 Task 13 기준):** 🚧 구현 진행 — ~24,100 LOC (Rust + shim). `cargo test --workspace --release` **425 pass** (모든 feature 430, `SEAL_PREFIX` 설정 시 444), clippy `-D warnings` 0, rustdoc 0 warning, MSRV 1.85 ✅. [`dir/REVIEW-2026-11.md`](./dir/REVIEW-2026-11.md) 37 건 **전부 처리**. [`dir/DECISIONS-PENDING.md`](./dir/DECISIONS-PENDING.md) 의 결정은 **전부 사용자 확정** (2026-11-10) — 미결 없음. **2026-12 보안 감사 · 리팩터 · 성능** finding 대응표 = [`dir/AUDIT-2026-12.md`](./dir/AUDIT-2026-12.md) (보안 finding 전부 patch). **알려진 gap #2–#5 는 2026-12-02 Task 13 에서 닫힘** (장시간 fuzz, CDT, `try_*` 우선 + panic 판 deprecated, 4-way Keccak). **Task 14 (같은 날): 8 fuzz target × ≈ 1 h 53 m, 0 crash** (`fuzz/longrun.sh`).
-- Track 1 (SLH-DSA): ✅ 12 param 모두 NIST ACVP (keyGen, sigGen deterministic + hedged + ctx, sigVer) + **liboqs 0.15 양방향 (12 변종 24 test, Linux 에서 실측 — A1 확인)**. Phase 12: stable 성질 테스트 + cargo-fuzz (SLH 5 target, 12 변종 전부) + dudect. SHAKE 는 **4-way batched Keccak** (`hash/keccak_x4.rs`, safe autovectorize). **응용 API = `slh_dsa::keys::{SigningKey<P>, VerifyingKey<P>}`** — hedged 기본, verify-before-release, drop 시 zeroize. `try_generate` / `try_sign` (RNG 실패 → `Err`), `verify` 는 `#[must_use]`, `verify_strict` → `Result`. 저수준 positional 함수는 `slh_dsa::hazmat::slh_*` (ACVP/KAT 용; crate root 재노출 없음). `SlhParam` / `HashFns` 는 sealed.
+**현 상태 (2026-12-02 Task 13 기준):** 🚧 구현 진행 — ~24,100 LOC (Rust + shim). `cargo test --workspace --release` **450 pass** (2026-12-12 aarch64 macOS 실측, doc test 포함; `--features slh-dsa/nist-acvp` 454; SEAL cross-check 는 `SEAL_PREFIX` 가 있을 때 추가로 돈다), clippy `-D warnings` 는 로컬 toolchain 에서 0 (CI 의 stable toolchain 에서는 실패 — 아래 gap #1), rustdoc 0 warning, MSRV 1.85 ✅. [`dir/REVIEW-2026-11.md`](./dir/REVIEW-2026-11.md) 37 건 **전부 처리**. [`dir/DECISIONS-PENDING.md`](./dir/DECISIONS-PENDING.md) 의 결정은 **전부 확정** (2026-11-10) — 미결 없음. **2026-12 내부 보안 검토 (자체 수행, 독립 감사 아님) · 리팩터 · 성능** finding 대응표 = [`dir/AUDIT-2026-12.md`](./dir/AUDIT-2026-12.md) (보안 finding 전부 patch). **알려진 gap #2–#5 는 2026-12-02 Task 13 에서 닫힘** (장시간 fuzz, CDT, `try_*` 우선 + panic 판 deprecated, 4-way Keccak). **Task 14 (같은 날): 8 fuzz target × ≈ 1 h 53 m, 0 crash** (`fuzz/longrun.sh`).
+- Track 1 (SLH-DSA): ✅ NIST ACVP curated subset (keyGen · deterministic sigGen = fast 6 변종; external hedged + ctx sigGen = 12 변종 각 1 case; sigVer = SHA2-128f · SHAKE-128f 14 case — sigGen / sigVer 는 `--features nist-acvp`) + **liboqs 0.15 양방향 (12 변종 24 test, Linux 에서 실측 — A1 확인)**. Phase 12: stable 성질 테스트 + cargo-fuzz (SLH 5 target, 12 변종 전부) + dudect. SHAKE 는 **4-way batched Keccak** (`hash/keccak_x4.rs`, safe autovectorize). **응용 API = `slh_dsa::keys::{SigningKey<P>, VerifyingKey<P>}`** — hedged 기본, verify-before-release, drop 시 zeroize. `try_generate` / `try_sign` (RNG 실패 → `Err`), `verify` 는 `#[must_use]`, `verify_strict` → `Result`. 저수준 positional 함수는 `slh_dsa::hazmat::slh_*` (ACVP/KAT 용; crate root 재노출 없음). 일회용 서명 부품 WOTS+ / XMSS / FORS / hypertree 는 `slh_dsa::hazmat::{wots,xmss,fors,ht}` 로만 열려 있다. `SlhParam` / `HashFns` 는 sealed.
 - Track 2 (BFV): 🟡 RNS BFV — **HPS HomMul** (Q 크기 무제한, 이전 lifted 구현과 bit-exact), **special-prime relin** (≤ 1 bit), batching, RNS-native mod switch / decrypt, noise budget, `security_level()`. secret 기본 = uniform ternary. SEAL 파라미터 n=4096 (data 72 bit + special 37 bit, depth 1) 와 **n=8192 (`BFVDefault(8192)`, data level 174 bit, depth 5 — Q < 2^127 제한 해제)** 에서 동작. **Galois 회전** (`rotate_rows` / `rotate_columns`, SEAL 행렬 배치). **SEAL 4.3.2 live cross-check ✅ 15 test** (양방향 복호, HomMul/relin, mod switch bit-exact, 행렬 batching 배치 일치, 회전, n=8192·16384·32768 — HE Standard 128-bit 표 전 범위; noise budget 일치) — `SEAL_PREFIX` 필요. 신뢰할 수 없는 암호문 · 키는 `validate()` / `try_*` (`bfv::Error`); **panic 판은 `#[deprecated]` (bfv 0.2.0, 결정 A3 재결정)**; params · key 필드는 private + getter. 오류 분포 선택 `ErrorDist::{Cbd, Gaussian}` (기본 CBD(21), CDT σ = 3.19). 암호화는 SEAL 과 같은 `round(Q·m/t)` scaling + key level (QP) 암호화 → fresh budget 이 SEAL 과 같다 (n=4096 49 bit). single-prime 은 k=1 RNS 위의 얇은 층.
 - 문서와 코드가 다르면 **코드가 진실**. 상세 gap 은 아래 "알려진 gap" + `dir/PROGRESS.md` Task 6.
 
@@ -19,7 +19,7 @@ KCMVP 검증대상 **외** PQC + 고급 암호 R&D 워크스페이스. 본체 `/
 
 | 항목 | 결정 |
 |---|---|
-| KCMVP boundary | 본 워크스페이스 = 외부. root `/crypto-module` Cargo.toml 에 dep 추가 절대 X. |
+| KCMVP boundary | 본 워크스페이스 = 외부. KCMVP 모듈 (crypto-module-kcmvp) 의 Cargo.toml 에 dep 추가 절대 X. |
 | TDD | failing KAT first. round-trip → cross-check → fuzz. |
 | Cross-validation | 모든 알고리즘은 ≥ 1 개 외부 oracle (liboqs / SEAL / OpenFHE / NIST ACVP) 와 byte-exact 또는 black-box equivalence 검증. |
 | 의존성 | well-maintained pure-Rust crate. C/C++ 는 feature-gated optional만. |
@@ -38,10 +38,10 @@ KCMVP 검증대상 **외** PQC + 고급 암호 R&D 워크스페이스. 본체 `/
 | [`dir/cross-test-harness.md`](./dir/cross-test-harness.md) | 외부 oracle 통합 (build.rs, FFI 패턴, CI matrix) |
 | `dir/PROGRESS.md` | 시간순 작업 일지 (Task 1–14) |
 | [`dir/fuzz-campaign-2026-12.md`](./dir/fuzz-campaign-2026-12.md) · [`dir/fuzz-campaign-bfv-2026-12.md`](./dir/fuzz-campaign-bfv-2026-12.md) | 장시간 fuzz campaign (SLH 12 변종 · BFV) — 방법, target 별 결과, 재현 명령 |
-| [`dir/AUDIT-2026-12.md`](./dir/AUDIT-2026-12.md) | 2026-12 보안 감사 finding (BFV-1…11, SLH-1…8, LM) → 수정 커밋 → 회귀 테스트 |
+| [`dir/AUDIT-2026-12.md`](./dir/AUDIT-2026-12.md) | 2026-12 내부 보안 검토 finding (BFV-1…11, SLH-1…8, LM) → 수정 커밋 → 회귀 테스트 |
 | [`dir/perf-notes.md`](./dir/perf-notes.md) | BFV 연산 timing (before/after, 측정 방법) |
 | [`dir/noise-notes.md`](./dir/noise-notes.md) | BFV noise 증가 식 + 실측 budget 표 + 파라미터 고르는 순서 |
-| [`dir/DECISIONS-PENDING.md`](./dir/DECISIONS-PENDING.md) | **사용자 결정 항목** (A1–A5, B1–B12, C1–C2) — 체크박스 + 선택지 + 권고 + 결정 후 할 일. 하단에 **잠정 적용 표** (Task 9) |
+| [`dir/DECISIONS-PENDING.md`](./dir/DECISIONS-PENDING.md) | **결정 항목** (A1–A5, B1–B12, C1–C2) — 체크박스 + 선택지 + 권고 + 결정 후 할 일. 하단에 **잠정 적용 표** (Task 9) |
 | [`dir/REVIEW-2026-11.md`](./dir/REVIEW-2026-11.md) | finding R-01…R-37 (**전부 처리 완료**) (severity S1–S5, evidence, patch sketch, test plan) + 7 batch 순서 (이력) |
 
 ## ⚠️ 1순위 KAT-breaker 함정 (실 구현 시작 시 매번 확인)
@@ -77,11 +77,11 @@ KCMVP 검증대상 **외** PQC + 고급 암호 R&D 워크스페이스. 본체 `/
 ## 빌드 & 테스트
 
 ```bash
-# 워크스페이스 전체 (외부 oracle 없이) — 425 tests (release; s 변종 6 + timing 10 은 #[ignore])
+# 워크스페이스 전체 (외부 oracle 없이) — 450 tests (release, doc test 포함; s 변종 6 + timing 10 은 #[ignore])
 cargo test --workspace --release
 cargo test --workspace --lib   # unit 만
 
-# 품질 게이트 (CI 와 동일 — Actions minutes 소진 중이라 로컬에서 직접 돌릴 것)
+# 품질 게이트 (CI 와 동일 — push 전에 로컬에서도 돌릴 것)
 cargo clippy --workspace --all-targets --features slh-dsa/nist-acvp,bfv/seal-interop -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo +1.85 check --workspace --all-targets --features slh-dsa/nist-acvp,bfv/seal-interop   # MSRV
@@ -93,7 +93,7 @@ cargo check -p lattice-math
 cargo check -p bfv
 
 # Track 1 cross-checks
-cargo test -p slh-dsa --features nist-acvp        # NIST ACVP curated JSON (sigGen 6 cases, dep: serde_json 만)
+cargo test -p slh-dsa --features nist-acvp        # NIST ACVP curated JSON (sigGen 6 + 12 cases, sigVer 14 cases; dep: serde_json 만)
 cargo test -p slh-dsa --features liboqs-interop   # macOS: brew install liboqs ≥0.15 / Linux: LIBOQS_PREFIX=<prefix>
 cargo test -p slh-dsa --features all-cross-checks # 위 둘 (slh-dsa 에만 존재하는 feature)
 
@@ -125,8 +125,8 @@ cargo test -p slh-dsa --release --test ct_smoke -- --ignored --nocapture --test-
 
 | # | Gap | 위치 / 다음 행동 |
 |---|---|---|
-| 1 | GitHub Actions minutes 소진 — CI job 은 한 번도 실행된 적 없음 (모든 게이트·cross-check 는 로컬 실측). 사용자 지시로 CI 는 무시 | minutes 복구 시 `.github/workflows/ci.yml` 확인 |
+| 1 | CI (`ci` workflow) 가 main 에서 실패 상태 — 2026-12-04 실행: `unit` · `msrv` · `seal-interop` 통과, `clippy` 실패 (CI 의 stable toolchain 이 로컬보다 새 lint 를 낸다), `liboqs-interop` 은 취소됨. 이 문서의 게이트 · cross-check 수치는 로컬 실측이다 | clippy lint 수정 또는 clippy toolchain 고정, macOS liboqs job 재실행 |
 | 2 | fuzz 는 target 당 ≈ 1 h 53 m (8 target 15 h, 0 crash — `fuzz/longrun.sh`). **다중 worker (`-jobs`/`-fork`) 와 하루 단위는 미실행**; `slh_keys_malformed` · `slh_wots_fors_diff` · `slh_sign_verify` · `bfv_enc_differential` 은 아직 ft 증가 중. `bfv_params_try_new` RSS 증가 = ASan quarantine (누수 아님) | `dir/fuzz-campaign-bfv-2026-12.md` §9, `dir/fuzz-campaign-2026-12.md` §8 |
-| 3 | SHAKE 4-way Keccak 은 x86-64 에서만 켜짐 (`cfg!(target_arch)`) — aarch64 NEON 은 미측정. 기본 빌드에서 AVX2 를 쓰려면 runtime detection + `#[target_feature]` = `unsafe` (현 `forbid(unsafe_code)`) — **사용자 결정 필요 시 측정부터** | `slh-dsa/src/hash/keccak_x4.rs` |
+| 3 | SHAKE 4-way Keccak 은 x86-64 에서만 켜짐 (`cfg!(target_arch)`) — aarch64 NEON 은 미측정. 기본 빌드에서 AVX2 를 쓰려면 runtime detection + `#[target_feature]` = `unsafe` (현 `forbid(unsafe_code)`) — **결정 전에 측정부터** | `slh-dsa/src/hash/keccak_x4.rs` |
 | 4 | key level 암호화는 encrypt 가 27–39 % 느리다 (SEAL 과 같은 비용) — 속도가 우선이면 공개키를 data 행 k 개로 잘라 쓸 것 (budget −4 bit) | `noise-notes.md` §3.6 |
 | 5 | CDT 는 CBD 보다 ≈ 3.6× 느려 기본값 아님. HE Standard 의 정확한 σ = 8/√(2π) ≈ 3.1915 와 repo 의 3.19 는 다름 (보안 규칙은 3.19 기준) | `bfv/src/security.rs` doc |

@@ -1,9 +1,9 @@
 # Fuzz targets (cargo-fuzz / libFuzzer, nightly)
 
 자체 workspace — stable `cargo test --workspace` 에 포함되지 않는다. `corpus/`, `artifacts/`, `coverage/`, `target/`,
-`Cargo.lock` 은 gitignore. commit 되는 것은 `fuzz_targets/` (target 8 개 + 공용 조각 `slh_common.rs`,
-`slh_fixtures.rs`), `seeds/` (출발 입력 + 생성 스크립트), `fixtures/` (하니스가 `include_bytes!` 로 읽는 고정값),
-`examples/` (fixture 생성기).
+`longrun-logs/` 는 gitignore. commit 되는 것은 `Cargo.lock` (재현 가능한 빌드용), `fuzz_targets/` (target 8 개 + 공용 조각
+`slh_common.rs`, `slh_fixtures.rs`), `seeds/` (출발 입력 — 데이터만 있고 생성 스크립트는 저장소에 없다), `fixtures/`
+(하니스가 `include_bytes!` 로 읽는 고정값), `examples/` (fixture 생성기).
 
 ```bash
 rustup toolchain install nightly && cargo install cargo-fuzz
