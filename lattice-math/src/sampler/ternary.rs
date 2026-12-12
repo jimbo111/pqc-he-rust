@@ -72,6 +72,7 @@ fn uniform_index<R: RngCore>(rng: &mut R, bound: usize) -> usize {
 #[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
 pub fn sample_ternary_hw<R: RngCore>(rng: &mut R, n: usize, h: usize, q: u64) -> Vec<u64> {
     assert!(h <= n, "hamming weight {} exceeds polynomial degree {}", h, n);
+    assert!(q >= 3, "q must be at least 3 to represent -1 as q - 1 (got {q})");
     let mut s = vec![0u64; n];
 
     // Fisher-Yates shuffle 으로 h 개 위치 선택.
@@ -157,6 +158,20 @@ mod tests {
         fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
             self.fill_bytes(dest);
             Ok(())
+        }
+    }
+
+    /// `q − 1` represents −1: `q = 0` wrapped to `u64::MAX` coefficients in release (overflow panic in
+    /// debug) and `q = 1` produced the coefficient 1 ∉ [0, 1). Both are rejected up front.
+    #[test]
+    fn fixed_weight_ternary_rejects_a_modulus_that_cannot_hold_minus_one() {
+        for q in [0u64, 1, 2] {
+            let r = std::panic::catch_unwind(|| {
+                let mut rng = ScriptRng([0u64; 8].into_iter().collect());
+                sample_ternary_hw(&mut rng, 4, 2, q)
+            });
+            let m = *r.expect_err("q < 3 must panic").downcast::<String>().expect("message");
+            assert!(m.contains("q must be at least 3"), "q = {q}: {m}");
         }
     }
 
