@@ -152,12 +152,23 @@ pub trait HashFns: sealed::Sealed {
     fn h_msg(r: &[u8], pk_seed: &[u8], pk_root: &[u8], msg: &[u8], out_bytes: usize) -> Vec<u8>;
 }
 
+/// Exclusive end `start + steps` of a chain's hash-address range. FIPS 205 Alg 5 only ever uses
+/// `start + steps ≤ w − 1`; a range past `u32::MAX` is a caller bug and panics in every build profile
+/// (unchecked `+` wrapped to an empty range in release and returned the input unchanged).
+#[inline]
+pub(crate) fn chain_end(start: u32, steps: u32) -> u32 {
+    match start.checked_add(steps) {
+        Some(end) => end,
+        None => panic!("chain hash address overflows u32"),
+    }
+}
+
 /// [`HashFns::chain_inplace`] 의 기준 구현 — `f_into` 를 hash address 를 바꿔 가며 반복.
 pub(crate) fn chain_by_f<H: HashFns + ?Sized>(ctx: &H::Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32) {
     let n = x.len();
     let mut tmp = [0u8; 32];
     let mut a = *adrs;
-    for j in start..start + steps {
+    for j in start..chain_end(start, steps) {
         a.set_hash_address(j);
         H::f_into(ctx, &a, x, &mut tmp[..n]);
         x.copy_from_slice(&tmp[..n]);
@@ -265,6 +276,37 @@ mod tests {
         check::<shake::ShakeHash<32>>();
         check::<sha2::Sha2Hash<16>>();
         check::<sha2::Sha2Hash<24>>();
+        check::<sha2::Sha2Hash<32>>();
+    }
+
+    /// `start + steps` past `u32::MAX` used to wrap in release (empty range, input returned unchanged) and
+    /// hit the arithmetic-overflow panic only in debug. All chain implementations now reject it the same way.
+    #[test]
+    fn chain_rejects_hash_address_overflow() {
+        fn check<H: HashFns>() {
+            let ctx = H::ctx(&vec![1u8; H::N]);
+            let fast = std::panic::catch_unwind(|| {
+                let mut x = vec![7u8; H::N];
+                H::chain_inplace(&H::ctx(&vec![1u8; H::N]), &Adrs::new(), &mut x, u32::MAX, 2);
+            });
+            let reference = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut x = vec![7u8; H::N];
+                chain_by_f::<H>(&ctx, &Adrs::new(), &mut x, u32::MAX - 1, 2);
+            }));
+            for r in [fast, reference] {
+                let msg = *r.expect_err("overflowing chain must panic").downcast::<&str>().expect("static message");
+                assert!(msg.contains("hash address overflows u32"), "n={}: unexpected panic: {msg}", H::N);
+            }
+            // The last representable address is still usable.
+            let mut x = vec![7u8; H::N];
+            H::chain_inplace(&ctx, &Adrs::new(), &mut x, u32::MAX - 1, 1);
+            let mut a = Adrs::new();
+            a.set_hash_address(u32::MAX - 1);
+            assert_eq!(x, H::f(&ctx, &a, &vec![7u8; H::N]));
+        }
+        check::<shake::ShakeHash<16>>();
+        check::<shake::ShakeHash<32>>();
+        check::<sha2::Sha2Hash<16>>();
         check::<sha2::Sha2Hash<32>>();
     }
 

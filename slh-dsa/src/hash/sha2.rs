@@ -291,7 +291,7 @@ fn sha256_chain(ctx: &Sha2Ctx, adrs: &Adrs, x: &mut [u8], start: u32, steps: u32
     let mut block = [0u8; SHA256_BLOCK];
     fill_one_block(&mut block, adrs, x);
     let mut st = ctx.s256;
-    for j in start..start + steps {
+    for j in start..crate::hash::chain_end(start, steps) {
         block[18..ADRSC].copy_from_slice(&j.to_be_bytes());
         st = ctx.s256;
         s256::compress(&mut st, &block);

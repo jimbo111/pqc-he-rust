@@ -136,7 +136,7 @@ fn shake_chain<const N: usize>(ctx: &[u8; N], adrs: &Adrs, x: &mut [u8], start: 
         *lane = le(c);
     }
     let mut st = [0u64; 25];
-    for j in start..start + steps {
+    for j in start..super::chain_end(start, steps) {
         st = tmpl;
         st[ha] |= (j.swap_bytes() as u64) << 32;
         st[m0..m0 + lanes].copy_from_slice(&cur[..lanes]);
