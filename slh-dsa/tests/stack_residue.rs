@@ -246,3 +246,99 @@ fn keygen_and_sign_leave_no_seed_on_stack() {
         check::<SlhDsaShake256f>("SHAKE-256f");
     });
 }
+
+/// Occurrences of each 8-byte lane of each `N`-byte value (a Keccak lane spilled by the permutation is
+/// an aligned 8-byte copy; the full value never sits contiguously in the permutation's frame).
+fn lane_hits(values: &[u8]) -> (usize, usize) {
+    let lanes: Vec<&[u8]> = values.chunks_exact(8).collect();
+    let (hits, untouched) = scan(&lanes);
+    (hits.iter().sum(), untouched)
+}
+
+/// The PRF output is a WOTS+ secret chain start / FORS secret leaf. On the scalar SHAKE path
+/// `keccak::f1600` leaves output lanes in its own frame; the callers scrub it. The outputs live on the
+/// heap here, so any hit is a leftover copy. Before the scrub: 1 lane (n = 16) or 2 lanes (n = 24 / 32)
+/// per call on aarch64.
+#[test]
+fn prf_output_is_not_left_on_stack() {
+    fn check<H: HashFns>(name: &str) {
+        let sk_seed = pattern(H::N, 0x51, 3, 0xA7);
+        let ctx = H::ctx(&pattern(H::N, 0x77, 7, 0x42));
+        let adrs: Vec<Adrs> = (0..35u32)
+            .map(|i| {
+                let mut a = Adrs::new();
+                a.set_chain_address(i);
+                a
+            })
+            .collect();
+
+        let mut out = vec![0u8; H::N];
+        poison();
+        deeper(|| H::prf_into(&ctx, black_box(&sk_seed), &adrs[1], &mut out));
+        let (hits, untouched) = lane_hits(&out);
+        assert!(untouched > DEPTH / 2);
+        assert_eq!(hits, 0, "{name}: prf_into left PRF output lanes on the stack");
+
+        poison();
+        let out = deeper(|| H::prf(&ctx, black_box(&sk_seed), &adrs[2]));
+        let (hits, untouched) = lane_hits(&out);
+        assert!(untouched > DEPTH / 2);
+        assert_eq!(hits, 0, "{name}: prf left PRF output lanes on the stack");
+
+        for count in [1, 2, 4, 35] {
+            let mut out = vec![0u8; count * H::N];
+            poison();
+            deeper(|| H::prf_many(&ctx, black_box(&sk_seed), &adrs[..count], &mut out));
+            let (hits, untouched) = lane_hits(&out);
+            assert!(untouched > DEPTH / 2);
+            assert_eq!(hits, 0, "{name} ×{count}: prf_many left PRF output lanes on the stack");
+        }
+    }
+    on_big_stack(|| {
+        check::<ShakeHash<16>>("SHAKE n=16");
+        check::<ShakeHash<24>>("SHAKE n=24");
+        check::<ShakeHash<32>>("SHAKE n=32");
+        check::<Sha2Hash<16>>("SHA2 n=16");
+        check::<Sha2Hash<24>>("SHA2 n=24");
+        check::<Sha2Hash<32>>("SHA2 n=32");
+    });
+}
+
+/// WOTS+ chain intermediates (`F^k(x)` for `k` below the signed digit) let a forger sign a smaller
+/// digit. After a chain only its end value (public) may remain anywhere.
+#[test]
+fn chain_intermediates_are_not_left_on_stack() {
+    fn check<H: HashFns>(name: &str) {
+        let ctx = H::ctx(&pattern(H::N, 0x77, 7, 0x42));
+        let adrs = Adrs::new();
+        let x0 = pattern(H::N, 0x51, 3, 0xA7);
+        // Intermediates F^0 .. F^8 of a 9-step chain (the end value F^9 is not included).
+        let mut inter = Vec::new();
+        let mut x = x0.clone();
+        for j in 0..9u32 {
+            inter.extend_from_slice(&x);
+            H::chain_inplace(&ctx, &adrs, &mut x, j, 1);
+        }
+        let mut buf = x0.clone();
+        poison();
+        deeper(|| H::chain_inplace(&ctx, &adrs, black_box(&mut buf), 0, 9));
+        let (hits, untouched) = lane_hits(&inter);
+        assert!(untouched > DEPTH / 2);
+        assert_eq!(buf, x);
+        assert_eq!(hits, 0, "{name}: chain_inplace left intermediate chain values on the stack");
+
+        let mut bufs = x0.repeat(5);
+        let many = vec![adrs; 5];
+        poison();
+        deeper(|| H::chains_inplace(&ctx, &many, black_box(&mut bufs), &[0; 5], &[9; 5]));
+        let (hits, untouched) = lane_hits(&inter);
+        assert!(untouched > DEPTH / 2);
+        assert_eq!(hits, 0, "{name}: chains_inplace left intermediate chain values on the stack");
+    }
+    on_big_stack(|| {
+        check::<ShakeHash<16>>("SHAKE n=16");
+        check::<ShakeHash<32>>("SHAKE n=32");
+        check::<Sha2Hash<16>>("SHA2 n=16");
+        check::<Sha2Hash<32>>("SHA2 n=32");
+    });
+}

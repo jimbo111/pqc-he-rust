@@ -160,6 +160,12 @@ const MIN_WAYS: usize = 3;
 /// 기본 SSE2 184 bytes, `x86-64-v3` **1384 bytes** (ymm spill), `x86-64-v4` 520 bytes.
 const X4_SCRUB_WORDS: usize = 256;
 
+/// `scrub_stack` size (u64 units, 2 KiB) after a scalar SHAKE call whose **output** is secret (`PRF`).
+/// `shake256_into` wipes its own state, but `keccak::f1600` spills lanes of the final state into its own
+/// frame — measured on aarch64: 1 output lane (n = 16) or 2 (n = 24 / 32) per call. Same size as
+/// [`X4_SCRUB_WORDS`]; the scalar frame on x86-64 has not been measured.
+const SCALAR_SCRUB_WORDS: usize = 256;
+
 #[inline(always)]
 fn le64(b: &[u8]) -> u64 {
     u64::from_le_bytes(b.try_into().expect("8 bytes"))
@@ -374,7 +380,12 @@ impl<const N: usize> HashFns for ShakeHash<N> {
         if BATCH && N % 8 == 0 && N <= 32 && sk_seed.len() == N {
             shake_fixed_x4::<N>(ctx, adrs, Some(sk_seed), out);
         } else {
-            super::prf_many_by_prf::<Self>(ctx, sk_seed, adrs, out);
+            // Same as `prf_many_by_prf`, with one scrub for the whole batch instead of one per element.
+            assert_eq!(out.len(), adrs.len() * N);
+            for (a, slot) in adrs.iter().zip(out.chunks_exact_mut(N)) {
+                shake256_into(&[ctx, a.as_bytes(), sk_seed], slot);
+            }
+            super::scrub_stack::<SCALAR_SCRUB_WORDS>();
         }
     }
 
@@ -396,11 +407,14 @@ impl<const N: usize> HashFns for ShakeHash<N> {
 
     fn prf_into(ctx: &[u8; N], sk_seed: &[u8], adrs: &Adrs, out: &mut [u8]) {
         shake256_into(&[ctx, adrs.as_bytes(), sk_seed], out);
+        super::scrub_stack::<SCALAR_SCRUB_WORDS>();
     }
 
     fn prf(ctx: &[u8; N], sk_seed: &[u8], adrs: &Adrs) -> Vec<u8> {
         // FIPS 205 §11.1: PRF(PK.seed, SK.seed, ADRS) = SHAKE256(PK.seed || ADRS || SK.seed, 8n)
-        shake256(N, &[ctx, adrs.as_bytes(), sk_seed])
+        let out = shake256(N, &[ctx, adrs.as_bytes(), sk_seed]);
+        super::scrub_stack::<SCALAR_SCRUB_WORDS>();
+        out
     }
 
     fn prf_msg(sk_prf: &[u8], opt_rand: &[u8], msg: &[u8]) -> Vec<u8> {
