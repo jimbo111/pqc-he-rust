@@ -112,12 +112,14 @@ impl Modulus {
     /// `a + b mod q`. 입력은 [0, q) 범위 가정. branchless.
     #[inline]
     pub fn add(&self, a: u64, b: u64) -> u64 {
+        debug_assert!(a < self.q && b < self.q, "Modulus::add input must be reduced");
         csub(a + b, self.q)
     }
 
     /// `a - b mod q`. 입력은 [0, q) 범위 가정. branchless.
     #[inline]
     pub fn sub(&self, a: u64, b: u64) -> u64 {
+        debug_assert!(a < self.q && b < self.q, "Modulus::sub input must be reduced");
         a.wrapping_sub(b).wrapping_add(self.q & ct_mask(a < b))
     }
 
@@ -128,9 +130,12 @@ impl Modulus {
     }
 
     /// Shoup 상수 `w' = ⌊w·2^64 / q⌋` (`w < q`). [`Self::mul_shoup`] 와 짝.
+    ///
+    /// Panics if `w ≥ q` (the quotient would not fit 64 bits). `w` is a public precomputed constant in
+    /// every use, and the check is negligible next to the 128-bit division.
     #[inline]
     pub fn shoup(&self, w: u64) -> u64 {
-        debug_assert!(w < self.q);
+        assert!(w < self.q, "Shoup multiplier must be reduced: w = {w} >= q = {}", self.q);
         (((w as u128) << 64) / self.q as u128) as u64
     }
 
@@ -183,6 +188,7 @@ impl Modulus {
     /// `-a mod q` (a ∈ [0, q)). branchless.
     #[inline]
     pub fn neg(&self, a: u64) -> u64 {
+        debug_assert!(a < self.q, "Modulus::neg input must be reduced");
         (self.q - a) & ct_mask(a != 0)
     }
 }
@@ -191,6 +197,44 @@ impl Modulus {
 mod tests {
     use super::*;
     use cross_test_harness::Lcg64;
+
+    /// `shoup(w)` needs `w < q`: for `w ≥ q` the quotient does not fit 64 bits and the truncated
+    /// constant is silently wrong (`shoup(5q)` = 0). Checked in every build profile.
+    #[test]
+    fn shoup_rejects_an_unreduced_multiplier() {
+        let m = Modulus::new(12289);
+        for w in [12289u64, 5 * 12289, u64::MAX] {
+            let r = std::panic::catch_unwind(|| m.shoup(w));
+            let msg = *r.expect_err("w >= q must panic").downcast::<String>().expect("message");
+            assert!(msg.contains("Shoup multiplier must be reduced"), "w = {w}: {msg}");
+        }
+        assert_eq!(m.shoup(12288), ((12288u128 << 64) / 12289) as u64);
+    }
+
+    /// `add` / `sub` / `neg` assume inputs in `[0, q)` and return out-of-range values otherwise
+    /// (`add(q, q) = q`, `neg(q + 1)` wraps). Debug builds check the precondition.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn add_sub_neg_check_their_input_range_in_debug_builds() {
+        let m = Modulus::new(12289);
+        let q = m.q();
+        type Op = fn(&Modulus, u64) -> u64;
+        let calls: [(&str, Op); 5] = [
+            ("add", |m, x| m.add(x, 1)),
+            ("add", |m, x| m.add(1, x)),
+            ("sub", |m, x| m.sub(x, 1)),
+            ("sub", |m, x| m.sub(1, x)),
+            ("neg", |m, x| m.neg(x)),
+        ];
+        for (name, f) in calls {
+            assert!(f(&m, q - 1) < q);
+            for x in [q, q + 1, u64::MAX] {
+                let r = std::panic::catch_unwind(|| f(&m, x));
+                let msg = *r.expect_err("unreduced input must panic in debug").downcast::<&str>().expect("message");
+                assert!(msg.contains("input must be reduced"), "{name}({x}): {msg}");
+            }
+        }
+    }
 
     const Q_SMALL: u64 = 7681; // n=4 NTT 친화 prime
     // 50-bit prime ≡ 1 (mod 2^14). ⚠️ 이전 값 0x3FFFFFFFFA001 은 합성수였음 (REVIEW R-03).

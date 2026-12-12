@@ -145,6 +145,7 @@ impl NttTables {
 pub fn ntt_forward(a: &mut [u64], tab: &NttTables) {
     assert_eq!(a.len(), tab.n);
     let q = tab.modulus.q;
+    debug_assert!(a.iter().all(|&x| x < q), "ntt_forward input must be reduced");
     let two_q = 2 * q;
     let m = &tab.modulus;
 
@@ -195,6 +196,7 @@ pub fn ntt_forward(a: &mut [u64], tab: &NttTables) {
 pub fn ntt_inverse(a: &mut [u64], tab: &NttTables) {
     assert_eq!(a.len(), tab.n);
     let q = tab.modulus.q;
+    debug_assert!(a.iter().all(|&x| x < q), "ntt_inverse input must be reduced");
     let two_q = 2 * q;
     let m = &tab.modulus;
 
@@ -252,6 +254,31 @@ mod tests {
     use crate::poly::Poly;
     use cross_test_harness::Lcg64;
     use crate::primes::{find_primitive_2n_root, TOY_N4_PSI, TOY_N4_Q};
+
+    /// The transforms assume inputs in `[0, q)`; larger inputs give out-of-range output without any
+    /// error (forward: beyond `4q`). Debug builds check the precondition.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn transforms_check_their_input_range_in_debug_builds() {
+        let (n, q) = (16usize, 12289u64);
+        let tab = NttTables::build(n, q, find_primitive_2n_root(n, q));
+        type Transform = fn(&mut [u64], &NttTables);
+        let transforms: [(&str, Transform); 2] = [("ntt_forward", ntt_forward), ("ntt_inverse", ntt_inverse)];
+        for (name, f) in transforms {
+            let mut ok = vec![q - 1; n];
+            f(&mut ok, &tab);
+            assert!(ok.iter().all(|&x| x < q));
+            for bad in [q, 1000 * q + 3, u64::MAX] {
+                let r = std::panic::catch_unwind(|| {
+                    let mut a = vec![1u64; n];
+                    a[n - 1] = bad;
+                    f(&mut a, &tab);
+                });
+                let msg = *r.expect_err("unreduced input must panic in debug").downcast::<&str>().expect("message");
+                assert!(msg.contains("input must be reduced"), "{name}({bad}): {msg}");
+            }
+        }
+    }
 
     /// running-product 로 채운 표가 이전의 항목별 `pow` 구성 (`ψ^{br(i)}`, `ψ^{−br(i)}`) 과 같은지 +
     /// 파생 상수 (Shoup, `N⁻¹`, 마지막 stage twiddle).
