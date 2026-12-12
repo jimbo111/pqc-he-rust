@@ -373,6 +373,10 @@ impl BaseConverter {
         assert_eq!(output.len(), self.to.len());
         const CH: usize = BaseConverter::CHUNK;
         let n = input[0].as_ref().len();
+        assert!(
+            input.iter().all(|r| r.as_ref().len() == n) && output.iter_mut().all(|r| r.as_mut().len() == n),
+            "BaseConverter::convert: every row must have the same length"
+        );
         let k = self.from.len();
         let mut y = Zeroizing::new(vec![[0u64; CH]; k]);
         let mut frac = Zeroizing::new([0.0f64; CH]);
@@ -440,6 +444,31 @@ mod tests {
     fn small_basis() -> RnsBasis {
         // 3 small NTT-friendly primes (just for arithmetic; pairwise coprime).
         RnsBasis::new(vec![113, 127, 131])
+    }
+
+    /// `convert` takes N from the first input row. Other rows of a different length used to be
+    /// truncated silently (longer input / output rows: the tail was ignored and stale output kept) or
+    /// hit a slice-index panic (shorter input row). All rows must have the same length.
+    #[test]
+    fn convert_rejects_ragged_rows() {
+        let conv = BaseConverter::new(&[113, 127], &[131]);
+        let msg = |r: std::thread::Result<()>| *r.expect_err("ragged rows must panic").downcast::<&str>().expect("message");
+        type Rows = Vec<Vec<u64>>;
+        let cases: [(Rows, Rows); 3] = [
+            (vec![vec![1, 2], vec![1, 2]], vec![vec![u64::MAX; 4]]), // long output row
+            (vec![vec![1], vec![1, 2, 3]], vec![vec![0]]),            // long second input row
+            (vec![vec![1, 2, 3], vec![1]], vec![vec![0; 3]]),         // short second input row
+        ];
+        for (input, mut output) in cases {
+            let m = msg(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conv.convert(&input, &mut output))));
+            assert!(m.contains("BaseConverter::convert: every row must have the same length"), "{m}");
+        }
+        // Equal lengths (including N = 0) still work.
+        let mut out = vec![vec![0u64; 2]];
+        conv.convert(&[vec![1u64, 2], vec![1, 2]], &mut out);
+        assert_eq!(out, vec![vec![1, 2]]);
+        let mut empty: Vec<Vec<u64>> = vec![vec![]];
+        conv.convert(&[Vec::<u64>::new(), vec![]], &mut empty);
     }
 
     #[test]

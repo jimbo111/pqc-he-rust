@@ -24,9 +24,9 @@ impl RnsPoly {
         Self { residues: vec![vec![0u64; n]; k] }
     }
 
-    /// Polynomial degree N.
+    /// Polynomial degree N (0 when there are no residue rows).
     pub fn n(&self) -> usize {
-        self.residues[0].len()
+        self.residues.first().map_or(0, Vec::len)
     }
 
     /// Number of RNS primes k.
@@ -178,6 +178,14 @@ impl Zeroize for RnsPoly {
 mod tests {
     use super::*;
     use cross_test_harness::Lcg64;
+
+    /// A polynomial with no residue rows has degree 0 (it used to index row 0 and panic).
+    #[test]
+    fn n_of_a_poly_without_rows_is_zero() {
+        assert_eq!((RnsPoly::zero(4, 0).k(), RnsPoly::zero(4, 0).n()), (0, 0));
+        assert_eq!(RnsPoly::from_residues(vec![]).n(), 0);
+        assert_eq!(RnsPoly::zero(4, 2).n(), 4);
+    }
 
     fn small_basis() -> RnsBasis {
         RnsBasis::new(vec![113, 127, 131])
