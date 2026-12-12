@@ -88,5 +88,7 @@ fn single_prime_keys_are_bound_to_modulus_and_psi() {
         assert!(matches!(bfv::decrypt::try_invariant_noise_budget(other, &sk1, &ct), Err(Error::KeyMismatch(_))), "{name}");
         assert!(matches!(bfv::relin::try_keygen_relin(&mut rng, other, &sk1, 8), Err(Error::KeyMismatch(_))), "{name}");
         assert!(matches!(rk1.validate(other), Err(Error::KeyMismatch(_))), "{name}: relin key accepted by foreign params");
+        let ct3 = bfv::ops::try_hom_mul(other, &ct, &ct).unwrap();
+        assert!(matches!(bfv::relin::try_relinearize(other, &ct3, &rk1), Err(Error::KeyMismatch(_))), "{name}: relinearize");
     }
 }

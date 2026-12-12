@@ -82,6 +82,21 @@ impl RelinKey {
         Ok(())
     }
 
+    /// Compatibility with `params` only (O(1)): same `q`, ψ and N. Every constructor runs
+    /// [`Self::validate`] against the params whose `(q, ψ)` the key records and the fields are private,
+    /// so shape and residue range are invariants of the type — operations do not rescan the residues
+    /// (same split as `rns_bfv::relin::KeySwitchKey`).
+    fn check_compat(&self, params: &BfvParams) -> Result<(), Error> {
+        if self.q != params.q() || self.psi != params.psi() {
+            return Err(Error::KeyMismatch("relin key was made for a different modulus or NTT root"));
+        }
+        let n = self.keys.first().map_or(0, |(b, _)| b.len());
+        if n != params.n() {
+            return Err(Error::Dimension { what: "relin key b", expected: params.n(), got: n });
+        }
+        Ok(())
+    }
+
     /// `(b_i, a_i)` (NTT 도메인), i ∈ [0, k).
     pub fn keys(&self) -> &[(Vec<u64>, Vec<u64>)] {
         &self.keys
@@ -162,11 +177,12 @@ pub fn relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Cipher
     try_relinearize(params, ct, rk).unwrap_or_else(|e| panic!("bfv::relinearize: {e}"))
 }
 
-/// [`relinearize`] 의 `Result` 판 (BFV-3): 암호문은 정확히 3 성분 + [`Ciphertext::validate`], 키는
-/// [`RelinKey::validate`] (다른 params 로 만든 키도 여기서 걸린다).
+/// [`relinearize`] 의 `Result` 판 (BFV-3): 암호문은 정확히 3 성분 + [`Ciphertext::validate`], 키는 params 와의
+/// 호환 (`q`, ψ, N — 다른 params 로 만든 키는 여기서 걸린다). The key's shape and residue range were
+/// validated when it was built ([`RelinKey::validate`]) and are not rescanned per call.
 pub fn try_relinearize(params: &BfvParams, ct: &Ciphertext, rk: &RelinKey) -> Result<Ciphertext, Error> {
     ct.validate_dim(params, 3)?;
-    rk.validate(params)?;
+    rk.check_compat(params)?;
     let n = params.n();
     let m = params.modulus();
 
