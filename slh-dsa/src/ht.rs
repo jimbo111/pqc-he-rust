@@ -83,7 +83,7 @@ where
 {
     let n = P::N;
     let xmss_len = (P::LEN + P::HP) * n;
-    if sig_ht.len() != P::D * xmss_len || msg.len() != n {
+    if H::N != n || sig_ht.len() != P::D * xmss_len || msg.len() != n {
         return false;
     }
 
@@ -112,6 +112,15 @@ mod tests {
     use crate::hash::shake::ShakeHash;
     use crate::params::SlhDsaShake128f;
     use crate::xmss::xmss_node;
+
+    /// A hash family whose `N` differs from the parameter set's cannot verify anything: `false`, not a
+    /// panic deep inside the chain code.
+    #[test]
+    fn ht_verify_with_mismatched_hash_family_is_false() {
+        let sig = vec![0u8; SlhDsaShake128f::D * (SlhDsaShake128f::LEN + SlhDsaShake128f::HP) * SlhDsaShake128f::N];
+        let ctx = ShakeHash::<32>::ctx(&[0x22u8; 32]);
+        assert!(!ht_verify::<ShakeHash<32>, SlhDsaShake128f>(&[0x33u8; 16], &sig, &ctx, 0, 0, &[0u8; 16]));
+    }
 
     // SHAKE-128f: D=22, HP=3, LEN=35, N=16. HT sig = 22 * 38 * 16 = 13376 bytes.
 
