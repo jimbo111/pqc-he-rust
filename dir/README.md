@@ -133,7 +133,7 @@
 >
 > **2026-11-09 전체 리뷰 (Task 7)**: 203/203 pass 실측. 패치 대기 37 건 → [`REVIEW-2026-11.md`](./REVIEW-2026-11.md) §4 batch 표. 그중 S1 (조용히 틀린 결과) 5 건은 결정 없이 바로 패치 가능 (Batch 2).
 
-**2026-09-15 코드 리뷰 후 우선순위** (상세: `PROGRESS.md` Task 6, `../CONTRIBUTING.md` "알려진 gap"). ⚠️ 아래 1–4 는 각각 **사용자 결정 필요** — [`DECISIONS-PENDING.md`](./DECISIONS-PENDING.md) B1/B2/B3/B4 를 먼저 확정할 것:
+**2026-09-15 코드 리뷰 후 우선순위** (상세: `../CONTRIBUTING.md` "알려진 gap"). 아래 1–4 는 각각 설계 결정 B1/B2/B3/B4 가 선행 조건이었다 (2026-11-10 전부 확정):
 
 1. 🔴 **Track 2 — HPS auxiliary-basis HomMul** (`bfv/src/rns_bfv/ops.rs`). `RnsBasis::fast_bconv` 는 있음; q→B 확장 → `(t/q)` scale-down → B→q 로 lifted-i128 경로 대체. 이게 없으면 SEAL-scale 파라미터 자체가 불가.
 2. 🔴 **Track 2 Phase 10 — SEAL cross-check 실구현**: `bfv/build.rs` (`cc` build-dep, `SEAL_DIR` 감지) + `seal_shim.cpp` 의 NOT_IMPLEMENTED 4 함수 구현 → 4 시나리오. Track 2 는 현재 **외부 oracle 0** — CONTRIBUTING.md 원칙 위반 상태.
@@ -157,7 +157,3 @@
 | **합계** | **232** | **246** (모든 feature) |
 
 외부 oracle: SLH-DSA 2종 (ACVP, liboqs) 활성 / BFV **0종** (SEAL stub).
-
-## PROGRESS.md
-
-각 Phase 완료 시 `PROGRESS.md` (이 디렉토리에 생성) 에 시간순으로 What/Why/How/Up-to-where/Next 기록. crypto-module 본체의 패턴과 동일.
