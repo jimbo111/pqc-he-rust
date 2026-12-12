@@ -53,7 +53,7 @@
 ### 1.4 Round-3 → FIPS 205 silent-breaking 변경 (필독)
 
 1. **FORS index 추출 endianness**: round-3 reference 는 little-endian. FIPS 205 는 big-endian `base_w`. **이게 1순위 KAT 실패 원인**.
-2. **ADRS type 추가**: `WOTS_PRF = 5`, `FORS_PRF = 6` — secret key 유도 전용. round-3 는 `WOTS_HASH` 재사용 → 잘못된 leaf 값. (⚠️ 초기 research 는 6/8 로 잘못 인용 — Task 3 Bug 1 에서 정정.)
+2. **ADRS type 추가**: `WOTS_PRF = 5`, `FORS_PRF = 6` — secret key 유도 전용. round-3 는 `WOTS_HASH` 재사용 → 잘못된 leaf 값. (⚠️ 초기 research 는 6/8 로 잘못 인용 — 2026-05-10 구현 중 정정.)
 3. **Index 추출 마스킹**: `tmp_idx_tree`, `tmp_idx_leaf` 는 정수 추출 후 LSB 마스킹 (round-3 와 다름).
 4. **`simple` tweak 만**: round-3 의 `robust` 변종은 사라짐. FIPS 205 는 simple 단일.
 5. **Haraka 제거**: SHA-2 / SHAKE 만.

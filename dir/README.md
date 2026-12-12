@@ -2,12 +2,12 @@
 
 > KCMVP 검증대상 **외** PQC + 고급 암호 R&D. KCMVP 모듈 저장소 (crypto-module-kcmvp) 와 완전 분리 (path dependency 없음). 본 워크스페이스의 어떤 crate 도 root KCMVP boundary 에 영향 주지 않음.
 
-**현재 단계 (2026-12-02 Task 14):** 장시간 fuzz campaign — 8 target × ≈ 1 h 53 m, 0 crash; `bfv_params_try_new` RSS 증가 = ASan quarantine (누수 아님). 테스트 425.
+**현재 단계 (2026-12-02):** 장시간 fuzz campaign — 8 target × ≈ 1 h 53 m, 0 crash; `bfv_params_try_new` RSS 증가 = ASan quarantine (누수 아님). 테스트 425.
 
-이전 (2026-12-02 Task 13): 알려진 gap #2–#5 닫힘 — 25 분 fuzz 0 crash, CDT Gaussian 선택 가능, panic API deprecated (`try_*` 우선), 4-way Keccak, fresh budget = SEAL.
-이전 (2026-12-01 Task 12): 보안 감사 · 리팩터 · 성능 — 보안 finding 전부 patch ([`AUDIT-2026-12.md`](./AUDIT-2026-12.md)), BFV 1.2–1.6× · SLH-DSA 1.16–1.36× (bit-exact), 테스트 367.
-이전 (2026-11-10 Task 10): Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정. Track 1 Phase 12 ✅. dudect 로 찾은 lattice-math timing 누출 (LLVM 이 mask 를 분기로 되돌림) 수정.
-이전 (2026-11-09 Task 9): 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**). 아래 표는 **코드 기준**.
+이전 (2026-12-02): 알려진 gap #2–#5 닫힘 — 25 분 fuzz 0 crash, CDT Gaussian 선택 가능, panic API deprecated (`try_*` 우선), 4-way Keccak, fresh budget = SEAL.
+이전 (2026-12-01): 보안 감사 · 리팩터 · 성능 — 보안 finding 전부 patch ([`AUDIT-2026-12.md`](./AUDIT-2026-12.md)), BFV 1.2–1.6× · SLH-DSA 1.16–1.36× (bit-exact), 테스트 367.
+이전 (2026-11-10): Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정. Track 1 Phase 12 ✅. dudect 로 찾은 lattice-math timing 누출 (LLVM 이 mask 를 분기로 되돌림) 수정.
+이전 (2026-11-09): 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**). 아래 표는 **코드 기준**.
 
 ---
 
@@ -129,9 +129,9 @@
 
 > **이 절은 2026-09-15 ~ 2026-11-09 시점의 기록이다 (이력 보존용, 갱신하지 않음).** 아래 1–5 (HPS HomMul, SEAL cross-check, ACVP sigVer · `s` 변종, `SigningKey` 타입, fuzz · CT smoke) 는 그 뒤 모두 구현됐고, 아래 테스트 수 표도 당시 값이다. 현재 상태는 위 Phase 표와 [`../CONTRIBUTING.md`](../CONTRIBUTING.md) 의 "알려진 gap" 을 볼 것.
 
-> **2026-11-09 패치 (Task 8)**: REVIEW Batch 1–4 + R-06 완료 → **232 tests**, clippy/rustdoc 0 warning, MSRV 1.85 ✅, S1 0 건. 남은 항목 1–5 는 모두 결정 대기.
+> **2026-11-09 패치**: REVIEW Batch 1–4 + R-06 완료 → **232 tests**, clippy/rustdoc 0 warning, MSRV 1.85 ✅, S1 0 건. 남은 항목 1–5 는 모두 결정 대기.
 >
-> **2026-11-09 전체 리뷰 (Task 7)**: 203/203 pass 실측. 패치 대기 37 건 → [`REVIEW-2026-11.md`](./REVIEW-2026-11.md) §4 batch 표. 그중 S1 (조용히 틀린 결과) 5 건은 결정 없이 바로 패치 가능 (Batch 2).
+> **2026-11-09 전체 리뷰**: 203/203 pass 실측. 패치 대기 37 건 → [`REVIEW-2026-11.md`](./REVIEW-2026-11.md) §4 batch 표. 그중 S1 (조용히 틀린 결과) 5 건은 결정 없이 바로 패치 가능 (Batch 2).
 
 **2026-09-15 코드 리뷰 후 우선순위** (상세: `../CONTRIBUTING.md` "알려진 gap"). 아래 1–4 는 각각 설계 결정 B1/B2/B3/B4 가 선행 조건이었다 (2026-11-10 전부 확정):
 
@@ -147,7 +147,7 @@
 4. 🟡 Track 1 — `SecretKey` 타입 (`ZeroizeOnDrop`) 도입. 현재 SK = `Vec<u8>`.
 5. ⏸️ Track 1 Phase 12 (fuzz + CT smoke), Track 2 perf (n=4096 HomMul ≤ 10 ms — Barrett/lazy NTT 필요).
 
-**현재 상태 (실측, release, 2026-11-09 Task 8)**:
+**현재 상태 (실측, release, 2026-11-09 Batch 1–4 패치 후)**:
 
 | Crate | default (`cargo test --release`) | feature-gated |
 |---|---|---|

@@ -70,7 +70,7 @@ log₂q ≳ fresh 비용 + d · (log₂(t·(h+1)) + 1) + relin 비용
 
 ## 3. 실측
 
-> 2026-11-09 Task 9 재측정 — **secret 분포 기본값이 uniform ternary 로 바뀜** (결정 B11). 평문 = 1,
+> 2026-11-09 재측정 — **secret 분포 기본값이 uniform ternary 로 바뀜** (결정 B11). 평문 = 1,
 > 매 단계 `relin(ct · Enc(1))`, η = 20, seed 고정, release. (이후 B5 로 preset η = 21 — σ 3.16 → 3.24, 잡음 차이 ≈ 0.04 bit 라 표는 그대로 유효.) "uniform" = 기본, "sparse64" = `SparseTernary(64)` opt-in.
 
 ### 3.1 single-prime — 분포 × relin base
@@ -142,7 +142,7 @@ SEAL `invariant_noise_budget` = 49 = 우리 값; 곱셈 1 회 후 우리 HPS 21 
 → 시나리오 1·2 는 우리 쪽도 **2-prime data level** 로 맞춰야
 암호문이 호환된다.
 
-**HomMul + RNS relin (HPS, special prime — Task 9)**, uniform, 상수 평문 3 의 반복 제곱 (`seal_scale.rs`
+**HomMul + RNS relin (HPS, special prime — 2026-11-09)**, uniform, 상수 평문 3 의 반복 제곱 (`seal_scale.rs`
 `depth_with_relinearization_at_seal_scale`), **3 prime 전부 data + 61-bit P (보안 주장 없음)**:
 
 | 단계 | budget (이전: `Δ·m`, data level) | budget (2026-12-01, §3.7) |
@@ -334,7 +334,7 @@ NTT 가 3 → 5 회라 더 든다. SEAL 도 같은 일을 한다. 암호화 속�
 2. §2 식으로 필요한 log q 를 어림 → 보안 표 (HE Standard, 결정 B11 이후 `security_level()`) 로 최소 N 결정.
    RNS 변종은 **special prime 까지 합친 비트 수**가 표 안이어야 한다 (§3.5) — data level 에 쓸 수 있는 건
    `상한 − bits(P)`.
-3. ~~lifted 경로 제약~~ — HPS (Task 9) 이후 HomMul·decrypt, 2026-11-10 이후 Δ·noise budget 까지 Q 크기 제약 없음.
+3. ~~lifted 경로 제약~~ — HPS (2026-11-09) 이후 HomMul·decrypt, 2026-11-10 이후 Δ·noise budget 까지 Q 크기 제약 없음.
    남은 제약: 각 소수 < 2^62, Q 의 소수 ≤ 64 개 (`BaseConverter::MAX_FROM`). n = 8192 / 16384 / 32768 (SEAL
    `BFVDefault`, data level 174 / 389 / 825 bit) 모두 SEAL 과 budget 일치 — fresh 150 / 364 / 800, 곱셈+relin 후
    122 / 335 / 769 (우리 fresh 암호문도 같은 값 — §3.7).

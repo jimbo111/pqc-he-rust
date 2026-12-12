@@ -287,7 +287,7 @@ slow unit 보고 0** (§7 의 고정 fixture 덕분 — §4.2 의 10 s slow unit
 | `slh_sign_verify` | 512 | 10,491 | 2918 → 2924 | 4702 → 7390 | 617 | 390 MB | 0 / 0 / 0 / 0 |
 
 - **`slh_hash_batch_diff` 4.6 M runs** — 4-way batched Keccak (`keccak_x4`) 과 scalar 경로의 byte 일치가 6 hash
-  인스턴스에서 한 번도 깨지지 않았다 (Task 13 에서 새로 들어온 코드의 차분 검사).
+  인스턴스에서 한 번도 깨지지 않았다 (2026-12-02 gap 닫기에서 새로 들어온 코드의 차분 검사).
 - `slh_keys_malformed` · `slh_wots_fors_diff` · `slh_sign_verify` 는 마지막 chunk 까지 ft 가 늘었다 (포화 전) — 다음 장시간
   run 의 우선순위. `slh_keys_malformed` 는 ≈ 6 exec/s (f 변종 서명이 입력마다 돈다) 라 chunk 시작마다 corpus 재적재에
   ≈ 7 분이 든다 — 이 target 은 chunk 를 더 길게 (또는 끊지 않고) 돌리는 편이 낫다.
