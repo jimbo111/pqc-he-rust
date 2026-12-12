@@ -11,12 +11,12 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use slh_dsa::adrs::{Adrs, AdrsType};
-use slh_dsa::fors::{fors_pk_from_sig_into, fors_sign_into};
+use slh_dsa::hazmat::fors::{fors_pk_from_sig_into, fors_sign_into};
 use slh_dsa::hash::HashFns;
 use slh_dsa::hazmat::{slh_keygen_internal, slh_sign_internal, slh_verify_internal, split_sk, SkParts};
-use slh_dsa::ht::{ht_sign_into, ht_verify};
+use slh_dsa::hazmat::ht::{ht_sign_into, ht_verify};
 use slh_dsa::params::*;
-use slh_dsa::wots::{wots_pk_from_sig_into, wots_pkgen_into, wots_sign_into};
+use slh_dsa::hazmat::wots::{wots_pk_from_sig_into, wots_pkgen_into, wots_sign_into};
 
 thread_local! {
     // const 초기화 + Drop 없음 → TLS 접근 자체가 할당하지 않는다 (allocator 안에서 안전).

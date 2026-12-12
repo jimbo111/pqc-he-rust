@@ -24,7 +24,7 @@ use libfuzzer_sys::fuzz_target;
 use slh_dsa::adrs::{Adrs, AdrsType};
 use slh_dsa::hash::HashFns;
 use slh_dsa::params::SlhParam;
-use slh_dsa::{fors, wots};
+use slh_dsa::hazmat::{fors, wots};
 
 type Ctx<P> = <<P as SlhParam>::Hash as HashFns>::Ctx;
 

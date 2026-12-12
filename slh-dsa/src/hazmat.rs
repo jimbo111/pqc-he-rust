@@ -32,6 +32,56 @@
 
 use subtle::ConstantTimeEq;
 
+/// WOTS+ (FIPS 205 §5) building blocks, reachable only through `hazmat`.
+///
+/// **One-time primitive.** `wots_sign` signs whatever it is given under a caller-chosen `ADRS` and keeps
+/// no state. Two different messages signed under the same `(SK.seed, ADRS)` reveal enough chain values
+/// to forge. Only [`slh_sign_internal`] (or the typed API in [`crate::keys`]) derives the address from
+/// the message digest.
+///
+/// ```
+/// use slh_dsa::hazmat::wots::wots_sign;
+/// ```
+///
+/// The crate-root path does not exist:
+///
+/// ```compile_fail
+/// use slh_dsa::wots::wots_sign;
+/// ```
+pub mod wots {
+    pub use crate::wots::*;
+}
+
+/// XMSS (FIPS 205 §6) building blocks. `xmss_sign` takes a caller-chosen leaf index: signing two
+/// different messages at the same `(ADRS, idx)` reuses a WOTS+ key (see [`wots`]).
+///
+/// ```compile_fail
+/// use slh_dsa::xmss::xmss_sign;
+/// ```
+pub mod xmss {
+    pub use crate::xmss::*;
+}
+
+/// FORS (FIPS 205 §8) building blocks. Few-time primitive: every signature under the same
+/// `(SK.seed, ADRS)` reveals `K` more secret leaves.
+///
+/// ```compile_fail
+/// use slh_dsa::fors::fors_sign;
+/// ```
+pub mod fors {
+    pub use crate::fors::*;
+}
+
+/// Hypertree (FIPS 205 §7) building blocks. `ht_sign` takes caller-chosen `(idx_tree, idx_leaf)`:
+/// signing two different messages at the same position reuses a WOTS+ key (see [`wots`]).
+///
+/// ```compile_fail
+/// use slh_dsa::ht::ht_sign;
+/// ```
+pub mod ht {
+    pub use crate::ht::*;
+}
+
 use crate::adrs::{Adrs, AdrsType};
 use crate::fors::{fors_pk_from_sig_into, fors_sign_into};
 use crate::hash::{h_msg_out_bytes, HashFns};

@@ -27,10 +27,10 @@
 pub mod params;
 pub mod adrs;
 pub mod hash;
-pub mod wots;
-pub mod xmss;
-pub mod fors;
-pub mod ht;
+mod wots;
+mod xmss;
+mod fors;
+mod ht;
 pub mod hazmat;
 pub mod keys;
 
