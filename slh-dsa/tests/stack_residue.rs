@@ -8,13 +8,13 @@
 //! - release 빌드 전용 (`debug_assertions` 가 없을 때만 실행): debug 빌드는 모든 임시값·intrinsic 인자를
 //!   stack 에 spill 하고 의존 crate (`sha2`) 내부도 그렇게 컴파일되어 의미가 없다.
 //! - 현재 stack pointer 아래를 읽는 것은 엄밀히는 정의되지 않은 동작이다 — 테스트 전용 진단이고,
-//!   x86-64 / aarch64 Linux 에서만 켠다 (직전에 `poison` 이 쓴 범위만 읽는다).
+//!   x86-64 / aarch64 의 Linux 와 macOS 에서만 켠다 (직전에 `poison` 이 쓴 범위만 읽는다).
 //! - needle 을 **byte 그대로** 찾는다. `sha2::compress256` software fallback 의 byte-swap 된 message
 //!   schedule 같은 변형된 사본은 잡지 못한다 (SHA-NI 가 있으면 레지스터에만 있음).
 //!
 //! 수정 전 (RustCrypto hasher 객체): `prf_alone` 2 hit, `prf_msg` 의 HMAC midstate inner 1 + outer 1 hit,
 //! `sign_sha2_128f` 1 hit (1697 B 아래). 수정 후: 모두 0.
-#![cfg(all(not(debug_assertions), target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#![cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "macos"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 
 use std::hint::black_box;
 
