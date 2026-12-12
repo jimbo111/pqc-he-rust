@@ -32,6 +32,10 @@ pub struct RelinKey {
     keys: Vec<(Vec<u64>, Vec<u64>)>,
     /// `T = 2^base_bits` — decomposition base.
     base_bits: u32,
+    /// Modulus `q` of the params this key was made for.
+    q: u64,
+    /// ψ of those params — the NTT table the residues are relative to.
+    psi: u64,
 }
 
 impl core::fmt::Debug for RelinKey {
@@ -53,7 +57,7 @@ impl RelinKey {
 
     /// 외부에서 받은 성분으로 생성 — [`Self::validate`] 를 통과해야 한다.
     pub fn try_from_parts(params: &BfvParams, base_bits: u32, keys: Vec<(Vec<u64>, Vec<u64>)>) -> Result<Self, Error> {
-        let rk = Self { keys, base_bits };
+        let rk = Self { keys, base_bits, q: params.q(), psi: params.psi() };
         rk.validate(params)?;
         Ok(rk)
     }
@@ -61,6 +65,9 @@ impl RelinKey {
     /// 검증 (BFV-3): `base_bits ∈ 1..=32`, 성분 수 = `⌈bits(q) / base_bits⌉` (digit 이 q 전체를 덮고 shift 가
     /// 64 bit 를 넘지 않음), 각 `(b_i, a_i)` 길이 N, residue `< q`.
     pub fn validate(&self, params: &BfvParams) -> Result<(), Error> {
+        if self.q != params.q() || self.psi != params.psi() {
+            return Err(Error::KeyMismatch("relin key was made for a different modulus or NTT root"));
+        }
         if !(1..=32).contains(&self.base_bits) {
             return Err(Error::KeyMismatch("relin base_bits must be in 1..=32"));
         }
@@ -145,7 +152,7 @@ pub fn try_keygen_relin<R: RngCore + CryptoRng>(
         }
         keys.push((b_ntt, a_ntt));
     }
-    Ok(RelinKey { keys, base_bits })
+    Ok(RelinKey { keys, base_bits, q: params.q(), psi: params.psi() })
 }
 
 /// Relinearize a 3-component ciphertext to 2-component. 입력이 3 성분이 아니거나 암호문 / 키가 검증을

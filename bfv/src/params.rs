@@ -36,6 +36,11 @@ impl BfvParams {
         self.rns.primes()[0]
     }
 
+    /// Primitive 2N-th root ψ the NTT table was built from.
+    pub fn psi(&self) -> u64 {
+        self.rns.psis()[0]
+    }
+
     /// Plaintext modulus t.
     pub fn t(&self) -> u64 {
         self.rns.t()

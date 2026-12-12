@@ -56,6 +56,9 @@ pub struct KeySwitchKey {
     special_prime: u64,
     /// 키를 만든 level 의 Q 소수들 (하위 level 은 이 prefix 여야 함).
     q_primes: Vec<u64>,
+    /// ψ_i of the key's level, one per data prime: the residues are NTT-domain values under these roots
+    /// (lower levels must be a prefix). P's root is always the least primitive root, so it needs no entry.
+    psis: Vec<u64>,
     /// `keys[i] = (b_i, a_i)`; residues 순서 `[q_0, …, q_{k−1}, P]`.
     keys: Vec<(RnsPoly, RnsPoly)>,
 }
@@ -74,7 +77,12 @@ impl KeySwitchKey {
     /// 외부에서 받은 성분으로 생성 — `params` 는 **키를 만든 level** 의 것. `keys[i] = (b_i, a_i)`, 각 다항식은
     /// `[q_0, …, q_{k−1}, P]` 순서의 `k + 1` 행 (NTT 도메인). [`Self::validate`] 와 같은 검사를 한다.
     pub fn try_from_parts(params: &RnsBfvParams, keys: Vec<(RnsPoly, RnsPoly)>) -> Result<Self, Error> {
-        let key = Self { special_prime: params.special_prime(), q_primes: params.basis.primes().to_vec(), keys };
+        let key = Self {
+            special_prime: params.special_prime(),
+            q_primes: params.basis.primes().to_vec(),
+            psis: params.psis.clone(),
+            keys,
+        };
         if key.keys.len() != params.k() {
             return Err(Error::Dimension { what: "key-switching key components", expected: params.k(), got: key.keys.len() });
         }
@@ -118,6 +126,10 @@ impl KeySwitchKey {
         }
         if self.n() != params.n {
             return Err(Error::Dimension { what: "key-switching key", expected: params.n, got: self.n() });
+        }
+        // Same primes, other ψ: the NTT-domain residues would be read under the wrong table.
+        if self.psis.get(..l) != Some(&params.psis[..]) {
+            return Err(Error::KeyMismatch("key was made for a different NTT root"));
         }
         Ok(())
     }
@@ -236,7 +248,7 @@ pub(crate) fn keyswitch_keygen<R: RngCore + CryptoRng>(
         })
         .collect();
 
-    KeySwitchKey { special_prime: p, q_primes: params.basis.primes().to_vec(), keys }
+    KeySwitchKey { special_prime: p, q_primes: params.basis.primes().to_vec(), psis: params.psis.clone(), keys }
 }
 
 /// Relin key 생성 (top-level `params`) — `s² → s`. `sk` 가 다른 level 의 것이면 panic ([`try_keygen_relin`]).

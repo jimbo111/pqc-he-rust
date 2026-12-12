@@ -28,6 +28,10 @@ pub struct SecretKey {
     pub(crate) s_coeff: Vec<u64>,
     /// NTT-domain cache for decryption fast path.
     pub(crate) s_ntt: Vec<u64>,
+    /// Modulus `q` of the params this key was made for (public).
+    q: u64,
+    /// ψ of those params — the NTT table `s_ntt` is relative to (public).
+    psi: u64,
 }
 
 impl core::fmt::Debug for SecretKey {
@@ -61,13 +65,14 @@ impl SecretKey {
     pub fn from_coeffs(params: &BfvParams, coeffs: Vec<u64>) -> Result<Self, Error> {
         // k = 1 RNS 키의 검증 (길이, ternary — mask 산술) 과 NTT 를 그대로 쓴다 (REF-13). 입력 벡터는 그쪽에서
         // `Zeroizing` 으로 감싸진다.
-        RnsSecretKey::from_coeff_residues(params.rns(), alloc::vec![coeffs]).map(Self::from_rns)
+        RnsSecretKey::from_coeff_residues(params.rns(), alloc::vec![coeffs]).map(|sk| Self::from_rns(params, sk))
     }
 
     /// k = 1 RNS 비밀키의 두 행 (계수 · NTT) 을 옮겨 담는다 — 복사 없음. 비워진 RNS 키는 여기서 drop 된다.
-    fn from_rns(sk: RnsSecretKey) -> Self {
+    /// `params` = the params `sk` was made for.
+    fn from_rns(params: &BfvParams, sk: RnsSecretKey) -> Self {
         let (s_coeff, s_ntt) = sk.into_single_rows();
-        SecretKey { s_coeff, s_ntt }
+        SecretKey { s_coeff, s_ntt, q: params.q(), psi: params.psi() }
     }
 
     /// coefficient 도메인 계수의 사본 (mod q 의 ternary 표현) — drop 시 zeroize. 직렬화 / 외부 oracle 용.
@@ -75,12 +80,16 @@ impl SecretKey {
         Zeroizing::new(self.s_coeff.clone())
     }
 
-    /// 이 params 로 만든 키인지 — **길이만** 본다 (값은 secret 이라 분기하지 않는다).
+    /// 이 params 로 만든 키인지 — 공개값 (길이 · q · ψ) 만 본다 (값은 secret 이라 분기하지 않는다).
+    /// A key made for another `q` or another ψ of the same `N` would decrypt to garbage without an error.
     pub(crate) fn check_shape(&self, params: &BfvParams) -> Result<(), Error> {
         for len in [self.s_coeff.len(), self.s_ntt.len()] {
             if len != params.n() {
                 return Err(Error::Dimension { what: "secret key", expected: params.n(), got: len });
             }
+        }
+        if self.q != params.q() || self.psi != params.psi() {
+            return Err(Error::KeyMismatch("secret key was made for a different modulus or NTT root"));
         }
         Ok(())
     }
@@ -92,7 +101,7 @@ pub fn keygen<R: RngCore + CryptoRng>(rng: &mut R, params: &BfvParams) -> (Secre
     // 키의 행은 single-prime 타입으로 옮긴다 (복사 없음; `SecretKey` 도 `ZeroizeOnDrop`).
     let (sk, pk) = crate::rns_bfv::keygen(rng, params.rns());
     let pk = PublicKey { b_ntt: only_row(pk.b_ntt.residues), a_ntt: only_row(pk.a_ntt.residues) };
-    (SecretKey::from_rns(sk), pk)
+    (SecretKey::from_rns(params, sk), pk)
 }
 
 #[cfg(test)]
