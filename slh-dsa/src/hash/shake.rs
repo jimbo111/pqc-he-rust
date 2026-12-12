@@ -628,4 +628,66 @@ mod tests {
             }
         }
     }
+
+    /// The 4-way scheduler (`shake_chains_x4`) and the 4-way fixed-length path (`shake_fixed_x4`) called
+    /// directly, so they are exercised on every target — through `HashFns` they only run where `BATCH`
+    /// is set (x86-64), and elsewhere the trait-level differential test compares scalar with scalar.
+    /// Reference: `chain_by_f` over `f_into` and plain `shake256_into`.
+    #[test]
+    fn x4_paths_match_scalar_on_every_target() {
+        fn bytes(lcg: &mut cross_test_harness::Lcg64, len: usize) -> Vec<u8> {
+            (0..len).map(|_| (lcg.next_u64() >> 33) as u8).collect()
+        }
+        fn check<const N: usize>(seed: u64) {
+            let mut lcg = cross_test_harness::Lcg64::new(seed);
+            let ctx: [u8; N] = bytes(&mut lcg, N).try_into().unwrap();
+            let sk = bytes(&mut lcg, N);
+            for count in (0..=12).chain([34, 35, 51, 66, 67]) {
+                let adrs: Vec<Adrs> = (0..count)
+                    .map(|_| {
+                        let mut a = Adrs::new();
+                        a.0.copy_from_slice(&bytes(&mut lcg, 32));
+                        a
+                    })
+                    .collect();
+                let x0 = bytes(&mut lcg, count * N);
+                // (start, steps): pkgen shape, in-range mixed lengths (with zeros), and the full u8 range.
+                let pkgen = (vec![0u8; count], vec![15u8; count]);
+                let start: Vec<u8> = bytes(&mut lcg, count).iter().map(|b| b % 16).collect();
+                let steps: Vec<u8> = start.iter().zip(bytes(&mut lcg, count)).map(|(s, r)| r % (16 - s)).collect();
+                let mut shapes = vec![pkgen, (start, steps)];
+                if count % 4 == 3 {
+                    shapes.push((bytes(&mut lcg, count), bytes(&mut lcg, count)));
+                }
+                for (start, steps) in &shapes {
+                    let mut got = x0.clone();
+                    shake_chains_x4::<N>(&ctx, &adrs, &mut got, start, steps);
+                    let mut want = x0.clone();
+                    for (i, slot) in want.chunks_exact_mut(N).enumerate() {
+                        crate::hash::chain_by_f::<ShakeHash<N>>(&ctx, &adrs[i], slot, start[i] as u32, steps[i] as u32);
+                    }
+                    assert_eq!(got, want, "chains: n={N} count={count}");
+                }
+
+                let mut got = vec![0u8; count * N];
+                shake_fixed_x4::<N>(&ctx, &adrs, Some(&sk), &mut got);
+                let mut want = vec![0u8; count * N];
+                for (a, slot) in adrs.iter().zip(want.chunks_exact_mut(N)) {
+                    shake256_into(&[&ctx, a.as_bytes(), &sk], slot);
+                }
+                assert_eq!(got, want, "prf: n={N} count={count}");
+
+                let mut got = x0.clone();
+                shake_fixed_x4::<N>(&ctx, &adrs, None, &mut got);
+                let mut want = vec![0u8; count * N];
+                for ((a, m), slot) in adrs.iter().zip(x0.chunks_exact(N)).zip(want.chunks_exact_mut(N)) {
+                    shake256_into(&[&ctx, a.as_bytes(), m], slot);
+                }
+                assert_eq!(got, want, "f: n={N} count={count}");
+            }
+        }
+        check::<16>(0x5148_0001);
+        check::<24>(0x5148_0002);
+        check::<32>(0x5148_0003);
+    }
 }
