@@ -100,10 +100,11 @@ pub const fn is_prime_u64(n: u64) -> bool {
 /// `2^bits` 미만의 NTT 소수 (`≡ 1 mod 2N`) 를 **큰 것부터** 차례로 내는 iterator (끝나면 `None`).
 ///
 /// BFV 의 special prime · HPS 보조 basis · 테스트가 각자 같은 내림차순 탐색 loop 를 갖고 있었다 (REF-15).
-/// `n` 은 2 의 거듭제곱, `1 ≤ bits ≤ 63`. 공개값 전용 (variable-time).
+/// `n` 은 2 의 거듭제곱, `1 ≤ bits ≤ 62` (every yielded prime fits [`crate::mod_arith::Modulus`], `q < 2^62`).
+/// 공개값 전용 (variable-time).
 pub fn ntt_primes_below(bits: u32, n: usize) -> impl Iterator<Item = u64> {
     assert!(n.is_power_of_two(), "N = {n} must be a power of 2");
-    assert!((1..=63).contains(&bits), "bits = {bits} must be in 1..=63");
+    assert!((1..=62).contains(&bits), "bits = {bits} must be in 1..=62");
     let two_n = 2 * n as u64;
     // 2^bits 미만에서 가장 큰 `k·2N + 1`.
     let first = ((1u64 << bits) - 1).checked_sub(1).map(|x| x / two_n * two_n + 1);
@@ -163,6 +164,21 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every yielded prime must be usable as a `Modulus` (`< 2^62`). `bits = 63` used to be accepted
+    /// and yielded primes that every consumer rejects with a panic.
+    #[test]
+    #[should_panic(expected = "bits = 63 must be in 1..=62")]
+    fn ntt_primes_below_rejects_bits_above_the_modulus_limit() {
+        let _ = ntt_primes_below(63, 2).next();
+    }
+
+    #[test]
+    fn ntt_primes_below_62_fits_modulus() {
+        let p = ntt_primes_below(62, 2).next().unwrap();
+        assert!(p < crate::mod_arith::Modulus::MAX_Q);
+        let _ = crate::mod_arith::Modulus::new(p);
+    }
 
     #[test]
     fn ntt_primes_below_is_descending_and_complete() {
