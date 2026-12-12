@@ -104,12 +104,14 @@ impl BatchEncoder {
         Ok(Self { n, t, tables, matrix_index: matrix_index_map(n) })
     }
 
-    /// 길이 N 이고 모든 값이 `< t` 인지 (공개 데이터 전용 — 분기함).
+    /// 길이 N 이고 모든 값이 `< t` 인지. The values are plaintext (slots to encode / a decrypted
+    /// polynomial), so the scan does not stop at the first bad position — same rule as the plaintext
+    /// check in `rns_bfv::encrypt`: one pass over everything, one branch on the result.
     fn check(&self, what: &'static str, values: &[u64]) -> Result<(), Error> {
         if values.len() != self.n {
             return Err(Error::Dimension { what, expected: self.n, got: values.len() });
         }
-        if values.iter().any(|&v| v >= self.t) {
+        if values.iter().fold(false, |bad, &v| bad | (v >= self.t)) {
             return Err(Error::PlaintextRange);
         }
         Ok(())
@@ -193,6 +195,26 @@ mod tests {
     use crate::relin::{try_keygen_relin, try_relinearize};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
+
+    /// The range check reports an out-of-range value wherever it sits (first, middle, last, several) —
+    /// it scans the whole input instead of stopping at the first hit.
+    #[test]
+    fn range_check_rejects_a_bad_value_at_any_position() {
+        let (n, t) = (8usize, 17u64);
+        let enc = BatchEncoder::try_new(n, t, lattice_math::primes::find_primitive_2n_root(n, t)).unwrap();
+        let good: Vec<u64> = (0..n as u64).collect();
+        assert!(enc.try_encode(&good).is_ok());
+        for bad_positions in [&[0usize][..], &[3], &[n - 1], &[0, n - 1], &[1, 2, 5]] {
+            let mut v = good.clone();
+            for &i in bad_positions {
+                v[i] = t + i as u64;
+            }
+            assert_eq!(enc.try_encode(&v), Err(Error::PlaintextRange), "{bad_positions:?}");
+            assert_eq!(enc.try_encode_matrix(&v), Err(Error::PlaintextRange), "{bad_positions:?}");
+            assert_eq!(enc.try_decode(&v), Err(Error::PlaintextRange), "{bad_positions:?}");
+            assert_eq!(enc.try_decode_matrix(&v), Err(Error::PlaintextRange), "{bad_positions:?}");
+        }
+    }
 
     /// BFV-2 회귀: 잘못된 (n, t, ψ) 는 underflow / 하위 assert 대신 `Err`.
     // deprecated panic wrapper 의 동작 (같은 검증 + panic) 을 고정하는 테스트 — 결정 A3.
