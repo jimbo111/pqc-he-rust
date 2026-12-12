@@ -1,5 +1,5 @@
 [package]
-name = "crypto-module-extra-fuzz"
+name = "pqc-he-rust-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
