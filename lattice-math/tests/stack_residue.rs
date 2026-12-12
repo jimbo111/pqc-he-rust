@@ -25,10 +25,10 @@
 //!
 //! - release 전용: debug 빌드는 모든 임시값을 stack 에 spill 해 의미가 없다.
 //! - 현재 stack pointer 아래를 읽는 것은 엄밀히는 정의되지 않은 동작 — 테스트 전용 진단이고 x86-64 / aarch64
-//!   Linux 에서만 켠다 (직전에 `poison` 이 쓴 범위만 읽는다).
+//!   의 Linux 와 macOS 에서만 켠다 (직전에 `poison` 이 쓴 범위만 읽는다).
 //! - RNG 는 byte 를 하나씩 `dest` 에 직접 쓰는 LCG — RNG 자신이 출력 block 의 사본을 stack 에 남기지 않는다
 //!   (ChaCha 는 keystream block 을 자기 frame 에 둔다 → 거짓 양성).
-#![cfg(all(not(debug_assertions), target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#![cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "macos"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 
 use std::hint::black_box;
 
