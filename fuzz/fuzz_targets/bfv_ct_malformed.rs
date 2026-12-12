@@ -285,6 +285,17 @@ fn pk_reference_ok(b: &[Vec<u64>], a: &[Vec<u64>], data: &[u64], special: u64) -
     (b.len() == k || b.len() == k + 1) && a.len() == b.len() && rows_ok(b) && rows_ok(a)
 }
 
+/// Reference check for a ciphertext, written independently of the library's `validate` (which is otherwise
+/// the oracle for every property below — a dropped range check there would go unnoticed, because
+/// out-of-range residues come back reduced from the arithmetic): 2 or 3 components, each with one row per
+/// modulus, every row of length N, every value below its row's modulus.
+fn ct_reference_ok(polys: &[Vec<Vec<u64>>], moduli: &[u64]) -> bool {
+    (2..=3).contains(&polys.len())
+        && polys.iter().all(|c| {
+            c.len() == moduli.len() && c.iter().zip(moduli).all(|(row, &q)| row.len() == N && row.iter().all(|&x| x < q))
+        })
+}
+
 fn to_polys(ct: &RnsCiphertext) -> Vec<Vec<Vec<u64>>> {
     ct.components.iter().map(|c| c.residues.clone()).collect()
 }
@@ -313,9 +324,11 @@ fn rns_case(b: &mut Bytes, f: &Rns) {
         let mut polys = to_polys(base);
         let steps = b.u8() as usize % 5;
         mutate_polys(b, &mut polys, moduli, steps);
+        let reference_ok = ct_reference_ok(&polys, moduli);
         let bad = from_polys(polys);
         let _ = (bad.dim(), bad.n(), bad.k()); // 접근자도 panic 하지 않는다
         let valid = bad.validate(p).is_ok();
+        assert_eq!(valid, reference_ok, "RnsCiphertext::validate vs reference check");
         let dim = bad.dim();
 
         // --- decrypt / budget
@@ -595,6 +608,9 @@ fn single_case(b: &mut Bytes, f: &Single) {
         let bad = Ciphertext { components_ntt: polys.into_iter().map(|p| p.concat()).collect() };
         let _ = (bad.dim(), bad.n());
         let valid = bad.validate(p).is_ok();
+        // single-prime: each (concatenated) component is the one row mod Q1.
+        let rows: Vec<Vec<Vec<u64>>> = bad.components_ntt.iter().map(|c| vec![c.clone()]).collect();
+        assert_eq!(valid, ct_reference_ok(&rows, &[Q1]), "Ciphertext::validate vs reference check");
         let dim = bad.dim();
         assert_eq!(try_decrypt(p, &f.sk, &bad).is_ok(), valid);
         assert_eq!(try_invariant_noise_budget(p, &f.sk, &bad).is_ok(), valid);
