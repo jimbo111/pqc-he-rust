@@ -52,7 +52,7 @@ $(brew --prefix liboqs)/lib/liboqs.dylib
 ### 2.3 build.rs 패턴
 
 ```rust
-// crypto-module-extra/slh-dsa/build.rs
+// slh-dsa/build.rs
 fn main() {
     if std::env::var("CARGO_FEATURE_LIBOQS_INTEROP").is_ok() {
         // system liboqs 강제 (vendored 우회)

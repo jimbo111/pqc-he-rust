@@ -121,7 +121,7 @@
 | `bfv` | ❌ 외부 | lattice-math, zeroize, subtle, rand_core | SEAL 4.3.2 (shim) |
 | `cross-test-harness` | ❌ 외부 | (test utility — workspace member) | — |
 
-⚠️ **root `crypto-module` 의 `Cargo.toml` 은 본 워크스페이스를 의존하지 않음**. workspace member 등재만으로는 KCMVP 빌드 산출물에 영향 없음 (cargo 가 lib crate 의 dep tree 만 따라감).
+⚠️ **KCMVP 모듈 (crypto-module-kcmvp) 의 `Cargo.toml` 은 본 워크스페이스를 의존하지 않음** (별도 저장소, path dependency 없음).
 
 ---
 

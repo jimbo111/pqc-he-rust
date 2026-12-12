@@ -9,7 +9,7 @@
 
 **Tech Stack:** Rust 2021, std (no_std 미지원 — 결정 B10; `alloc` 만 쓰도록 작성돼 있어 나중에 전환 가능), `zeroize`, `subtle` (CT-eq), `rand_chacha` v0.3 (deterministic test RNG), `rayon` (optional parallel batch NTT). 외부 cross-test (feature-gated): `cc` crate + Microsoft SEAL 4.3.2 (from-source with `SEAL_BUILD_SEAL_C=ON`).
 
-**KCMVP boundary 상태:** 본 crate 는 boundary **외부** (HE 는 검증대상 아님). `/crypto-module` root 가 의존하지 않음.
+**KCMVP boundary 상태:** 본 crate 는 boundary **외부** (HE 는 검증대상 아님). KCMVP 모듈 (crypto-module-kcmvp) 이 의존하지 않음.
 
 ---
 
@@ -168,7 +168,7 @@ NTT_ψ(a) · NTT_ψ(b) element-wise mod q, then INTT = same expected
 
 | 카테고리 | 선택 | 정당성 |
 |---|---|---|
-| Big-integer (RNS prime trial / verify) | `crypto-bigint` 0.7 | 본체 crypto-module 과 동일 |
+| Big-integer (RNS prime trial / verify) | `crypto-bigint` 0.7 | crypto-module-kcmvp 와 동일 |
 | Deterministic RNG (테스트) | `rand_chacha` 0.3 | reproducible cross-test |
 | OS entropy | `getrandom` 0.2 | production keygen 시 |
 | Zeroize | `zeroize` 1.8 | CSP |
@@ -183,7 +183,7 @@ NTT_ψ(a) · NTT_ψ(b) element-wise mod q, then INTT = same expected
 ## 3. File Structure
 
 ```
-crypto-module-extra/
+pqc-he-rust/
 ├── Cargo.toml                           # workspace
 ├── lattice-math/                        # crate
 │   ├── Cargo.toml
