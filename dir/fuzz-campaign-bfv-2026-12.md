@@ -10,7 +10,7 @@
 | | |
 |---|---|
 | target | 3 개 (`bfv_ct_malformed` 확장, `bfv_enc_differential` 신규, `bfv_params_try_new` 그대로) |
-| 실행 | target 당 1500 s (25 분) × worker 1 개, ASan — 합계 **7,002,764 runs** (`bfv_ct_malformed` 5.70 M, `bfv_enc_differential` 670 k, `bfv_params_try_new` 637 k). `bfv_params_try_new` 의 첫 시도는 컨테이너 재시작으로 ≈ 10 분 (246.6 k runs, 0 crash) 에서 끊겨 처음부터 다시 25 분 돌렸다 (§4) |
+| 실행 | target 당 1500 s (25 분) × worker 1 개, ASan — 합계 **7,002,764 runs** (`bfv_ct_malformed` 5.70 M, `bfv_enc_differential` 670 k, `bfv_params_try_new` 637 k). `bfv_params_try_new` 의 첫 시도는 실행 환경 재시작으로 ≈ 10 분 (246.6 k runs, 0 crash) 에서 끊겨 처음부터 다시 25 분 돌렸다 (§4) |
 | 결과 | **라이브러리 crash / panic / 성질 위반 0 건**, ASan · LeakSanitizer 보고 0 건, timeout (30 s) · OOM 0 건 — `fuzz/artifacts/bfv_*` 3 개 모두 비어 있음 |
 | 하니스가 작성 중에 잡은 것 | 하니스 자신의 오류 2 건 (§5.2) — 라이브러리 결함 아님 |
 | `fuzz/regressions/bfv/` | 만들지 않음 (commit 할 재현 입력이 없다) |
@@ -22,7 +22,7 @@
   `cargo +nightly fuzz build -O` 경고 0.
 - 머신: 4 core (Linux). SLH-DSA campaign 이 동시에 2 core 를 쓰므로 **동시에 최대 2 target**, target 당 worker 1 개
   (`-jobs` / `-fork` 없음). 실제 배치: `bfv_ct_malformed` ‖ `bfv_enc_differential` 동시 (2026-12-01 18:35:42–19:00:44Z,
-  시작 시점에 SLH-DSA campaign 의 fuzz 프로세스가 돌고 있었다), 이어서 `bfv_params_try_new` — 첫 시도 (19:00:44Z~) 가 컨테이너 재시작으로
+  시작 시점에 SLH-DSA campaign 의 fuzz 프로세스가 돌고 있었다), 이어서 `bfv_params_try_new` — 첫 시도 (19:00:44Z~) 가 실행 환경 재시작으로
   죽어 2026-12-02 06:33:09–06:58:12Z 에 **혼자** 다시 돌렸다 (다른 fuzz 프로세스 없음). 그래서 이 target 의 exec/s 는
   다른 둘과 부하 조건이 다르다.
 - 공통 옵션: `-max_total_time=1500` (25 분), `-timeout=30` (입력 1 개가 30 s 를 넘으면 hang 으로 보고),
@@ -181,9 +181,9 @@ exec/s 는 libFuzzer 의 최종 통계 (`stat::average_exec_per_sec`), wall 은 
 ### 5.3 한계 (이 campaign 이 **말해 주지 않는** 것)
 
 - **하니스 민감도를 mutation 으로 확인하지 못했다.** "P 행 범위 검사를 일부러 끄면 `bfv_ct_malformed` 가 잡는가" 를
-  라이브러리를 임시로 고쳐 확인하려 했으나, 이 lane 은 라이브러리 crate 수정이 금지라 (임시 수정도 차단됨) 하지 않았다.
+  라이브러리를 임시로 고쳐 확인하려 했으나, 이 campaign 은 라이브러리 crate 를 고치지 않는 범위라 하지 않았다.
   대신 seed 가 그 경로를 직접 밟는 것 (`pk_prow_eq_p_*`, `pk_prow_max_*` 가 `Err`, `pk_prow_p_minus_1_*` 가 `Ok`) 과
-  참조 검사가 라이브러리와 독립이라는 것만 확인했다. fix lane 이 여유가 있으면 `check_public_key_rows` 의 P 행 modulus 를
+  참조 검사가 라이브러리와 독립이라는 것만 확인했다. 후속 작업으로 `check_public_key_rows` 의 P 행 modulus 를
   `u64::MAX` 로 바꾼 채 이 target 을 60 s 돌려 crash 가 나는지 볼 것 (나와야 한다).
 - `N ≤ 64`. 큰 N (4096+) 의 key level 암호화는 unit test · SEAL cross-check 가 맡는다 — fuzz 는 작은 N 의 경계 조건용.
 - 성질 3 은 **하한** 이다. key level budget 이 식보다 지나치게 *좋게* 나오는 결함 (예: 잡음 항 누락) 은 budget 으로는
@@ -214,7 +214,7 @@ done
 crash 가 나면 `fuzz/artifacts/<target>/crash-*` 에 입력이 남는다 — `cargo +nightly fuzz tmin -O <target> <file>` 로 줄여
 `fuzz/regressions/bfv/<이름>` 에 commit 하고 (입력, stack, 원인 가설) 을 이 문서 §5.1 에 추가할 것.
 
-## 7. 남은 일 (이 lane 밖)
+## 7. 남은 일 (이 campaign 범위 밖)
 
 - `fuzz/README.md`: target 표에 `bfv_enc_differential` 추가, `bfv_ct_malformed` 의 성질 5 · 첫 byte pool bit · 경우 2 공개키
   인코딩 갱신, 이 문서 링크. (README 는 SLH campaign 결과와 함께 나중에 합친다.)
@@ -257,7 +257,7 @@ git checkout -- ../bfv && git diff --exit-code -- ../bfv
 - `fuzz_targets/bfv_ct_malformed.rs` 상단 주석의 "bit 2–3" → `(first ≫ 2) % 3` (bit 2–7) 로 고침 (§3.1 의 지적).
 - `fuzz/README.md` 통합 — §7 의 첫 항목: 8 target 표 (`bfv_enc_differential` 포함), 두 campaign 문서 링크, 권장 명령
   (`bfv_params_try_new` 장시간 run 의 RSS 주의 포함), 경우 2 공개키 인코딩 · pool bit 갱신. §7 의 `CONTRIBUTING.md` 항목은
-  이 lane 밖이라 그대로 남아 있다.
+  이 campaign 범위 밖이라 그대로 남아 있다.
 
 ## 9. 장시간 campaign (2026-12-02 — 알려진 gap #2 의 "수 시간" 항목)
 
@@ -269,7 +269,7 @@ BFV 세 target 은 아래, SLH 다섯 target 은 [`fuzz-campaign-2026-12.md`](./
 - driver: [`fuzz/longrun.sh`](../fuzz/longrun.sh) `A` 다음 `B` — 4-core 머신에서 phase 마다 target 4 개 동시
   (phase A 17:30–19:23 UTC, phase B 19:23–21:16 UTC). `cargo +nightly fuzz build -O` (ASan) binary 를 직접 실행.
 - chunk 형: `-max_total_time=1690` × 4 를 **같은 corpus** 위에서 이어 감 (`-timeout=30 -rss_limit_mb=2048`). 끝난
-  chunk 는 `.done` 을 남겨 재실행 시 건너뛴다 — 첫 시도는 16:32 컨테이너 재시작으로 4 분 만에 모두 죽었고 (0 crash,
+  chunk 는 `.done` 을 남겨 재실행 시 건너뛴다 — 첫 시도는 16:32 실행 환경 재시작으로 4 분 만에 모두 죽었고 (0 crash,
   산출물 없음), 그 뒤 phase 하나를 추적되는 job 하나에 넣어 끝까지 돌렸다.
 - `bfv_params_try_new` 는 RSS 관찰을 위해 **끊지 않는 process 하나** (6,780 s, `-rss_limit_mb=4096`), 1 분마다 RSS 기록.
 - corpus 는 25 분 campaign 이 남긴 것에서 출발 (`fuzz/corpus/`, gitignore).

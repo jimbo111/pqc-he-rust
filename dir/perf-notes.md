@@ -130,6 +130,6 @@ dudect (`ct_smoke`, 새 코드, 기본 target): SHAKE-128f sign max|t| = 1.16 (�
 - 기본 target 의 1.37× 는 SSE2 (128-bit, 회전 = shift 2 + or) 의 한계다. 빌드 플래그 없이 AVX2 급 (1.7–1.8×) 을 내려면
   runtime CPU 감지 + `#[target_feature(enable = "avx2")]` 함수가 필요하고, 그 호출은 `unsafe` 다 (Rust 1.86 의 safe
   `target_feature` 함수도 feature 가 없는 문맥에서 부르려면 `unsafe` 블록이 필요) — `#![forbid(unsafe_code)]` 와 MSRV 1.85 를
-  바꾸는 **사용자 결정** 사항. 손으로 쓴 AVX2 4-way (XKCP `KeccakP-1600-times4` 류) 가 자동 벡터화 (160 ns / state)
+  바꾸는 **설계 결정** 사항. 손으로 쓴 AVX2 4-way (XKCP `KeccakP-1600-times4` 류) 가 자동 벡터화 (160 ns / state)
   보다 얼마나 빠른지는 **측정하지 않았다** — 결정 전에 잴 것.
 - tree node `H` 를 level 단위로 묶기, XMSS leaf 8 개의 `T_len` 묶기 — permutation 수의 1–4 % 라 하지 않았다.

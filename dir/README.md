@@ -7,7 +7,7 @@
 이전 (2026-12-02 Task 13): 알려진 gap #2–#5 닫힘 — 25 분 fuzz 0 crash, CDT Gaussian 선택 가능, panic API deprecated (`try_*` 우선), 4-way Keccak, fresh budget = SEAL.
 이전 (2026-12-01 Task 12): 보안 감사 · 리팩터 · 성능 — 보안 finding 전부 patch ([`AUDIT-2026-12.md`](./AUDIT-2026-12.md)), BFV 1.2–1.6× · SLH-DSA 1.16–1.36× (bit-exact), 테스트 367.
 이전 (2026-11-10 Task 10): Track 2 **SEAL 4.3.2 live cross-check ✅** — 두 Track 모두 외부 oracle 확보. 결정 전부 확정. Track 1 Phase 12 ✅. dudect 로 찾은 lattice-math timing 누출 (LLVM 이 mask 를 분기로 되돌림) 수정.
-이전 (2026-11-09 Task 9): 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**, 외부 코드 빌드 권한 대기). 아래 표는 **코드 기준**.
+이전 (2026-11-09 Task 9): 🚧 구현 진행. Track 1 ✅ (12 변종 ACVP — keyGen/sigGen deterministic·hedged·ctx/sigVer; fast 6 liboqs; 타입 API + hedged 기본 + verify-before-release) · Track 2 🟡 (RNS BFV **HPS HomMul + special-prime relin + batching**, SEAL n=4096 동작 — **SEAL cross-check 만 남음**). 아래 표는 **코드 기준**.
 
 ---
 
@@ -66,9 +66,9 @@
 
 ---
 
-## Cross-test 완료 기준 (사용자 명시 — 2026-05-10)
+## Cross-test 완료 기준 (2026-05-10)
 
-> "Once module is functioning make sure to cross test with other verified libraries extensively."
+> 모듈이 동작하면 검증된 다른 구현과 폭넓게 cross-test 한다.
 
 자체 round-trip 만 GREEN 인 상태는 **functional 아님**. 각 Phase 의 완료 정의:
 

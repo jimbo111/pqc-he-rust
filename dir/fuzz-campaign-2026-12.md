@@ -13,7 +13,7 @@
 | 빌드 | `cargo +nightly fuzz run -O` — release + debug-assertions, **ASan** (cargo-fuzz 기본 sanitizer), SanitizerCoverage (inline 8-bit counter, PC table) |
 | libFuzzer 옵션 | `-max_total_time=1500 -max_len=<target 별> -print_final_stats=1`, 나머지는 기본 (entropic schedule, `-timeout=1200`, `-rss_limit_mb=2048`, `-report_slow_units=10`, leak 검출 on). `slh_verify_arbitrary` 2 차 run 만 `-max_total_time=600 -len_control=0` |
 | corpus | 시작 전 `seeds/<target>/*` 를 `corpus/<target>/` 로 복사 (`cp -n`). 1 차 run 은 seed 만, 2 차 run 은 1 차 run 이 남긴 corpus 위에서 |
-| 머신 | Intel Xeon @ 2.10 GHz, 4 vCPU, 15 GiB RAM, Linux 6.18 — 다른 작업 lane 과 공유 |
+| 머신 | Intel Xeon @ 2.10 GHz, 4 vCPU, 15 GiB RAM, Linux 6.18 — 다른 작업과 공유 |
 | 동시성 | target 2 개씩 동시 (각 1 process, `-jobs` / `-fork` 없음). 일정 (UTC, 2026-12-01): 17:11–17:36 `slh_sign_verify` r1 ∥ `slh_verify_arbitrary` r1 → 17:36–18:01 `slh_hash_batch_diff` ∥ `slh_wots_fors_diff` → 18:01–18:26 `slh_keys_malformed` ∥ `slh_sign_verify` r2 → 18:26–18:36 `slh_verify_arbitrary` r2 (단독) |
 
 exec/s 는 공유 머신 · 2 동시 실행 기준이다 — 절대값보다 target 간 비율로 볼 것.
@@ -202,7 +202,7 @@ target 안에 FIPS 205 Alg 4–8, 14–17 을 `prf / f / h / t_l` 만으로 다�
 - coverage 는 hash 내부가 거의 직선 코드라 빨리 포화한다 — cov 가 멈췄다고 값 공간을 다 본 것은 아니다. 차등 target 두 개가
   이를 보완하지만 그 효과는 실행 수 (`slh_hash_batch_diff` 92.8 만, `slh_wots_fors_diff` 9.6 만) 에 비례한다.
 - 각 run 25 분 (r2 10 분), 단일 머신 · 단일 process — `-jobs` / `-fork` 병렬, 수 시간 단위 run, 다른 sanitizer (MSan,
-  UBSan) 는 하지 않았다. exec/s 는 다른 lane 과 공유한 4-core 머신 수치다.
+  UBSan) 는 하지 않았다. exec/s 는 다른 작업과 공유한 4-core 머신 수치다.
 - 이전 형식 corpus (2026-11, set byte 없음) 는 쓰지 않았다 — 입력 인코딩이 바뀌어 의미가 없다.
 
 ## 6. 재현
