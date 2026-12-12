@@ -40,6 +40,7 @@ use zeroize::Zeroizing;
 pub use lattice_math::sampler::{CdtError, CdtSampler};
 
 use crate::error::ParamError;
+use crate::secret::SecretDist;
 
 extern crate alloc;
 
@@ -155,12 +156,31 @@ impl ErrorDist {
     /// fresh 암호문 잡음 `v = e·u + e1 + e2·s` 의 계수 크기 상한 `B` — [`crate::error::fresh_noise_bound`] 의
     /// 일반형 (그 함수 doc 에 유도):
     /// `min(max_abs·(2N + 1), 8·(⌊√(var·(4N + 3)/3)⌋ + 1))`, `var` = [`Self::variance_bound`].
+    ///
+    /// This is the bound for a uniform ternary secret (`Var(s) = 2/3`); it also covers
+    /// `SparseTernary(h)` with `h ≤ 2N/3`. For any secret distribution use [`Self::fresh_noise_bound_for`].
     #[must_use]
     pub fn fresh_noise_bound(&self, n: usize) -> u64 {
+        self.fresh_noise_bound_for(n, SecretDist::UniformTernary)
+    }
+
+    /// [`Self::fresh_noise_bound`] for the secret distribution `secret`.
+    ///
+    /// Per coefficient `v` is a sum of independent terms with total variance
+    /// `var·(N·Var(u) + 1 + N·Var(s))`, `Var(u) = 2/3`. A weight-`h` secret has exactly `h` non-zero
+    /// (±1) coefficients, so `N·Var(s) = h` — larger than the uniform value `2N/3` when `h > 2N/3`.
+    /// The bound uses `max(h, 2N/3)`: lighter secrets keep the uniform bound (an upper bound for them).
+    #[must_use]
+    pub fn fresh_noise_bound_for(&self, n: usize, secret: SecretDist) -> u64 {
         let n = n as u128;
         let (num, den) = self.variance_bound();
         let worst = u128::from(self.max_abs()).saturating_mul(2 * n + 1);
-        let var_sum = u128::from(num).saturating_mul(4 * n + 3) / (3 * u128::from(den).max(1));
+        // 3·(N·Var(u) + 1 + N·Var(s)) = 2N + 3 + 3·N·Var(s); uniform secret: 4N + 3.
+        let secret_terms3 = match secret {
+            SecretDist::UniformTernary => 2 * n,
+            SecretDist::SparseTernary(h) => (3 * h as u128).max(2 * n),
+        };
+        let var_sum = u128::from(num).saturating_mul(2 * n + 3 + secret_terms3) / (3 * u128::from(den).max(1));
         let tail = 8 * (var_sum.isqrt() + 1);
         u64::try_from(worst.min(tail)).unwrap_or(u64::MAX)
     }
@@ -252,6 +272,29 @@ mod tests {
         assert!(g.fresh_noise_bound(4096) <= ErrorDist::cbd(21).fresh_noise_bound(4096));
         // 검증 전의 터무니없는 η 도 overflow 없이.
         let _ = ErrorDist::cbd(usize::MAX).fresh_noise_bound(usize::MAX);
+    }
+
+    /// A weight-`h` secret with `h > 2N/3` has a larger `e2·s` variance than a uniform ternary one; the
+    /// secret-aware bound stays above 8σ there and equals the uniform bound otherwise.
+    #[test]
+    fn fresh_noise_bound_covers_dense_sparse_secrets() {
+        use crate::SecretDist::{SparseTernary, UniformTernary};
+        let d = ErrorDist::cbd(21);
+        for n in [1024usize, 4096, 32768] {
+            let uniform = d.fresh_noise_bound(n);
+            assert_eq!(d.fresh_noise_bound_for(n, UniformTernary), uniform);
+            assert_eq!(d.fresh_noise_bound_for(n, SparseTernary(64)), uniform);
+            assert_eq!(d.fresh_noise_bound_for(n, SparseTernary(2 * n / 3)), uniform);
+            // h = N: 6·Var(v) = η·(2N + 3N + 3).
+            let var6 = 21 * (5 * n as u64 + 3);
+            let dense = d.fresh_noise_bound_for(n, SparseTernary(n));
+            assert_eq!(dense, 8 * ((var6 / 6).isqrt() + 1));
+            assert!(6 * dense * dense > 64 * var6, "n = {n}: bound below 8 sigma");
+            assert!(6 * uniform * uniform < 64 * var6, "n = {n}: the uniform bound is below 8 sigma for h = N");
+        }
+        // Worst case still caps the bound; absurd weights do not overflow.
+        assert_eq!(ErrorDist::cbd(1).fresh_noise_bound_for(4, SparseTernary(4)), 9);
+        let _ = ErrorDist::cbd(usize::MAX).fresh_noise_bound_for(usize::MAX, SparseTernary(usize::MAX));
     }
 
     /// CBD 경로는 `sample_cbd_signed` 와 bit 단위로 같다 (기존 고정 seed 출력 유지), Gaussian 은 CDT 그대로.

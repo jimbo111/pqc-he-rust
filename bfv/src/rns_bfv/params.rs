@@ -311,10 +311,11 @@ impl RnsBfvParams {
         &self.hps
     }
 
-    /// secret 분포만 바꾼 사본 — **다시 검증한다** (`SparseTernary(h)` 의 h 범위 등). table 은 공유.
+    /// secret 분포만 바꾼 사본 — **다시 검증한다** (`SparseTernary(h)` 의 h 범위, and the fresh-decryption
+    /// condition with the new distribution's noise bound — it grows for `h > 2N/3`). table 은 공유.
     /// 필드를 직접 고치던 `params.secret_dist = …` 의 대체.
     pub fn with_secret_dist(mut self, secret_dist: SecretDist) -> Result<Self, ParamError> {
-        crate::error::validate_secret_dist(self.n, secret_dist)?;
+        crate::error::validate(self.n, self.basis.primes(), Some(&self.psis), self.t, secret_dist, &self.error_dist)?;
         self.secret_dist = secret_dist;
         Ok(self)
     }

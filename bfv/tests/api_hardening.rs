@@ -334,3 +334,32 @@ fn deprecated_constructors_and_galois_wrappers_agree_with_try() {
     assert_eq!(gk_old.elements(), gk_new.elements());
     assert_eq!(Ok(rotate_columns(&top, &ct, &gk_old)), try_rotate_columns(&top, &ct, &gk_new));
 }
+
+/// The fresh-decryption check `2·(t·B + (t − 1)²) < Q` must use a noise bound that covers the secret
+/// distribution in use. The `e2·s` term has variance `h·Var(e)` for a weight-`h` secret; for
+/// `h > 2N/3` that exceeds the uniform-ternary value `(2N/3)·Var(e)` the bound was derived for, so
+/// `B` was only ≈ 7.2σ instead of 8σ at `h = N`. A modulus that sits between the two bounds is
+/// accepted for uniform / light secrets and rejected for `SparseTernary(N)`.
+#[test]
+fn fresh_decryption_check_accounts_for_dense_sparse_secrets() {
+    let (n, t, eta) = (1024usize, 257u64, 21usize);
+    // B = 8·(⌊√(Var)⌋ + 1): Var = (η/2)·(4N + 3)/3 for uniform, (η/2)·(5N + 3)/3 for h = N.
+    let bound = |terms3: u64| 8 * ((eta as u64 * terms3 / 6).isqrt() + 1);
+    let (b_uniform, b_dense) = (bound(4 * n as u64 + 3), bound(5 * n as u64 + 3));
+    assert_eq!(b_uniform, bfv::error::fresh_noise_bound(n, eta));
+    let need = |b: u64| 2 * (t * b + (t - 1) * (t - 1));
+    // An NTT prime strictly between the two requirements.
+    let q = (need(b_uniform) + 1..=need(b_dense))
+        .find(|&q| q % (2 * n as u64) == 1 && lattice_math::primes::is_prime_u64(q))
+        .expect("an NTT prime between the uniform and the dense requirement");
+
+    let uniform = bfv::BfvParams::try_new_auto_psi(n, q, t, UniformTernary, eta).expect("uniform secret fits");
+    assert!(bfv::BfvParams::try_new_auto_psi(n, q, t, SparseTernary(64), eta).is_ok());
+    assert!(bfv::BfvParams::try_new_auto_psi(n, q, t, SparseTernary(2 * n / 3), eta).is_ok());
+    let too_large = Some(ParamError::PlaintextModulusTooLarge { t });
+    assert_eq!(bfv::BfvParams::try_new_auto_psi(n, q, t, SparseTernary(n), eta).err(), too_large);
+    assert_eq!(RnsBfvParams::try_new_auto_psi(n, vec![q], t, SparseTernary(n), eta).err(), too_large);
+    // Switching the distribution afterwards re-checks the same condition.
+    assert_eq!(uniform.clone().with_secret_dist(SparseTernary(n)).err(), too_large);
+    assert!(uniform.with_secret_dist(SparseTernary(64)).is_ok());
+}

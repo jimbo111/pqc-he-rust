@@ -303,7 +303,8 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 /// `e, e1, e2 ← CBD(η)` (`|·| ≤ η`, 분산 η/2), `u` uniform ternary (분산 2/3), `s` ternary (`|·| ≤ 1`):
 /// - 최악: `|v| ≤ η·N + η + η·N = η·(2N + 1)`.
 /// - 확률적: 계수마다 독립 항 2N + 1 개의 합, `σ² ≤ 2N·(η/2)·(2/3) + η/2 = η·(4N + 3)/6`
-///   (sparse secret 은 더 작다). `8·(⌊σ⌋ + 1) > 8σ` 를 넘을 확률은 계수당 < 2^−49.
+///   (uniform ternary secret; a weight-`h` secret has `h` in place of `2N/3` in the `e2·s` term, which is
+///   smaller only for `h ≤ 2N/3` — [`ErrorDist::fresh_noise_bound_for`]). `8·(⌊σ⌋ + 1) > 8σ` 를 넘을 확률은 계수당 < 2^−49.
 ///
 /// `B = min(η·(2N + 1), 8·(⌊√(η·(4N + 3)/6)⌋ + 1))`.
 ///
@@ -325,8 +326,8 @@ pub fn fresh_noise_bound(n: usize, eta: usize) -> u64 {
     ErrorDist::cbd(eta).fresh_noise_bound(n)
 }
 
-/// secret 분포 검증 — `validate` 와 `with_secret_dist` 가 공유. 다른 파라미터 조건 (Δ, fresh 복호 조건, η) 은
-/// secret 분포에 의존하지 않는다 ([`fresh_noise_bound`] 는 uniform ternary 의 분산을 상한으로 쓴다).
+/// secret 분포 자체의 검증 (`SparseTernary(h)` 의 h 범위) — [`validate`] 의 한 단계. The fresh-decryption condition also depends on
+/// the secret distribution for `h > 2N/3` ([`ErrorDist::fresh_noise_bound_for`]) — [`validate`] checks it.
 pub(crate) fn validate_secret_dist(n: usize, secret: SecretDist) -> Result<(), ParamError> {
     if let SecretDist::SparseTernary(h) = secret {
         // 너무 가벼운 secret 은 조합 탐색으로 바로 깨진다 (BFV-6) — 하한의 근거는 `MIN_SPARSE_WEIGHT` doc.
@@ -409,7 +410,7 @@ pub(crate) fn validate(
     // fresh 암호문 복호 조건 `2·(t·B + (t − 1)²) < Q` ([`fresh_noise_bound`]). 좌변 < 2^127 (t < 2^62, B < 2^24)
     // 이므로 Q 가 u128 을 넘으면 자명. η 검사 뒤에 둔다 (B 가 η 에 의존 — η 오류가 먼저 보고되도록).
     // B 는 params 의 오차 분포 기준 (Gaussian: tail bound ≤ 864, σ ≤ 64 → 여전히 B < 2^24).
-    let b = error.fresh_noise_bound(n) as u128;
+    let b = error.fresh_noise_bound_for(n, secret) as u128;
     let need = 2 * (t as u128 * b + (t as u128 - 1) * (t as u128 - 1));
     if product.is_some_and(|q| need >= q) {
         return Err(ParamError::PlaintextModulusTooLarge { t });
