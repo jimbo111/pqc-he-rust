@@ -1,8 +1,8 @@
-# CI — 외부 oracle 이 필요 없는 job 3 개 + macOS liboqs interop job 1 개 (결정 A5).
-# + SEAL 4.3.2 를 소스에서 빌드해 BFV cross-check 를 돌리는 job (결정 B2).
+# CI — 외부 oracle 이 필요 없는 job 3 개 + macOS liboqs interop job 1 개 (Homebrew 로 liboqs 를 바로 설치할 수 있음).
+# + SEAL 4.3.2 를 소스에서 빌드해 BFV cross-check 를 돌리는 job (BFV 의 외부 oracle).
 #
 # ⚠️ `--all-features` 는 쓰지 않는다: `slh-dsa/liboqs-interop` 이 켜지면 build.rs 가 system liboqs 를
-#    요구해 liboqs 없는 러너에서 실패한다 (REVIEW R-33). 대신 oracle 불필요 feature 를 명시 나열.
+#    요구해 liboqs 없는 러너에서 실패한다. 대신 oracle 불필요 feature 를 명시 나열.
 name: ci
 on: [push, pull_request]
 
@@ -44,9 +44,9 @@ jobs:
       - run: cargo check --workspace --all-targets --features "$FEATURES"
 
   liboqs-interop:
-    # 결정 A5 (B3 와 함께): Homebrew liboqs 로 SLH-DSA 양방향 interop (12 변종 × 2 방향 = 24 test; release 빌드라 s 변종 포함).
+    # Homebrew liboqs 로 SLH-DSA 양방향 interop (12 변종 × 2 방향 = 24 test; release 빌드라 s 변종 포함).
     # slh-dsa/build.rs 는 macOS 에서 brew prefix 를 자동으로 찾는다 (LIBOQS_PREFIX 로 덮어쓰기 가능).
-    # 이 job 이 처음 녹색이 되면 결정 A1 (oqs-sys 제거 + build.rs 재작성) 도 확인된 것.
+    # oqs-sys 없이 손으로 쓴 build.rs 의 liboqs link 경로를 CI 에서 확인하는 유일한 job.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +55,7 @@ jobs:
       - run: cargo test -p slh-dsa --release --features liboqs-interop --test cross_check_liboqs
 
   seal-interop:
-    # 결정 B2: Microsoft SEAL v4.3.2 (static, 선택 의존성 off) 를 빌드해 BFV ↔ SEAL 양방향 cross-check.
+    # Microsoft SEAL v4.3.2 (static, 선택 의존성 off) 를 빌드해 BFV ↔ SEAL 양방향 cross-check.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
