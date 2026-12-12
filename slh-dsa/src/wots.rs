@@ -33,7 +33,11 @@ pub(crate) const MAX_WOTS_LEN: usize = 67;
 /// 호출자 버퍼에 (heap 할당 없음).
 ///
 /// w=16 의 경우 nibble 단위 추출. `x.len() ≥ ceil(out.len() * log2(w) / 8)` 필요.
+///
+/// Only `w ∈ {2, 4, 16, 256}` (a power of two whose bit width divides 8) is supported: a byte is
+/// consumed whole, so any other `w` would leave the bit counter misaligned. Panics otherwise.
 pub fn base_w_into(x: &[u8], w: usize, out: &mut [u8]) {
+    assert!(matches!(w, 2 | 4 | 16 | 256), "base_w supports only w in {{2, 4, 16, 256}}");
     let log_w = (w as u32).trailing_zeros() as usize; // w=16 → 4
     let mut total: u32 = 0;
     let mut bits: usize = 0;
@@ -257,6 +261,20 @@ mod tests {
     fn base_w_partial_consumption() {
         // 3 digits from 2 bytes → only consumes top 12 bits of input.
         assert_eq!(base_w(&[0xAB, 0xCD], 16, 3), vec![0xA, 0xB, 0xC]);
+    }
+
+    /// A digit width that does not divide 8 used to underflow the bit counter (panic in debug,
+    /// silently wrong digits in release). Unsupported `w` is rejected up front.
+    #[test]
+    fn base_w_rejects_unsupported_w() {
+        for w in [0usize, 1, 3, 8, 32, 64, 512] {
+            let r = std::panic::catch_unwind(|| base_w(&[0xFF; 3], w, 3));
+            let msg = *r.expect_err("unsupported w must panic").downcast::<&str>().expect("static message");
+            assert!(msg.contains("base_w supports only"), "w={w}: unexpected panic: {msg}");
+        }
+        assert_eq!(base_w(&[0xB4], 2, 8), vec![1, 0, 1, 1, 0, 1, 0, 0]);
+        assert_eq!(base_w(&[0xB4], 4, 4), vec![2, 3, 1, 0]);
+        assert_eq!(base_w(&[0xB4, 0x01], 256, 2), vec![0xB4, 0x01]);
     }
 
     // === msg_to_chain_digits === SHAKE-128f: LEN1=32, LEN2=3, LEN=35.
