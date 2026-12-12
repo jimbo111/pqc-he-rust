@@ -7,12 +7,12 @@
 //! - [`sample_ternary_hw`]: 정확히 h 개만 ±1 인 sparse 벡터 (Fisher-Yates, index 는 rejection sampling —
 //!   bias 없음). ⚠️ 위치가 secret 의존 메모리 접근 → variable-time. HE Standard 표가 적용되지 않음. opt-in 전용.
 
-use rand_core::RngCore;
+use rand_core::{CryptoRng, RngCore};
 use zeroize::{Zeroize, Zeroizing};
 
 /// 균등 ternary `s ∈ {−1, 0, +1}^n`, signed. Constant-time (값 의존 분기·인덱스 없음).
 #[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
-pub fn sample_ternary_uniform_signed<R: RngCore>(rng: &mut R, n: usize) -> Vec<i64> {
+pub fn sample_ternary_uniform_signed<R: RngCore + CryptoRng>(rng: &mut R, n: usize) -> Vec<i64> {
     let mut out = vec![0i64; n];
     let mut buf = [0u8; 64];
     let mut pos = buf.len();
@@ -70,7 +70,7 @@ fn uniform_index<R: RngCore>(rng: &mut R, bound: usize) -> usize {
 ///   REVIEW BFV-6).
 /// - 위치 목록 (secret 의 support) 은 반환 전에 zeroize. **반환 벡터는 secret — 호출자가 zeroize** 해야 한다.
 #[must_use = "the returned samples are secret key / error material: use them, then zeroize"]
-pub fn sample_ternary_hw<R: RngCore>(rng: &mut R, n: usize, h: usize, q: u64) -> Vec<u64> {
+pub fn sample_ternary_hw<R: RngCore + CryptoRng>(rng: &mut R, n: usize, h: usize, q: u64) -> Vec<u64> {
     assert!(h <= n, "hamming weight {} exceeds polynomial degree {}", h, n);
     assert!(q >= 3, "q must be at least 3 to represent -1 as q - 1 (got {q})");
     let mut s = vec![0u64; n];
@@ -126,6 +126,9 @@ mod tests {
         }
     }
 
+    // Test double: the samplers require `CryptoRng`.
+    impl CryptoRng for StuckRng {}
+
     /// 이전엔 0xFF 만 내는 RNG 에서 rejection loop 가 끝나지 않았다 (hang). 이제 panic.
     #[test]
     #[should_panic(expected = "RNG appears to be stuck")]
@@ -160,6 +163,7 @@ mod tests {
             Ok(())
         }
     }
+    impl CryptoRng for ScriptRng {}
 
     /// `q − 1` represents −1: `q = 0` wrapped to `u64::MAX` coefficients in release (overflow panic in
     /// debug) and `q = 1` produced the coefficient 1 ∉ [0, 1). Both are rejected up front.
